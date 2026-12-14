@@ -1,41 +1,120 @@
+import { readUsers } from "./legacy.mjs";
 import { rights } from "./domain.mjs";
 
-function configurationError(message) {
-  throw new Error("请检查 Cloudflare 生产环境的 USERS 密钥：" + message);
+const encoder = new TextEncoder();
+const bytes = (text) => encoder.encode(text);
+const hex = (buffer) =>
+  Array.from(new Uint8Array(buffer), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+const random = (length) => hex(crypto.getRandomValues(new Uint8Array(length)));
+const digest = async (token) =>
+  hex(await crypto.subtle.digest("SHA-256", bytes(token)));
+
+export function validRole(role) {
+  return role === "管理员" || Object.hasOwn(rights, role);
+}
+export function validCredentials(name, password) {
+  return (
+    typeof name === "string" &&
+    name.trim() === name &&
+    name.length > 0 &&
+    name.length <= 128 &&
+    !name.includes("\0") &&
+    typeof password === "string" &&
+    password.length >= 12 &&
+    password.length <= 1024
+  );
 }
 
-export function readUsers(raw) {
-  if (!raw) configurationError("尚未设置。");
-  let users;
-  try {
-    users = typeof raw === "string" ? JSON.parse(raw) : raw;
-  } catch {
-    configurationError("JSON 格式无效，请检查双引号和逗号。");
-  }
-  if (!Array.isArray(users) || !users.length)
-    configurationError("需要非空 JSON 数组，最外层使用 [ ]。");
+// Workers Web Crypto limits PBKDF2 to 100,000 iterations.
+export async function passwordHash(password, salt = random(16)) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    bytes(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"],
+  );
+  const hash = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt: bytes(salt), iterations: 100000 },
+    key,
+    256,
+  );
+  return { salt, hash: hex(hash) };
+}
 
-  const valid = [];
-  const names = new Set();
-  let issue;
-  for (const entry of users) {
-    const name = typeof entry?.name === "string" ? entry.name.trim() : "";
-    const role = typeof entry?.role === "string" ? entry.role.trim() : "";
-    const password = entry?.password;
-    if (!name) issue = "name 必须是非空用户名。";
-    else if (role !== "管理员" && !Object.hasOwn(rights, role))
-      issue = "role 必须是管理员、跟单、计划、仓库、技术或只读。";
-    else if (typeof password !== "string")
-      issue = "password 必须用英文双引号包裹。";
-    else if (password.length < 12 || /[\r\n]/.test(password))
-      issue = "password 至少需要 12 位且不能含换行。";
-    else {
-      if (names.has(name))
-        configurationError("存在重复用户名，请为每个账号设置唯一名称。");
-      names.add(name);
-      valid.push({ name, role, password });
-    }
+// Import only the matching legacy account. Existing and disabled users always use D1.
+async function migrateAccount(db, raw, name, password) {
+  const entry = readUsers(raw).find((user) => user.name === name);
+  if (
+    !entry ||
+    !crypto.subtle.timingSafeEqual(
+      bytes(await digest(password)),
+      bytes(await digest(entry.password)),
+    )
+  )
+    return;
+  const { salt, hash } = await passwordHash(password);
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO users(name,role,salt,password_hash)
+    SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM migrated_accounts WHERE name=?)`,
+    )
+    .bind(name, entry.role, salt, hash, name)
+    .run();
+}
+
+export async function login(db, credentials, legacyUsers) {
+  const { name, password } = credentials ?? {};
+  if (!validCredentials(name, password)) return null;
+  const lookup = db
+    .prepare("SELECT salt, password_hash, enabled FROM users WHERE name = ?")
+    .bind(name);
+  let row = await lookup.first();
+  if (!row && legacyUsers) {
+    await migrateAccount(db, legacyUsers, name, password);
+    row = await lookup.first();
   }
-  if (!valid.length) configurationError(issue);
-  return valid;
+  const { hash } = await passwordHash(password, row?.salt);
+  if (
+    !row?.enabled ||
+    !crypto.subtle.timingSafeEqual(bytes(row.password_hash), bytes(hash))
+  )
+    return null;
+
+  const token = random(32);
+  const [, inserted] = await db.batch([
+    db.prepare("DELETE FROM sessions WHERE expires_at <= unixepoch()"),
+    db
+      .prepare(
+        `INSERT INTO sessions(token_hash, name, expires_at)
+      SELECT ?, name, unixepoch() + 28800 FROM users
+      WHERE name = ? AND enabled = 1 AND password_hash = ? AND salt = ?`,
+      )
+      .bind(await digest(token), name, hash, row.salt),
+  ]);
+  return inserted.meta.changes === 1 ? token : null;
+}
+
+export async function session(db, authorization, logout) {
+  const token = /^Bearer ([a-f0-9]{64})$/.exec(authorization)?.[1];
+  if (!token) return null;
+  const hash = await digest(token);
+  if (logout) {
+    await db
+      .prepare("DELETE FROM sessions WHERE token_hash = ?")
+      .bind(hash)
+      .run();
+    return null;
+  }
+  const user = await db
+    .prepare(
+      `SELECT u.name, u.role FROM sessions s
+    JOIN users u ON u.name = s.name
+    WHERE s.token_hash = ? AND s.expires_at > unixepoch() AND u.enabled = 1`,
+    )
+    .bind(hash)
+    .first();
+  return user && validRole(user.role) ? user : null;
 }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { analyze, apply, blank, day, sample } from "./domain.mjs";
+import { analyze, apply, blank, can, day, sample } from "./domain.mjs";
 function fixture() {
   const s = blank();
   for (const sku of ["A", "B", "X"]) {
@@ -108,12 +108,36 @@ test("预测不发运，PO分批不超量，发货与收货独立", () => {
   assert.equal(s.batches[0].received, 14);
   assert.equal(s.items[0].stock, 11);
 });
-test("只读岗位不可写，跟单不可更改库存", () => {
-  for (const role of ["只读", "跟单"])
+test("只读和计划岗位不可核实库存", () => {
+  for (const role of ["只读", "物料计划", "交付计划", "生产计划"])
     assert.throws(
       () => apply(sample(), { type: "count" }, { name: "测试", role }),
       /权限/,
     );
+});
+test("三个计划岗位的写权限相互独立", () => {
+  const actions = {
+    物料计划: ["lead"],
+    交付计划: ["order", "batch", "receive"],
+    生产计划: ["plan", "revise"],
+  };
+  for (const [role, allowed] of Object.entries(actions))
+    for (const type of [
+      ...Object.values(actions).flat(),
+      "item",
+      "bom",
+      "count",
+      "finish",
+      "ship",
+    ])
+      assert.equal(can(role, type), allowed.includes(type));
+  const s = fixture();
+  const user = { name: "张", role: "物料计划" };
+  const action = { type: "lead", site: "一厂", sku: "A", lead: 20 };
+  apply(s, action, user);
+  assert.equal(s.items[0].lead, 20);
+  assert.throws(() => apply(s, { ...action, lead: -1 }, user));
+  assert.throws(() => apply(s, action, { ...user, role: "生产计划" }), /权限/);
 });
 test("拒绝重复编号和非法日期", () => {
   const s = fixture();
@@ -124,7 +148,142 @@ test("拒绝重复编号和非法日期", () => {
     assert.throws(() => apply(s, { ...s.plans[0], ...o, type: "plan" }));
 });
 
-import { readUsers } from "./auth.mjs";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { readFileSync } from "node:fs";
+import { passwordHash } from "./auth.mjs";
+
+test("D1 登录、动态权限、会话撤销和过期", async (t) => {
+  const old = { name: "旧用户", role: "计划", password: crypto.randomUUID() };
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      workers: [
+        {
+          name: "ws",
+          bindings: { USERS: JSON.stringify([old]) },
+          modules: ["worker.mjs", "domain.mjs", "auth.mjs", "legacy.mjs"].map(
+            (path) => ({
+              type: "ESModule",
+              path,
+            }),
+          ),
+          compatibilityDate: "2026-06-01",
+          d1Databases: ["DB"],
+          durableObjects: { STORE: { className: "Ledger", useSQLite: true } },
+        },
+      ],
+    }),
+  );
+  t.after(() => mf.dispose());
+  const db = await mf.getD1Database("DB");
+  const sql = readFileSync("migrations/0001_auth.sql", "utf8");
+  for (const stmt of sql.trim().split(/;\s+(?=CREATE)/))
+    await db.prepare(stmt).run();
+  const credentials = { name: "测试", password: crypto.randomUUID() };
+  const { salt, hash } = await passwordHash(credentials.password);
+  await db
+    .prepare(
+      "INSERT INTO users(name, role, salt, password_hash) VALUES (?, '只读', ?, ?)",
+    )
+    .bind(credentials.name, salt, hash)
+    .run();
+  await db.prepare("UPDATE users SET role = '跟单'").run();
+  await db
+    .prepare(
+      "INSERT INTO users(name,role,salt,password_hash,enabled) SELECT '旧计划','计划',salt,password_hash,0 FROM users",
+    )
+    .run();
+  const migration = readFileSync("migrations/0002_planning_roles.sql", "utf8");
+  await db.batch(
+    migration
+      .trim()
+      .split(";")
+      .filter((stmt) => stmt.trim())
+      .map((stmt) => db.prepare(stmt)),
+  );
+  assert.equal(
+    await db.prepare("SELECT role FROM users WHERE enabled=1").first("role"),
+    "交付计划",
+  );
+  assert.equal(
+    await db.prepare("SELECT role FROM users WHERE enabled=0").first("role"),
+    "生产计划",
+  );
+  await assert.rejects(db.prepare("UPDATE users SET role='跟单'").run());
+  await db.prepare("UPDATE users SET role='只读' WHERE enabled=1").run();
+  const legacySql = readFileSync("migrations/0003_legacy.sql", "utf8").replace(
+    /^--.*\n/,
+    "",
+  );
+  for (const statement of legacySql
+    .trim()
+    .split(/;\s+(?=INSERT INTO|CREATE TRIGGER)/))
+    await db.prepare(statement).run();
+  let token = "";
+  const request = (path = "", data) =>
+    mf.dispatchFetch("http://localhost/api" + path, {
+      method: data ? "POST" : "GET",
+      headers: { Authorization: "Bearer " + token },
+      body: JSON.stringify(data),
+    });
+  const signIn = async () => {
+    const response = await request("/login", credentials);
+    assert.equal(response.status, 200);
+    token = (await response.json()).token;
+    assert.match(token, /^[a-f0-9]{64}$/);
+  };
+  assert.equal((await request()).status, 401);
+  assert.equal(
+    (await request("/login", { ...credentials, password: crypto.randomUUID() }))
+      .status,
+    401,
+  );
+  await signIn();
+  assert.deepEqual((await (await request()).json()).user, {
+    name: "测试",
+    role: "只读",
+  });
+  const denied = await request("", {
+    type: "count",
+    version: 0,
+    role: "管理员",
+  });
+  assert.match((await denied.json()).error, /权限/);
+  await db.prepare("UPDATE users SET role = '物料计划'").run();
+  assert.equal((await (await request()).json()).user.role, "物料计划");
+  await db.prepare("UPDATE users SET role = '仓库'").run();
+  assert.equal((await (await request()).json()).user.role, "仓库");
+  await request("/logout", {});
+  assert.equal((await request()).status, 401);
+  await signIn();
+  await db.prepare("UPDATE sessions SET expires_at = 0").run();
+  assert.equal((await request()).status, 401);
+  await signIn();
+  await db.prepare("UPDATE users SET enabled = 0").run();
+  assert.equal((await request("/login", credentials)).status, 401);
+  await db.prepare("UPDATE users SET enabled = 1").run();
+  assert.equal((await request()).status, 401);
+  await signIn();
+  await db
+    .prepare("UPDATE users SET password_hash = ?")
+    .bind("0".repeat(64))
+    .run();
+  assert.equal((await request()).status, 401);
+  assert.equal(
+    (await request("/login", { ...old, password: crypto.randomUUID() })).status,
+    401,
+  );
+  assert.equal((await request("/login", old)).status, 200);
+  assert.equal(
+    await db
+      .prepare("SELECT role FROM users WHERE name=?")
+      .bind(old.name)
+      .first("role"),
+    "生产计划",
+  );
+  await db.prepare("DELETE FROM users WHERE name=?").bind(old.name).run();
+  assert.equal((await request("/login", old)).status, 401);
+});
+import { readUsers } from "./legacy.mjs";
 test("USERS 规范化账号与角色，保留密码和大小写", () => {
   const password = " Punctuation-!中文#% ";
   assert.deepEqual(
@@ -154,5 +313,7 @@ test("错误配置不泄露内容，拒绝短密码、非法角色和重复账�
         !e.message.includes("local-test-password"),
     );
   }
-  assert.deepEqual(readUsers([u, { name: "broken" }]), [u]);
+  assert.deepEqual(readUsers([u, { name: "broken" }]), [
+    { ...u, role: "交付计划" },
+  ]);
 });

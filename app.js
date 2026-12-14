@@ -76,6 +76,7 @@ const types = {
   plan: "新增生产计划",
   revise: "调整完工日",
   item: "建立库存档案",
+  lead: "调整采购周期",
   count: "核实库存",
   ship: "登记发货",
   receive: "客户收货",
@@ -141,7 +142,11 @@ function show(title, html, submit, label = "保存") {
       }
     };
 }
-async function sync(a, credentials) {
+const sessionKey = "ways-session";
+if (!offline) sessionStorage.removeItem("ways");
+const authorization = () =>
+  "Bearer " + (sessionStorage.getItem(sessionKey) || "");
+async function sync(a) {
   let next;
   if (offline) {
     next = JSON.parse(localStorage.getItem(storageKey)) || {
@@ -158,24 +163,19 @@ async function sync(a, credentials) {
     const r = await fetch("/api", {
       method: a ? "POST" : "GET",
       headers: {
-        Authorization: credentials || sessionStorage.getItem("ways") || "",
+        Authorization: authorization(),
         "Content-Type": "application/json",
       },
       body: a ? JSON.stringify({ ...a, version: s.version }) : undefined,
     });
     next = await r.json();
     if (r.status === 401) {
-      sessionStorage.removeItem("ways");
-      if (credentials)
-        throw Error(
-          "登录未通过。请核对生产环境 USERS 中的 name 和 password，区分大小写，密码保留首尾空格。",
-        );
+      sessionStorage.removeItem(sessionKey);
       login();
       return;
     }
     if (!r.ok) throw Error(next.error || "服务暂不可用");
   }
-  if (credentials) sessionStorage.setItem("ways", credentials);
   s = next;
   modal.close();
   render();
@@ -203,13 +203,17 @@ function login() {
       "<small>使用 Ways SCM 账号登录，密码至少 12 位。</small>",
     async ({ name, password }) => {
       if (!name.trim()) throw Error("请填写用户名");
-      if (password.length < 12)
-        throw Error(
-          "密码不足 12 位。若配置的密码也不足 12 位，请在 Cloudflare 更新 USERS 密钥并部署。",
-        );
-      const credentials =
-        "Bearer " + encodeURIComponent(JSON.stringify([name.trim(), password]));
-      await sync(undefined, credentials);
+      if (password.length < 12) throw Error("密码不足 12 位");
+      const a = { name: name.trim(), password };
+      const response = await fetch("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(a),
+      });
+      const result = await response.json();
+      if (!response.ok) throw Error(result.error || "登录失败");
+      sessionStorage.setItem(sessionKey, result.token);
+      await sync();
     },
     "登录",
   );
@@ -641,7 +645,7 @@ const when = (b) => esc(b.when.replace("T", " "));
 function listing(p, short = false) {
   let heads, rows;
   if (p === 1) {
-    heads = "需求编号 类型 客户 客户件号 需求日期 数量 未分批 跟单员";
+    heads = "需求编号 类型 客户 客户件号 需求日期 数量 未分批 交付负责人";
     rows = orders.map((o) => [
       "demand:" + o.id,
       esc(o.id),
@@ -998,8 +1002,14 @@ function command(type, id) {
               (i.bom.map((m) => esc(m.sku) + " × " + m.rate).join("<br>") ||
                 "尚未维护"),
           ) +
+          act("lead", id) +
           act("count", id) +
           act("bom", id, ""),
+      );
+    case "lead":
+      return edit(
+        info(i) + number("采购周期（天）", "lead", i.lead, 0),
+        (a) => ({ ...a, site: i.site, sku: i.sku }),
       );
     case "count":
       return edit(
@@ -1066,7 +1076,12 @@ document.addEventListener("click", (e) => {
       });
       break;
     case "exit":
-      sessionStorage.removeItem("ways");
+      fetch("/api/logout", {
+        method: "POST",
+        headers: { Authorization: authorization() },
+        keepalive: true,
+      }).catch(() => {});
+      sessionStorage.removeItem(sessionKey);
       location.reload();
       break;
     case "export":

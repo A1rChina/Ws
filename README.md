@@ -2,7 +2,7 @@
 
 [项目文档总览](docs/README.md) · [产品需求](docs/requirements.md) · [业务流程](docs/workflows.md) · [试用验收](docs/acceptance.md)
 
-单公司、多仓协同试算。使用 Node.js 24，Cloudflare Workers、静态资源及 SQLite Durable Object。生产空间首次使用为空，演示空间使用虚构数据。暂用文字标识。
+单公司、多仓协同试算。使用 Node.js 24，Cloudflare Workers、D1 用户库、静态资源及 SQLite Durable Object。生产空间首次使用为空，演示空间使用虚构数据。暂用文字标识。
 
 ## 运行
 - `npm ci` 安装锁定依赖，`npm test` 验证业务规则。
@@ -12,8 +12,40 @@
 
 ## 在 Cloudflare 控制台连接 GitHub
 选择 A1rChina/Ws 中包含本版本的分支，根目录为仓库根目录。Worker 名称 `ws`，生产分支 `main`。构建命令可留空，Wrangler 会自动执行 `node build.cjs --deploy`，无前端依赖时采用版本库中的正式页面，部署命令 `npx wrangler deploy`。需要账户允许创建 SQLite Durable Objects。wrangler.jsonc 定义 STORE 绑定与首次迁移。
-在 Workers 设置中添加加密变量 USERS，值为 JSON 数组，每项包含 name、role、password 三个字符串字段。使用唯一用户名及独立随机长密码，至少 12 个字符。角色可用 管理员、跟单、计划、仓库、技术、只读。不要在云端配置 DEMO，禁止提交密钥。未配置 USERS 时业务 API 拒绝访问。
-跟单维护需求、分批和签收，计划登记和改期，仓库核实、模拟完工与发货，技术维护物料与 BOM。所有角色可读及导出全部业务数据。当前使用会话存储中的身份凭证，试点应限制访问。正式上线前需接入企业身份、权限范围、限流、备份恢复和审计控制。
+## D1 用户库与上线顺序
+
+使用 Workers Builds 发布 main 时，Wrangler 自定义构建会检查并创建 ws-users、执行远程迁移。构建令牌需要 D1 编辑权限，失败会中止发布。保留原有 USERS 密钥，旧账号首次成功登录时自动导入并转换角色。已经迁入的账号只认 D1，删除后也不会通过旧密钥恢复。全部账号迁入后再移除 USERS。没有旧账号时请按下方第 3、4 步导入管理员。
+
+手动部署步骤如下。
+
+1. 在已登录 Cloudflare 的开发机上执行 `npx wrangler d1 create ws-users`。已有库可直接使用。在 wrangler.jsonc 的 `d1_databases` 中为现有 `DB` 条目填入返回的 `database_id`，并核对 `database_name`。保留 STORE 和原有 Durable Object 迁移。
+2. 执行 `npx wrangler d1 migrations apply DB --remote` 建立 users 和 sessions 表。
+3. 将原 USERS 数组或新建账号数组放在仓库外、仅本人可读的临时文件中。每项含 name、role、password 三个字符串。用户名唯一、首尾无空格、最多 128 个字符。密码为 12 至 1024 个字符，建议使用密码管理器生成。角色可用 管理员、物料计划、交付计划、生产计划、仓库、技术、只读。至少准备一个管理员。如果没有原密码，请分配新密码。文件格式示意如下。
+   ```json
+   [{"name":"张三","role":"管理员","password":"<替换为独立随机长密码>"}]
+   ```
+4. 执行 `node import-users.mjs --remote < /安全路径/users.json`，完成后清理明文文件。工具在本机加盐并计算 PBKDF2-SHA256 哈希，只将用户名、角色、盐和哈希写入 D1。同名账号会更新密码和角色并撤销全部会话，保留启用状态。未列出的账号不变。
+5. 完成上述步骤后再部署 Worker，确认所有账号已导入后移除旧 USERS 密钥。不要在云端设置 DEMO。未绑定用户库或查询失败时拒绝访问，不回退到旧密钥。原有账号需重新登录。
+
+本地验证时使用 `npx wrangler d1 migrations apply DB --local` 和 `node import-users.mjs --local < /安全路径/users.json`，再执行 `npx wrangler dev --local`。使用独立测试账号。`npm run dev` 仍为免登录演示。
+
+Worker 登录时按用户名查询 D1 并校验密码。浏览器 sessionStorage 只保存随机令牌，D1 保存令牌摘要，会话有效期为 8 小时。每次业务请求从 D1 读取最新角色。可在 D1 控制台执行 `UPDATE users SET enabled = 0 WHERE name = '张三';` 禁用账号并撤销会话，改为 1 可重新启用。
+
+### 岗位权限
+
+已有 D1 库也需在部署前执行第 2 步。迁移 0002 将“跟单”改为“交付计划”、“计划”改为“生产计划”，保留密码、启用状态和会话。旧 USERS 文件导入前也请按此对应关系更新角色。物料计划需单独分配。
+
+| 岗位 | 可执行操作 |
+| --- | --- |
+| 物料计划 | 查看物料齐套缺口，在库存管理的库存详情中调整采购周期 |
+| 交付计划 | 新增或导入客户需求、拆分交付批次、确认客户签收 |
+| 生产计划 | 新增生产计划、调整完工日 |
+| 仓库 | 核实库存、模拟完工、登记发货 |
+| 技术 | 建立物料档案、维护 BOM |
+| 只读 | 查看和导出 |
+| 管理员 | 全部操作 |
+
+所有角色可读及导出全部业务数据。试点应限制访问。正式上线前需接入企业身份、权限范围、限流、备份恢复和审计控制。
 
 ## 试用顺序
 1. 在库存管理建立仓库物料，同一工厂与仓库使用统一名称。核实实物数量后才参与计算。产出物料在详情维护同仓单层 BOM。
