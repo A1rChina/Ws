@@ -123,3 +123,36 @@ test("拒绝重复编号和非法日期", () => {
   ])
     assert.throws(() => apply(s, { ...s.plans[0], ...o, type: "plan" }));
 });
+
+import { readUsers } from "./auth.mjs";
+test("USERS 规范化账号与角色，保留密码和大小写", () => {
+  const password = " Punctuation-!中文#% ";
+  assert.deepEqual(
+    readUsers(
+      JSON.stringify([{ name: " Admin ", role: " 管理员 ", password }]),
+    ),
+    [{ name: "Admin", role: "管理员", password }],
+  );
+});
+test("错误配置不泄露内容，拒绝短密码、非法角色和重复账号", () => {
+  const u = { name: "sample", role: "跟单", password: "local-test-password" };
+  for (const x of [
+    null,
+    "bad json",
+    "{}",
+    "[]",
+    [{ ...u, password: 123456789012 }],
+    [{ ...u, password: "short" }],
+    [{ ...u, role: "unknown" }],
+    [u, { ...u, name: " sample" }],
+  ]) {
+    assert.throws(
+      () => readUsers(x),
+      (e) =>
+        e.message.includes("USERS") &&
+        !e.message.includes("sample") &&
+        !e.message.includes("local-test-password"),
+    );
+  }
+  assert.deepEqual(readUsers([u, { name: "broken" }]), [u]);
+});

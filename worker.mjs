@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
-import { blank, sample, apply, rights } from "./domain.mjs";
+import { blank, sample, apply } from "./domain.mjs";
+import { readUsers } from "./auth.mjs";
 const reply = (body, status = 200) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 export class Ledger extends DurableObject {
@@ -51,18 +52,18 @@ export default {
     if (!["GET", "POST"].includes(req.method)) return reply({}, 405);
     let user = { name: "演示管理员", role: "管理员" };
     if (env.DEMO !== "yes") {
-      if (!env.USERS)
-        return reply({ error: "请在 Workers 中配置 USERS 密钥" }, 503);
-      const users = JSON.parse(env.USERS);
+      let users;
+      try {
+        users = readUsers(env.USERS);
+      } catch (error) {
+        return reply({ error: error.message }, 503);
+      }
       const hash = (s) =>
         crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
       const token = await hash(req.headers.get("Authorization") || "");
       user = null;
       for (const { name, role, password } of users) {
         if (
-          typeof password === "string" &&
-          password.length >= 12 &&
-          (role === "管理员" || Object.hasOwn(rights, role)) &&
           crypto.subtle.timingSafeEqual(
             token,
             await hash(

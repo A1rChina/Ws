@@ -141,7 +141,7 @@ function show(title, html, submit, label = "保存") {
       }
     };
 }
-async function sync(a) {
+async function sync(a, credentials) {
   let next;
   if (offline) {
     next = JSON.parse(localStorage.getItem(storageKey)) || {
@@ -158,18 +158,24 @@ async function sync(a) {
     const r = await fetch("/api", {
       method: a ? "POST" : "GET",
       headers: {
-        Authorization: sessionStorage.getItem("ways") || "",
+        Authorization: credentials || sessionStorage.getItem("ways") || "",
         "Content-Type": "application/json",
       },
       body: a ? JSON.stringify({ ...a, version: s.version }) : undefined,
     });
     next = await r.json();
     if (r.status === 401) {
+      sessionStorage.removeItem("ways");
+      if (credentials)
+        throw Error(
+          "登录未通过。请核对生产环境 USERS 中的 name 和 password，区分大小写，密码保留首尾空格。",
+        );
       login();
       return;
     }
     if (!r.ok) throw Error(next.error || "服务暂不可用");
   }
+  if (credentials) sessionStorage.setItem("ways", credentials);
   s = next;
   modal.close();
   render();
@@ -180,14 +186,30 @@ function login() {
   s = null;
   show(
     "登录 Ways SCM",
-    field("用户名", "name") + field("密码", "password", "password"),
-    async (a) => {
-      sessionStorage.setItem(
-        "ways",
-        "Bearer " + encodeURIComponent(JSON.stringify([a.name, a.password])),
-      );
-      await sync();
-      if (!s) $(".error").textContent = "请核对用户名和密码";
+    field(
+      "用户名",
+      "name",
+      "text",
+      "",
+      'autocomplete="username" autocapitalize="none" spellcheck="false"',
+    ) +
+      field(
+        "密码",
+        "password",
+        "password",
+        "",
+        'autocomplete="current-password"',
+      ) +
+      "<small>使用 Ways SCM 账号登录，密码至少 12 位。</small>",
+    async ({ name, password }) => {
+      if (!name.trim()) throw Error("请填写用户名");
+      if (password.length < 12)
+        throw Error(
+          "密码不足 12 位。若配置的密码也不足 12 位，请在 Cloudflare 更新 USERS 密钥并部署。",
+        );
+      const credentials =
+        "Bearer " + encodeURIComponent(JSON.stringify([name.trim(), password]));
+      await sync(undefined, credentials);
     },
     "登录",
   );
@@ -1034,7 +1056,14 @@ document.addEventListener("click", (e) => {
       go(id);
       break;
     case "reload":
-      sync().catch((e) => toast(e.message));
+      sync().catch((e) => {
+        if (s) toast(e.message);
+        else
+          show(
+            "服务配置或连接异常",
+            notice(esc(e.message)) + btn("重试", "reload"),
+          );
+      });
       break;
     case "exit":
       sessionStorage.removeItem("ways");
@@ -1095,5 +1124,5 @@ document.addEventListener("click", (e) => {
   }
 });
 sync().catch((e) =>
-  show("无法连接服务", notice(esc(e.message)) + btn("重试", "reload")),
+  show("服务配置或连接异常", notice(esc(e.message)) + btn("重试", "reload")),
 );
