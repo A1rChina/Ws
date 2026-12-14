@@ -1,0 +1,1 @@
+{"private":true,"scripts":{"build":"node build.cjs","dev":"npm run build && wrangler dev --local --var DEMO:yes --port 8787","deploy":"npm run build && wrangler deploy","test":"node --test tests.mjs"},"dependencies":{"esbuild":"^0.28.2","lucide":"0.468.0","papaparse":"^5.5.3"},"devDependencies":{"wrangler":"^4.173.1"}}
