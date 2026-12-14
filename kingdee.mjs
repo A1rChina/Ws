@@ -2,7 +2,7 @@
 export function enabled(env) {
   return Boolean(
     env.DEMO !== "yes" &&
-    env.USERS &&
+    (env.DB || env.USERS) &&
     env.KINGDEE_URL &&
     env.KINGDEE_TOKEN &&
     env.KINGDEE_SYNC === "yes",

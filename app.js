@@ -89,6 +89,7 @@ const types = {
   plan: "新增生产计划",
   revise: "调整完工日",
   item: "建立库存档案",
+  lead: "调整采购周期",
   count: "核实库存",
   instant: "金蝶即时库存",
   inventory: "金蝶余额更新",
@@ -160,6 +161,10 @@ function show(title, html, submit, label = "保存") {
       }
     };
 }
+const sessionKey = "ways-session";
+if (!offline) sessionStorage.removeItem("ways");
+const authorization = () =>
+  "Bearer " + (sessionStorage.getItem(sessionKey) || "");
 async function sync(a) {
   let next;
   if (offline) {
@@ -177,14 +182,15 @@ async function sync(a) {
     const r = await fetch("/api", {
       method: a ? "POST" : "GET",
       headers: {
-        Authorization: sessionStorage.getItem("ways") || "",
+        Authorization: authorization(),
         "Content-Type": "application/json",
       },
       body: a ? JSON.stringify({ ...a, version: s.version }) : undefined,
     });
     next = await r.json();
     if (r.status === 401) {
-      login();
+      sessionStorage.removeItem(sessionKey);
+      login(new URLSearchParams(location.search).get("activate") === "1");
       return;
     }
     if (!r.ok) throw Error(next.error || "服务暂不可用");
@@ -199,21 +205,85 @@ async function sync(a) {
         : "已保存，计划与库存已更新",
     );
 }
-function login() {
+function login(activate = false) {
   document.querySelector("article").innerHTML = "";
   s = null;
   show(
-    "登录 Ways SCM",
-    field("用户名", "name") + field("密码", "password", "password"),
-    async (a) => {
-      sessionStorage.setItem(
-        "ways",
-        "Bearer " + encodeURIComponent(JSON.stringify([a.name, a.password])),
-      );
+    activate ? "首次激活账号" : "登录 Ways SCM",
+    field(
+      "用户名",
+      "name",
+      "text",
+      "",
+      'autocomplete="username" autocapitalize="none" spellcheck="false"',
+    ) +
+      field(
+        activate ? "初始密码（6 位）" : "密码",
+        "password",
+        "password",
+        "",
+        'autocomplete="current-password"',
+      ) +
+      (activate
+        ? field(
+            "一次性激活码",
+            "activationCode",
+            "password",
+            "",
+            'autocomplete="off"',
+          ) +
+          field(
+            "新密码（至少 9 位）",
+            "newPassword",
+            "password",
+            "",
+            'autocomplete="new-password" minlength="9"',
+          ) +
+          field(
+            "确认新密码",
+            "confirmPassword",
+            "password",
+            "",
+            'autocomplete="new-password"',
+          ) +
+          btn("返回登录", "login", "flat")
+        : btn("首次激活账号", "activate", "flat")),
+    async ({
+      name,
+      password,
+      activationCode,
+      newPassword,
+      confirmPassword,
+    }) => {
+      if (!name.trim()) throw Error("请填写用户名");
+      const a = { name: name.trim(), password };
+      if (activate) {
+        if (password.length !== 6) throw Error("请输入 6 位初始密码");
+        if (newPassword !== confirmPassword) throw Error("两次新密码不一致");
+        a.activationCode = activationCode.trim();
+        a.newPassword = newPassword;
+      } else if (password.length === 6) {
+        login(true);
+        const fields = modal.querySelector("form").elements;
+        fields.name.value = a.name;
+        fields.password.value = password;
+        fields.activationCode.focus();
+        return;
+      } else if (password.length < 9)
+        throw Error("请输入 6 位初始密码或至少 9 位的正式密码");
+
+      const response = await fetch("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(a),
+      });
+      const result = await response.json();
+      if (!response.ok) throw Error(result.error || "登录失败");
+      if (activate) history.replaceState(null, "", location.pathname);
+      sessionStorage.setItem(sessionKey, result.token);
       await sync();
-      if (!s) $(".error").textContent = "请核对用户名和密码";
     },
-    "登录",
+    activate ? "激活并登录" : "登录",
   );
 }
 modal.oncancel = (e) => {
@@ -644,7 +714,7 @@ const when = (b) => esc(b.when.replace("T", " "));
 function listing(p, short = false) {
   let heads, rows;
   if (p === 1) {
-    heads = "需求编号 类型 客户 客户件号 需求日期 数量 未分批 跟单员";
+    heads = "需求编号 类型 客户 客户件号 需求日期 数量 未分批 交付负责人";
     rows = orders.map((o) => [
       "demand:" + o.id,
       esc(o.id),
@@ -1019,8 +1089,14 @@ function command(type, id) {
               (i.bom.map((m) => esc(m.sku) + " × " + m.rate).join("<br>") ||
                 "尚未维护"),
           ) +
+          act("lead", id) +
           act("count", id) +
           act("bom", id, ""),
+      );
+    case "lead":
+      return edit(
+        info(i) + number("采购周期（天）", "lead", i.lead, 0),
+        (a) => ({ ...a, site: i.site, sku: i.sku }),
       );
     case "count":
       return edit(
@@ -1382,6 +1458,10 @@ document.addEventListener("click", (e) => {
   const [t, ...rest] = el.dataset.a.split(":"),
     id = rest.join(":");
   switch (t) {
+    case "activate":
+    case "login":
+      login(t === "activate");
+      break;
     case "menu":
       aside.classList.add("open");
       break;
@@ -1392,10 +1472,22 @@ document.addEventListener("click", (e) => {
       go(id);
       break;
     case "reload":
-      sync().catch((e) => toast(e.message));
+      sync().catch((e) => {
+        if (s) toast(e.message);
+        else
+          show(
+            "服务配置或连接异常",
+            notice(esc(e.message)) + btn("重试", "reload"),
+          );
+      });
       break;
     case "exit":
-      sessionStorage.removeItem("ways");
+      fetch("/api/logout", {
+        method: "POST",
+        headers: { Authorization: authorization() },
+        keepalive: true,
+      }).catch(() => {});
+      sessionStorage.removeItem(sessionKey);
       location.reload();
       break;
     case "export":
@@ -1471,5 +1563,5 @@ document.addEventListener("click", (e) => {
   }
 });
 sync().catch((e) =>
-  show("无法连接服务", notice(esc(e.message)) + btn("重试", "reload")),
+  show("服务配置或连接异常", notice(esc(e.message)) + btn("重试", "reload")),
 );

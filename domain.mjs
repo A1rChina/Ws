@@ -10,10 +10,11 @@ export const blank = () => ({
   logs: [],
 });
 export const rights = {
-  跟单: ["order", "batch", "receive"],
-  计划: ["plan", "revise"],
   仓库: ["instant", "importStock", "inventory", "count", "ship", "finish"],
   技术: ["importStock", "item", "bom"],
+  物料计划: ["lead"],
+  交付计划: ["order", "batch", "receive"],
+  生产计划: ["plan", "revise"],
   只读: [],
 };
 export const can = (role, type) =>
@@ -356,6 +357,13 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
         verified: false,
         bom: [],
       });
+      break;
+    }
+    case "lead": {
+      const i = item(a.site, a.sku);
+      const lead = num(a.lead, 0, 3650);
+      note = `${i.lead} 天 → ${lead} 天`;
+      i.lead = lead;
       break;
     }
     case "bom": {
