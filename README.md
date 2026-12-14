@@ -1,5 +1,7 @@
 # Ways SCM · 0.1 业务试用版
 
+[项目文档总览](docs/README.md) · [产品需求](docs/requirements.md) · [业务流程](docs/workflows.md) · [试用验收](docs/acceptance.md)
+
 单公司、多仓协同试算。使用 Node.js 24，Cloudflare Workers、静态资源及 SQLite Durable Object。生产空间首次使用为空，演示空间使用虚构数据。暂用文字标识。
 
 ## 运行
