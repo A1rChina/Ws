@@ -66,23 +66,52 @@ async function migrateAccount(db, raw, name, password) {
 }
 
 export async function login(db, credentials, legacyUsers) {
-  const { name, password } = credentials ?? {};
-  if (!validCredentials(name, password)) return null;
+  const { name, password, activationCode, newPassword } = credentials ?? {};
+  const activating = activationCode !== undefined;
+  if (activating) {
+    if (
+      !validCredentials(name, newPassword) ||
+      typeof password !== "string" ||
+      password.length !== 6 ||
+      typeof activationCode !== "string" ||
+      activationCode.length !== 36
+    )
+      return null;
+  } else if (!validCredentials(name, password)) return null;
   const lookup = db
-    .prepare("SELECT salt, password_hash, enabled FROM users WHERE name = ?")
+    .prepare(
+      "SELECT salt, password_hash, enabled, activation_required FROM users WHERE name = ?",
+    )
     .bind(name);
   let row = await lookup.first();
-  if (!row && legacyUsers) {
+  if (!row && !activating && legacyUsers) {
     await migrateAccount(db, legacyUsers, name, password);
     row = await lookup.first();
   }
-  const { hash } = await passwordHash(password, row?.salt);
+  let { hash } = await passwordHash(
+    activating ? activationCode + ":" + password : password,
+    row?.salt,
+  );
   if (
     !row?.enabled ||
+    Boolean(row.activation_required) !== activating ||
     !crypto.subtle.timingSafeEqual(bytes(row.password_hash), bytes(hash))
   )
     return null;
 
+  if (activating) {
+    const next = await passwordHash(newPassword);
+    const updated = await db
+      .prepare(
+        `UPDATE users SET salt=?, password_hash=?, activation_required=0
+      WHERE name=? AND enabled=1 AND activation_required=1 AND password_hash=? AND salt=?`,
+      )
+      .bind(next.salt, next.hash, name, hash, row.salt)
+      .run();
+    if (updated.meta.changes !== 1) return null;
+    row.salt = next.salt;
+    hash = next.hash;
+  }
   const token = random(32);
   const [, inserted] = await db.batch([
     db.prepare("DELETE FROM sessions WHERE expires_at <= unixepoch()"),
@@ -90,7 +119,7 @@ export async function login(db, credentials, legacyUsers) {
       .prepare(
         `INSERT INTO sessions(token_hash, name, expires_at)
       SELECT ?, name, unixepoch() + 28800 FROM users
-      WHERE name = ? AND enabled = 1 AND password_hash = ? AND salt = ?`,
+      WHERE name = ? AND enabled = 1 AND activation_required = 0 AND password_hash = ? AND salt = ?`,
       )
       .bind(await digest(token), name, hash, row.salt),
   ]);

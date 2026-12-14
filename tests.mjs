@@ -218,6 +218,20 @@ test("D1 登录、动态权限、会话撤销和过期", async (t) => {
     .trim()
     .split(/;\s+(?=INSERT INTO|CREATE TRIGGER)/))
     await db.prepare(statement).run();
+  const migration4 = readFileSync(
+    "migrations/0004_admin_activation.sql",
+    "utf8",
+  );
+  for (const statement of migration4.trim().split(/;\s+(?=INSERT INTO)/))
+    await db.prepare(statement).run();
+  assert.equal(
+    await db
+      .prepare(
+        "SELECT role FROM users WHERE name='mar' AND activation_required=1",
+      )
+      .first("role"),
+    "管理员",
+  );
   let token = "";
   const request = (path = "", data) =>
     mf.dispatchFetch("http://localhost/api" + path, {
@@ -225,6 +239,55 @@ test("D1 登录、动态权限、会话撤销和过期", async (t) => {
       headers: { Authorization: "Bearer " + token },
       body: JSON.stringify(data),
     });
+  const activate = {
+    name: "mar",
+    password: "654321",
+    activationCode: crypto.randomUUID(),
+    newPassword: crypto.randomUUID(),
+  };
+  const testHash = await passwordHash(
+    activate.activationCode + ":" + activate.password,
+  );
+  await db
+    .prepare("UPDATE users SET salt=?, password_hash=? WHERE name='mar'")
+    .bind(testHash.salt, testHash.hash)
+    .run();
+  assert.equal(
+    (
+      await request("/login", {
+        ...activate,
+        activationCode: crypto.randomUUID(),
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (await request("/login", { ...activate, newPassword: "short" })).status,
+    401,
+  );
+  assert.equal(
+    (
+      await request("/login", {
+        name: "mar",
+        password: activate.activationCode + ":" + activate.password,
+      })
+    ).status,
+    401,
+  );
+  const activated = await request("/login", activate);
+  assert.equal(activated.status, 200);
+  token = (await activated.json()).token;
+  assert.deepEqual((await (await request()).json()).user, {
+    name: "mar",
+    role: "管理员",
+  });
+  assert.equal((await request("/login", activate)).status, 401);
+  assert.equal(
+    (await request("/login", { name: "mar", password: activate.newPassword }))
+      .status,
+    200,
+  );
+  token = "";
   const signIn = async () => {
     const response = await request("/login", credentials);
     assert.equal(response.status, 200);

@@ -34,7 +34,7 @@ for (const entry of users) {
   const { salt, hash } = await passwordHash(password);
   statements.push(`INSERT INTO users(name,role,salt,password_hash)
     VALUES(${literal(name)},${literal(role)},'${salt}','${hash}')
-    ON CONFLICT(name) DO UPDATE SET role=excluded.role, salt=excluded.salt, password_hash=excluded.password_hash;`);
+    ON CONFLICT(name) DO UPDATE SET role=excluded.role, salt=excluded.salt, password_hash=excluded.password_hash, activation_required=0;`);
 }
 const dir = mkdtempSync(join(tmpdir(), "ws-users-"));
 try {

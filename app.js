@@ -181,11 +181,11 @@ async function sync(a) {
   render();
   if (a) toast("已保存，计划与库存已更新");
 }
-function login() {
+function login(activate = false) {
   document.querySelector("article").innerHTML = "";
   s = null;
   show(
-    "登录 Ways SCM",
+    activate ? "首次激活账号" : "登录 Ways SCM",
     field(
       "用户名",
       "name",
@@ -200,11 +200,46 @@ function login() {
         "",
         'autocomplete="current-password"',
       ) +
-      "<small>使用 Ways SCM 账号登录，密码至少 12 位。</small>",
-    async ({ name, password }) => {
+      (activate
+        ? field(
+            "一次性激活码",
+            "activationCode",
+            "password",
+            "",
+            'autocomplete="off"',
+          ) +
+          field(
+            "新密码（至少 12 位）",
+            "newPassword",
+            "password",
+            "",
+            'autocomplete="new-password" minlength="12"',
+          ) +
+          field(
+            "确认新密码",
+            "confirmPassword",
+            "password",
+            "",
+            'autocomplete="new-password"',
+          ) +
+          btn("返回登录", "login", "flat")
+        : btn("首次激活账号", "activate", "flat")),
+    async ({
+      name,
+      password,
+      activationCode,
+      newPassword,
+      confirmPassword,
+    }) => {
       if (!name.trim()) throw Error("请填写用户名");
-      if (password.length < 12) throw Error("密码不足 12 位");
       const a = { name: name.trim(), password };
+      if (activate) {
+        if (newPassword !== confirmPassword) throw Error("两次新密码不一致");
+        a.activationCode = activationCode.trim();
+        a.newPassword = newPassword;
+      } else if (password.length < 12)
+        throw Error("初始密码请通过「首次激活账号」使用");
+
       const response = await fetch("/api/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -215,7 +250,7 @@ function login() {
       sessionStorage.setItem(sessionKey, result.token);
       await sync();
     },
-    "登录",
+    activate ? "激活并登录" : "登录",
   );
 }
 modal.oncancel = (e) => {
@@ -1056,6 +1091,10 @@ document.addEventListener("click", (e) => {
   const [t, ...rest] = el.dataset.a.split(":"),
     id = rest.join(":");
   switch (t) {
+    case "activate":
+    case "login":
+      login(t === "activate");
+      break;
     case "menu":
       aside.classList.add("open");
       break;
