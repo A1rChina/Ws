@@ -1,39 +1,92 @@
-import {DurableObject} from 'cloudflare:workers'
-import {blank,sample,apply} from './domain.mjs'
-const reply=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}})
-export class Ledger extends DurableObject{
- constructor(ctx,env){
- super(ctx,env)
- this.sql=ctx.storage.sql
- this.sql.exec('CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY, content TEXT)')
- }
- async fetch(req){
- const a=req.method==='POST'?await req.json():null
- const chunks=this.sql.exec('SELECT content FROM ledger ORDER BY id').toArray()
- let s=chunks.length?JSON.parse(chunks.map(c=>c.content).join('')):this.env.DEMO==='yes'?sample():blank()
- if(a){
- if(a.version!==s.version)return reply({error:'数据已更新，请刷新后重新操作'},409)
- try{apply(s,a)}catch(e){return reply({error:e.message},400)}
- }
- if(a||!chunks.length)this.ctx.storage.transactionSync(()=>{
- this.sql.exec('DELETE FROM ledger')
- const raw=JSON.stringify(s)
- for(let i=0;i<raw.length;){
- let end=Math.min(i+200000,raw.length)
- if(/[\uD800-\uDBFF]/.test(raw[end-1]))end--
- this.sql.exec('INSERT INTO ledger(content) VALUES(?)',raw.slice(i,end));i=end
- }
- })
- return reply({...s,demo:this.env.DEMO==='yes'})
- }
+import { DurableObject } from "cloudflare:workers";
+import { blank, sample, apply, rights } from "./domain.mjs";
+const reply = (body, status = 200) =>
+  Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+export class Ledger extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY, content TEXT)",
+    );
+  }
+  load(user, a) {
+    const chunks = this.sql
+      .exec("SELECT content FROM ledger ORDER BY id")
+      .toArray();
+    let s = chunks.length
+      ? JSON.parse(chunks.map((c) => c.content).join(""))
+      : this.env.DEMO === "yes"
+        ? sample()
+        : blank();
+    if (a) {
+      if (a.version !== s.version)
+        return reply({ error: "数据已更新，请刷新后重新操作" }, 409);
+      try {
+        apply(s, a, user);
+      } catch (e) {
+        return reply({ error: e.message }, 400);
+      }
+    }
+    if (a || !chunks.length)
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec("DELETE FROM ledger");
+        const raw = JSON.stringify(s);
+        for (let i = 0; i < raw.length;) {
+          let end = Math.min(i + 200000, raw.length);
+          if (/[\uD800-\uDBFF]/.test(raw[end - 1])) end--;
+          this.sql.exec(
+            "INSERT INTO ledger(content) VALUES(?)",
+            raw.slice(i, end),
+          );
+          i = end;
+        }
+      });
+    return reply({ ...s, user, demo: this.env.DEMO === "yes" });
+  }
 }
-export default {async fetch(req,env){
- if(new URL(req.url).pathname!=='/api')return env.ASSETS.fetch(req)
- if(!['GET','POST'].includes(req.method))return reply({},405)
- if(env.DEMO!=='yes'){
- if(!env.APP_PASSWORD)return reply({error:'尚未配置应用密码'},503)
- const hash=s=>crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))
- if(!crypto.subtle.timingSafeEqual(await hash(req.headers.get('Authorization')||''),await hash('Bearer '+encodeURIComponent(env.APP_PASSWORD))))return reply({error:'请输入正确的访问密码'},401)
- }
- return env.STORE.getByName(env.DEMO==='yes'?'demo':'company').fetch(req)
-}}
+export default {
+  async fetch(req, env) {
+    if (new URL(req.url).pathname !== "/api") return env.ASSETS.fetch(req);
+    if (!["GET", "POST"].includes(req.method)) return reply({}, 405);
+    let user = { name: "演示管理员", role: "管理员" };
+    if (env.DEMO !== "yes") {
+      if (!env.USERS)
+        return reply({ error: "请在 Workers 中配置 USERS 密钥" }, 503);
+      const users = JSON.parse(env.USERS);
+      const hash = (s) =>
+        crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+      const token = await hash(req.headers.get("Authorization") || "");
+      user = null;
+      for (const { name, role, password } of users) {
+        if (
+          typeof password === "string" &&
+          password.length >= 12 &&
+          (role === "管理员" || Object.hasOwn(rights, role)) &&
+          crypto.subtle.timingSafeEqual(
+            token,
+            await hash(
+              "Bearer " + encodeURIComponent(JSON.stringify([name, password])),
+            ),
+          )
+        )
+          user = { name, role };
+      }
+      if (!user) return reply({ error: "请核对用户名及密码" }, 401);
+    }
+    let a;
+    if (req.method === "POST") {
+      const raw = await req.text();
+      if (raw.length > 500000) return reply({ error: "提交内容过长" }, 413);
+      try {
+        a = JSON.parse(raw);
+        if (!a?.type) throw Error();
+      } catch {
+        return reply({ error: "请求无效" }, 400);
+      }
+    }
+    return env.STORE.getByName(
+      env.DEMO === "yes" ? "demo-v2" : "company-v2",
+    ).load(user, a);
+  },
+};
