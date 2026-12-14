@@ -209,11 +209,11 @@ function login(activate = false) {
             'autocomplete="off"',
           ) +
           field(
-            "新密码（至少 12 位）",
+            "新密码（至少 9 位）",
             "newPassword",
             "password",
             "",
-            'autocomplete="new-password" minlength="12"',
+            'autocomplete="new-password" minlength="9"',
           ) +
           field(
             "确认新密码",
@@ -245,8 +245,8 @@ function login(activate = false) {
         fields.password.value = password;
         fields.activationCode.focus();
         return;
-      } else if (password.length < 12)
-        throw Error("请输入 6 位初始密码或至少 12 位的正式密码");
+      } else if (password.length < 9)
+        throw Error("请输入 6 位初始密码或至少 9 位的正式密码");
 
       const response = await fetch("/api/login", {
         method: "POST",

@@ -34,8 +34,8 @@ export function readUsers(raw) {
         "role 必须是管理员、物料计划、交付计划、生产计划、仓库、技术或只读。";
     else if (typeof password !== "string")
       issue = "password 必须用英文双引号包裹。";
-    else if (password.length < 12 || /[\r\n]/.test(password))
-      issue = "password 至少需要 12 位且不能含换行。";
+    else if (password.length < 9 || /[\r\n]/.test(password))
+      issue = "password 至少需要 9 位且不能含换行。";
     else {
       if (names.has(name))
         configurationError("存在重复用户名，请为每个账号设置唯一名称。");

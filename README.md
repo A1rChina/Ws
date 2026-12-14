@@ -20,7 +20,7 @@
 
 1. 在已登录 Cloudflare 的开发机上执行 `npx wrangler d1 create ws-users`。已有库可直接使用。在 wrangler.jsonc 的 `d1_databases` 中为现有 `DB` 条目填入返回的 `database_id`，并核对 `database_name`。保留 STORE 和原有 Durable Object 迁移。
 2. 执行 `npx wrangler d1 migrations apply DB --remote` 建立 users 和 sessions 表。
-3. 将原 USERS 数组或新建账号数组放在仓库外、仅本人可读的临时文件中。每项含 name、role、password 三个字符串。用户名唯一、首尾无空格、最多 128 个字符。密码为 12 至 1024 个字符，建议使用密码管理器生成。角色可用 管理员、物料计划、交付计划、生产计划、仓库、技术、只读。至少准备一个管理员。如果没有原密码，请分配新密码。文件格式示意如下。
+3. 将原 USERS 数组或新建账号数组放在仓库外、仅本人可读的临时文件中。每项含 name、role、password 三个字符串。用户名唯一、首尾无空格、最多 128 个字符。密码为 9 至 1024 个字符，建议使用密码管理器生成。角色可用 管理员、物料计划、交付计划、生产计划、仓库、技术、只读。至少准备一个管理员。如果没有原密码，请分配新密码。文件格式示意如下。
    ```json
    [{"name":"张三","role":"管理员","password":"<替换为独立随机长密码>"}]
    ```

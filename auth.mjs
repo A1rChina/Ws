@@ -22,7 +22,7 @@ export function validCredentials(name, password) {
     name.length <= 128 &&
     !name.includes("\0") &&
     typeof password === "string" &&
-    password.length >= 12 &&
+    password.length >= 9 &&
     password.length <= 1024
   );
 }

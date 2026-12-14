@@ -150,7 +150,7 @@ test("拒绝重复编号和非法日期", () => {
 
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { readFileSync } from "node:fs";
-import { passwordHash } from "./auth.mjs";
+import { passwordHash, validCredentials } from "./auth.mjs";
 
 test("D1 登录、动态权限、会话撤销和过期", async (t) => {
   const old = { name: "旧用户", role: "计划", password: crypto.randomUUID() };
@@ -243,7 +243,7 @@ test("D1 登录、动态权限、会话撤销和过期", async (t) => {
     name: "mar",
     password: "654321",
     activationCode: crypto.randomUUID(),
-    newPassword: crypto.randomUUID(),
+    newPassword: crypto.randomUUID().slice(0, 9),
   };
   const testHash = await passwordHash(
     activate.activationCode + ":" + activate.password,
@@ -262,7 +262,7 @@ test("D1 登录、动态权限、会话撤销和过期", async (t) => {
     401,
   );
   assert.equal(
-    (await request("/login", { ...activate, newPassword: "short" })).status,
+    (await request("/login", { ...activate, newPassword: "12345678" })).status,
     401,
   );
   assert.equal(
@@ -379,4 +379,13 @@ test("错误配置不泄露内容，拒绝短密码、非法角色和重复账�
   assert.deepEqual(readUsers([u, { name: "broken" }]), [
     { ...u, role: "交付计划" },
   ]);
+});
+
+test("正式密码和旧账号导入均接受 9 位、拒绝 8 位", () => {
+  const user = { name: "测试", role: "只读", password: "abcdefghi" };
+  assert.equal(validCredentials(user.name, user.password), true);
+  assert.deepEqual(readUsers([user]), [user]);
+  user.password = user.password.slice(0, 8);
+  assert.equal(validCredentials(user.name, user.password), false);
+  assert.throws(() => readUsers([user]), /9 位/);
 });
