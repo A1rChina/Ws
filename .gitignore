@@ -1,6 +1,7 @@
 node_modules/
 .wrangler/
-dist/
+dist/*
+!dist/index.html
 .dev.vars*
 .env*
 Ways-SCM.html

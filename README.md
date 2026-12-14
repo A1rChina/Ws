@@ -9,7 +9,7 @@
 - `npm run build` 生成 dist/index.html，供 Workers 提供页面。正式构建要求 API 鉴权。
 
 ## 在 Cloudflare 控制台连接 GitHub
-选择 A1rChina/Ws 中包含本版本的分支，根目录为仓库根目录。Worker 名称 `ws`，生产分支 `main`。构建命令可留空，Wrangler 会自动执行 `npm run build`，部署命令 `npx wrangler deploy`。需要账户允许创建 SQLite Durable Objects。wrangler.jsonc 定义 STORE 绑定与首次迁移。
+选择 A1rChina/Ws 中包含本版本的分支，根目录为仓库根目录。Worker 名称 `ws`，生产分支 `main`。构建命令可留空，Wrangler 会自动执行 `node build.cjs --deploy`，无前端依赖时采用版本库中的正式页面，部署命令 `npx wrangler deploy`。需要账户允许创建 SQLite Durable Objects。wrangler.jsonc 定义 STORE 绑定与首次迁移。
 在 Workers 设置中添加加密变量 USERS，值为 JSON 数组，每项包含 name、role、password 三个字符串字段。使用唯一用户名及独立随机长密码，至少 12 个字符。角色可用 管理员、跟单、计划、仓库、技术、只读。不要在云端配置 DEMO，禁止提交密钥。未配置 USERS 时业务 API 拒绝访问。
 跟单维护需求、分批和签收，计划登记和改期，仓库核实、模拟完工与发货，技术维护物料与 BOM。所有角色可读及导出全部业务数据。当前使用会话存储中的身份凭证，试点应限制访问。正式上线前需接入企业身份、权限范围、限流、备份恢复和审计控制。
 
@@ -24,3 +24,4 @@
 ## 适用边界
 当前使用工厂与仓库组合名称，尚无独立工厂主数据、跨仓调拨、自动排产和多层 MRP。金蝶、企业微信和 PDA 尚未对接，正式单据仍在金蝶处理。未配置 Logo。页面可在手机浏览器使用。
 每个空间以完整快照读取、事务写入，带版本冲突检查。适合小样本试用，未做生产规模压测。正式使用前需规范化存储、分页、增量更新、冲销和更正、接口幂等及账实核对。
+前端修改后须运行 `npm run build` 并提交 dist/index.html。构建环境采用 Node 24。

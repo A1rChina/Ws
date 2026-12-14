@@ -1,4 +1,9 @@
 const fs = require("fs");
+// Deploy-only runners can use the versioned production page without npm install.
+if (process.argv.includes("--deploy") && !fs.existsSync("node_modules/esbuild") && fs.statSync("dist/index.html", { throwIfNoEntry: false })?.size) {
+  console.log("Using prebuilt dist/index.html");
+  process.exit(0);
+}
 const demo = process.argv.includes("--offline");
 const js = require("esbuild").buildSync({
   entryPoints: ["app.js"],
