@@ -1,0 +1,359 @@
+export const day = (n = 0) =>
+  new Date(Date.now() + 28800000 + n * 86400000).toISOString().slice(0, 10);
+export const blank = () => ({
+  version: 0,
+  items: [],
+  orders: [],
+  batches: [],
+  plans: [],
+  logs: [],
+});
+export const rights = {
+  跟单: ["order", "batch", "receive"],
+  计划: ["plan", "revise"],
+  仓库: ["count", "ship", "finish"],
+  技术: ["item", "bom"],
+  只读: [],
+};
+export const can = (role, type) =>
+  role === "管理员" || rights[role]?.includes(type);
+export const kinds = ["正式订单", "月度预测", "周滚动计划", "每日要货"];
+export const key = (site, sku) => JSON.stringify([site, sku]);
+export function sample() {
+  const s = blank();
+  const products = [
+    "星环氛围灯总成",
+    "前门饰板灯 · 左",
+    "仪表板导光条",
+    "车门线束总成",
+    "顶棚阅读灯",
+    "中控氛围灯",
+    "发光模组",
+    "12PIN 连接器",
+    "RGB 灯珠",
+    "导光材料",
+  ];
+  const sites = ["一厂 · 主仓", "二厂 · 主仓", "苏州三方仓"];
+  const code = (i) =>
+    ["AF", "AF", "LS", "WH", "LS", "AF", "MD", "CN", "LD", "PM"][i] +
+    "-" +
+    (3101 + i);
+  for (const [j, site] of sites.entries())
+    products.slice(0, j === 2 ? 6 : 10).forEach((name, i) => {
+      const parts = [[6, 7], [6], [9], [7], [8], [6], [8]][i] || [];
+      s.items.push({
+        name,
+        site,
+        sku: code(i),
+        stock: [
+          [520, 260, 840, 400, 510, 420, 320, 210, 1500, 600],
+          [360, 540, 80, 660, 210, 500, 1800, 1650, 80, 400],
+          [640, 210, 230, 560, 420, 120],
+        ][j][i],
+        verified: !(j === 1 && i === 8),
+        lead: i === 7 ? 120 : i === 8 ? 95 : 12,
+        bom: parts.map((n) => ({ sku: code(n), rate: n === 8 ? 2 : 1 })),
+      });
+    });
+  const customers = [
+    "星海汽车",
+    "辰光新能源",
+    "远途汽车",
+    "澜川汽车",
+    "华越汽车",
+  ];
+  const volumes = [
+    1200, 860, 1600, 1100, 1850, 1450, 950, 1500, 900, 1300, 1850, 1400, 2100,
+    1750,
+  ];
+  volumes.forEach((q, i) => {
+    const sku = code(i % 6),
+      site = sites[i % 2],
+      due = day(i - 7),
+      id = "PO-" + day().slice(2, 7).replace("-", "") + "-" + (1021 + i),
+      customer = customers[i % 5];
+    s.orders.push({
+      id,
+      customer,
+      kind: kinds[0],
+      part: "OEM-" + (60201 + (i % 6)),
+      qty: q + 200,
+      period: due,
+      owner: ["林晓", "李明", "陈星"][i % 3],
+    });
+    const shipped =
+      i < 5 ? q : [600, 320, 840, 380, 0, 620, 400, 220, 0][i - 5] || 0;
+    s.batches.push({
+      id: "DL-" + (26001 + i),
+      po: id,
+      sku,
+      site,
+      qty: q,
+      when: due + "T" + (i % 2 ? "14:30" : "09:00"),
+      dest: customer + "总装仓",
+      sent: shipped,
+      received: i < 5 ? q : i === 5 ? 500 : 0,
+    });
+    if (i >= 5 && i !== 8 && i !== 12)
+      s.plans.push({
+        id: "PP-" + (1701 + i),
+        sku,
+        site,
+        qty: q,
+        done: [600, 320, 350, 0, 200, 360][i - 5] || 0,
+        due: day(i - 8),
+        owner: "王磊",
+      });
+  });
+  s.orders.push({
+    id: "FC-101",
+    customer: customers[0],
+    part: "OEM-60201",
+    qty: 4800,
+    kind: kinds[1],
+    period: day(30),
+    owner: "林晓",
+  });
+  return s;
+}
+function ensure(ok, msg) {
+  if (!ok) throw Error(msg);
+}
+const word = (v) => {
+  ensure(
+    typeof v === "string" && v.trim() && v.length <= 80,
+    "文字必填，最多 80 字",
+  );
+  return v.trim();
+};
+function num(v, min = 1, max = 1e7) {
+  ensure(
+    Number.isInteger(v) && v >= min && v <= max,
+    "请输入 " + min + " 到 " + max + " 之间的整数",
+  );
+  return v;
+}
+function date(v) {
+  ensure(
+    typeof v === "string" &&
+      /^\d{4}-\d\d-\d\d$/.test(v) &&
+      isFinite(Date.parse(v)) &&
+      new Date(v).toISOString().startsWith(v),
+    "日期无效",
+  );
+  return v;
+}
+export function analyze(s) {
+  const available = new Map(
+    s.items.map((i) => [key(i.site, i.sku), i.verified ? i.stock : 0]),
+  );
+  const items = new Map(s.items.map((i) => [key(i.site, i.sku), i]));
+  const allocate = (site, sku, qty) => {
+    const k = key(site, sku),
+      amount = Math.min(available.get(k), qty);
+    available.set(k, available.get(k) - amount);
+    return amount;
+  };
+  // Actual stock only. Incoming production cannot be shipped until posted.
+  const batches = [...s.batches]
+    .sort((a, b) => a.when.localeCompare(b.when))
+    .map((b) => {
+      const o = s.orders.find((o) => o.id === b.po),
+        ready = allocate(b.site, b.sku, b.qty - b.sent);
+      return {
+        ...b,
+        ready,
+        gap: b.qty - b.sent - ready,
+        order: o,
+        late:
+          b.received < b.qty &&
+          b.when < new Date(Date.now() + 28800000).toISOString().slice(0, 16),
+        item: items.get(key(b.site, b.sku)),
+      };
+    });
+  const plans = [...s.plans]
+    .sort((a, b) => a.due.localeCompare(b.due))
+    .map((p) => {
+      const item = items.get(key(p.site, p.sku)),
+        left = p.qty - p.done;
+      let ready = item.bom.length && item.verified ? left : 0;
+      const parts = item.bom.map((m) => {
+        const material = items.get(key(p.site, m.sku)),
+          need = m.rate * left,
+          held = allocate(p.site, m.sku, need);
+        ready = Math.min(ready, Math.floor(held / m.rate));
+        return { ...m, material, need, held, gap: need - held };
+      });
+      return { ...p, item, left, ready, parts };
+    });
+  const orders = s.orders.map((o) => ({
+    ...o,
+    balance:
+      o.qty -
+      s.batches.filter((b) => b.po === o.id).reduce((n, b) => n + b.qty, 0),
+  }));
+  return { orders, plans, batches, available };
+}
+export function apply(s, a, user = { name: "演示管理员", role: "管理员" }) {
+  ensure(can(user.role, a.type), "当前岗位无操作权限");
+  const item = (site, sku) => {
+    const i = s.items.find((i) => i.site === site && i.sku === sku);
+    ensure(i, "仓库中没有该编码 " + sku);
+    return i;
+  };
+  const unique = (rows, id) => {
+    ensure(!rows.some((r) => r.id === word(id)), "编号重复 " + id);
+    return word(id);
+  };
+  let note = "";
+  switch (a.type) {
+    case "item": {
+      const site = word(a.site),
+        sku = word(a.sku);
+      ensure(
+        !s.items.some((i) => i.site === site && i.sku === sku),
+        "仓库中已有该编码",
+      );
+      s.items.push({
+        site,
+        sku,
+        name: word(a.name),
+        lead: num(a.lead, 0, 3650),
+        stock: num(a.stock, 0),
+        verified: false,
+        bom: [],
+      });
+      break;
+    }
+    case "bom": {
+      const i = item(a.site, a.sku);
+      ensure(Array.isArray(a.bom) && a.bom.length <= 100, "清单格式错误");
+      i.bom = a.bom.map((m) => {
+        const child = item(a.site, m.sku);
+        ensure(
+          child !== i && a.bom.filter((x) => x.sku === m.sku).length === 1,
+          "物料重复或引用自身",
+        );
+        return { sku: m.sku, rate: num(m.rate, 1, 10000) };
+      });
+      const visited = new Set();
+      function visit(x) {
+        ensure(x !== i, "BOM 循环引用");
+        if (visited.has(x)) return;
+        visited.add(x);
+        x.bom.forEach((m) => visit(item(a.site, m.sku)));
+      }
+      i.bom.forEach((m) => visit(item(a.site, m.sku)));
+      break;
+    }
+    case "count": {
+      const i = item(a.site, a.sku);
+      note = i.stock + " → " + num(a.stock, 0) + " · " + word(a.ref);
+      i.stock = a.stock;
+      i.verified = true;
+      break;
+    }
+    case "order": {
+      ensure(
+        Array.isArray(a.rows) && a.rows.length && a.rows.length <= 500,
+        "每批支持 1–500 条需求",
+      );
+      for (const r of a.rows) {
+        ensure(kinds.includes(r.kind), "未知需求类型");
+        s.orders.unshift({
+          id: unique(s.orders, r.id),
+          kind: r.kind,
+          part: word(r.part),
+          customer: word(r.customer),
+          qty: num(r.qty),
+          period: date(r.period),
+          owner: word(r.owner),
+        });
+      }
+      note = a.rows.map((r) => r.id).join("、");
+      break;
+    }
+    case "batch": {
+      const o = analyze(s).orders.find((o) => o.id === a.po);
+      ensure(
+        o?.kind === kinds[0] && num(a.qty) <= o.balance,
+        "超过正式订单行剩余数量",
+      );
+      ensure(
+        /^\d{4}-\d\d-\d\dT([01]\d|2[0-3]):[0-5]\d$/.test(a.when),
+        "到货时间无效",
+      );
+      date(a.when.slice(0, 10));
+      item(a.site, a.sku);
+      s.batches.push({
+        id: unique(s.batches, a.id),
+        po: a.po,
+        sku: a.sku,
+        site: a.site,
+        qty: a.qty,
+        when: a.when,
+        dest: word(a.dest),
+        sent: 0,
+        received: 0,
+      });
+      break;
+    }
+    case "plan":
+      item(a.site, a.sku);
+      s.plans.push({
+        id: unique(s.plans, a.id),
+        sku: a.sku,
+        site: a.site,
+        qty: num(a.qty),
+        due: date(a.due),
+        owner: word(a.owner),
+        done: 0,
+      });
+      break;
+    case "revise": {
+      const p = s.plans.find((p) => p.id === a.id);
+      ensure(p && p.done < p.qty, "计划已完成或不存在");
+      note = p.due + " → " + date(a.due) + " · " + word(a.ref);
+      p.due = a.due;
+      break;
+    }
+    case "finish": {
+      const p = analyze(s).plans.find((p) => p.id === a.id);
+      ensure(p && num(a.qty) <= p.ready, "超过核实齐套数量");
+      for (const m of p.parts) m.material.stock -= m.rate * a.qty;
+      p.item.stock += a.qty;
+      s.plans.find((r) => r.id === a.id).done += a.qty;
+      note = word(a.ref);
+      break;
+    }
+    case "ship":
+    case "receive": {
+      const b = s.batches.find((b) => b.id === a.id);
+      ensure(b, "批次不存在");
+      if (a.type === "ship") {
+        const r = analyze(s).batches.find((r) => r.id === a.id);
+        ensure(num(a.qty) <= r.ready, "超过分配库存");
+        r.item.stock -= a.qty;
+        b.sent += a.qty;
+      } else {
+        ensure(num(a.qty) <= b.sent - b.received, "超过在途数量");
+        b.received += a.qty;
+      }
+      note = word(a.ref);
+      break;
+    }
+    default:
+      throw Error("未知操作");
+  }
+  s.version++;
+  s.logs.unshift({
+    time: new Date().toISOString(),
+    user: user.name,
+    type: a.type,
+    ref: a.id || a.sku || "",
+    site: a.site || "",
+    qty: a.qty || "",
+    note,
+  });
+  return s;
+}
