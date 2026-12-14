@@ -171,7 +171,7 @@ async function sync(a) {
     next = await r.json();
     if (r.status === 401) {
       sessionStorage.removeItem(sessionKey);
-      login();
+      login(new URLSearchParams(location.search).get("activate") === "1");
       return;
     }
     if (!r.ok) throw Error(next.error || "服务暂不可用");
@@ -194,7 +194,7 @@ function login(activate = false) {
       'autocomplete="username" autocapitalize="none" spellcheck="false"',
     ) +
       field(
-        "密码",
+        activate ? "初始密码（6 位）" : "密码",
         "password",
         "password",
         "",
@@ -234,11 +234,19 @@ function login(activate = false) {
       if (!name.trim()) throw Error("请填写用户名");
       const a = { name: name.trim(), password };
       if (activate) {
+        if (password.length !== 6) throw Error("请输入 6 位初始密码");
         if (newPassword !== confirmPassword) throw Error("两次新密码不一致");
         a.activationCode = activationCode.trim();
         a.newPassword = newPassword;
+      } else if (password.length === 6) {
+        login(true);
+        const fields = modal.querySelector("form").elements;
+        fields.name.value = a.name;
+        fields.password.value = password;
+        fields.activationCode.focus();
+        return;
       } else if (password.length < 12)
-        throw Error("初始密码请通过「首次激活账号」使用");
+        throw Error("请输入 6 位初始密码或至少 12 位的正式密码");
 
       const response = await fetch("/api/login", {
         method: "POST",
@@ -247,6 +255,7 @@ function login(activate = false) {
       });
       const result = await response.json();
       if (!response.ok) throw Error(result.error || "登录失败");
+      if (activate) history.replaceState(null, "", location.pathname);
       sessionStorage.setItem(sessionKey, result.token);
       await sync();
     },
