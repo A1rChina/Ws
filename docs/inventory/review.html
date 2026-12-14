@@ -1,0 +1,349 @@
+<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Ways SCM · 库存数据库设计</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#f3f6f8;color:#21394a;font:16px/1.8 system-ui,"Microsoft YaHei",sans-serif}main{margin:auto;max-width:1180px;background:white;padding:28px 5% 75px}nav{position:sticky;top:0;z-index:3;background:#12354b;padding:12px 3%;display:flex;gap:18px;align-items:center;flex-wrap:wrap;font-size:14px}nav a,nav b{color:white;text-decoration:none}nav a:hover{color:#7ce8ce}nav b{color:#8be2cb;letter-spacing:2px}h1,h2,h3{color:#12354b;line-height:1.4;scroll-margin-top:116px}h1{font-size:clamp(26px,3vw,38px);margin-bottom:6px}h1+p{color:#537086}h2{font-size:23px;margin:42px 0 18px;padding-top:18px;border-top:2px solid #12806c}h3{color:#087261;font-size:19px;margin:24px 0 8px}p{overflow-wrap:anywhere;margin:9px 0 14px}strong{color:#075e57}table{width:100%;border-collapse:collapse;font-size:14px;line-height:1.65}td,th{padding:10px 12px;vertical-align:top;border-bottom:1px solid #dae4ea;text-align:left}th{background:#1e495e;color:white;white-space:nowrap}td:first-child{font-weight:600;color:#174b5c;min-width:128px}tr:nth-child(even){background:#f4f8fa}.wide{overflow:auto;margin:14px 0}svg{width:100%;min-width:770px;height:auto}input{font:inherit;padding:10px;width:100%;border:1px solid #6d8d9b;border-radius:7px}section td:first-child,section td:nth-child(4){font-family:monospace;white-space:nowrap}section td:nth-child(2){min-width:125px}section td:nth-child(3){min-width:62px}section table{min-width:720px}section{margin-bottom:36px}output{color:#08665b} @media print{nav,input,output{display:none}main{padding:0}body,table{font-size:10pt}section,tr,svg{break-inside:avoid}h2,h3{break-after:avoid}.wide{overflow:visible}section table,svg{min-width:0}svg{max-height:23cm}th{color:#12354b;border:1px solid #ccc}}</style>
+<nav><b>WAYS / SCM</b><a href="#s01">架构</a><a href="#er">ER 图</a><a href="#s04">金蝶映射</a><a href="#s06">规则</a><a href="#s09">验收</a><a href="#s10">待决项</a><a href="#dict">字段字典</a></nav><main><h1>Ways SCM 库存数据库设计评审稿</h1><p>V0.9 · 2026-12-14 · 基线 9cca2a7 · 仅供评审，未执行任何数据库变更</p><h2 id="s01">01　先解决库存查证，再决定计划占用</h2><p><strong>建议一期只建设查询和对账能力。</strong> 金蝶负责正式库存和单据。Ways 保存每次收到的库存明细、当前有效版本、来源依据和核实记录。生产与交付继续使用现行协同台账，切换算法前先做影子比对。二期才考虑真实锁定。没有可靠回执时，只给建议。</p><div class="wide"><table><thead><tr><th>评审问题</th><th>设计结论</th><th>业务影响</th></tr></thead><tbody><tr><td>为何在用户库查不到库存</td><td>现有 D1 的 DB 指向 ws-users，存放账号和会话。公司空间 company-v2 在 STORE 的 Ledger 内以 ledger(id,content) 保存分块 JSON</td><td>需按 id 升序拼接完整 JSON，逐块不能当作库存行。本文未连接生产数据</td></tr><tr><td>何处查金蝶数量</td><td>建议独立 D1 业务库 ws-inventory，绑定 INVENTORY_DB。由 Worker 提供分页查询、导出与受控发布</td><td>名称为提案。保留现有 DB、STORE 和鉴权。用户库不加库存表</td></tr><tr><td>如何防止两份库存都被修改</td><td>一期新库仅作影子读模型。切换后金蝶快照只写新库，旧台账继续记录试算</td><td>同一事实仅一个写入入口，禁止浏览器直连 D1 或在两个存储中分别扣料</td></tr><tr><td>是否马上采用独立 D1</td><td>待审。若只需下载对账结果，可先保留 Durable Object 并做只读查询投影</td><td>D1 便于 SQL 分析，但增加跨库一致性和按行成本。须用实际规模和恢复演练决定</td></tr></tbody></table></div><p><strong>范围</strong>　只设计库存域及对订单、交付、生产、BOM 的引用。用户、会话、订单、签收及工单继续由原系统管理。采购在途、调拨在途、正式出入库流水及财务不由两次余额倒推出。工厂与库存组织没有已确认的一一关系，不从名称推断。</p><h2 id="s02">02　样本证据与数据粒度</h2><p>核对文件《即时库存_2026121421301489_101895.xlsx》Sheet1，表头第 1 行，明细第 2–2299 行，合计第 2300 行。文件名提示北京时间 2026-12-14 21:30:14，须与导出条件共同确认。以下数字只描述文件，不代表已核验线上库。</p><div class="wide"><table><thead><tr><th>观测口径</th><th>样本数量</th><th>设计影响</th></tr></thead><tbody><tr><td>组织、仓库、主单位</td><td>2 个组织，26 个仓名，8 种单位</td><td>分别建组织、仓库。Pcs、件、米、张、卷、个、千克、根按原码隔离</td></tr><tr><td>物料编码 → 组织物料 → 仓库物料</td><td>814 → 892 → 1,261</td><td>编码全局去重会把多个组织的资料合并。主数据按账套和组织隔离</td></tr><tr><td>来源行 → 可见库存维度组合</td><td>2,298 → 2,239</td><td>按组织、仓库、物料、单位、状态、货主类型及编码、保管者类型及编码、批号分组。31 组 90 行重复维度，共差 59 行</td></tr><tr><td>全部 16 列完全相同</td><td>5 组 12 行</td><td>仍保留行号与次数，待业务确认是否有隐藏维度，不按内容 DISTINCT</td></tr><tr><td>批号空、规格空、有小数的明细</td><td>66、460、163 行</td><td>批号与规格允许空，数量保存至四位小数。空批号不作为唯一键</td></tr><tr><td>状态与权属</td><td>57 行废品的可用量均大于零，另有 9 行客户货物</td><td>原文照存，按权限和用途判定可分配性。不能以可用量大于零代替质量判断</td></tr><tr><td>两列数量不相等</td><td>60 行</td><td>分别保留库存量和可用量，二者差额不能直接解释为已锁定量</td></tr></tbody></table></div><p><strong>示例</strong>　同仓同料 A 批 100 件、可用 80 件，B 批 20 件、可用 20 件但为废品。对账显示库存量 120、金蝶可用量 100。假定 A 批核实 78 件且符合准用规则，B 批隔离，则计划基数 78。已锁 15 件中有 5 件已被金蝶可用量扣除且有证据，剩余本地占用 10，新增可承诺 68。回执不清时暂停相关分配。</p><h2 id="s03">03　数据路径与责任</h2><div class="wide"><table><thead><tr><th>层次</th><th>读取与写入</th><th>边界</th></tr></thead><tbody><tr><td>来源</td><td>金蝶 Excel；未来金蝶只读 API；受控旧快照恢复</td><td>每次明确账套、筛选范围、时点、单位和完整性。Excel 与 API 共享版本线</td></tr><tr><td>接入</td><td>Worker 认证及范围校验 → 解析、校验 → ingest 暂存 → stock_set 和 stock_line 分批写入</td><td>每批来源独立保留。原始文件如需归档使用私有受控存储和摘要，保留期限待定</td></tr><tr><td>发布</td><td>按账套串行协调，校验受影响 active_stock.generation → 原子切换指针、批次状态和审计</td><td>可借助 Durable Object 排队，最终写入约束在同一个业务库。认证库只传身份上下文</td></tr><tr><td>查询</td><td>active_stock → stock_set → stock_line，再关联仓物、组织、主体；历史按批次读取</td><td>只返回已发布版本。分页、条件筛选、导出沿用同一权限。多时点结果逐行标注</td></tr><tr><td>计划</td><td>现有订单与 BOM → 有版本的 requirement → eligibility、verification → allocation → reconcile</td><td>二期只经受控接口传递引用，保留原业务单号，不跨库声明物理外键。业务源版本不符即拒绝</td></tr></tbody></table></div><p><strong>取舍</strong>　不另建可手工编辑的即时库存汇总表。明细汇总是查询结果，读压过大再增加可重建的投影。保管者与货主共用主体档案、分列引用。批号不是全局主键。库位、辅助属性、生产日期、货主细分和版本需等待 API 样本；在确认前只保留扩展原文，不能将空值解释为相同批次。</p><p><strong>容量评估</strong>　按此样本，若未来每 15 分钟留一份全量，一天约 220,608 条明细，30 天约 662 万条，另有版本、索引和审计开销。这个频率仅供测算。上线前实测写入耗时、每行字节、索引开销、读写计费与恢复时间。先做按需 Excel。API 高频场景应复用未变化的版本或用经验证的增量加周期全量，先制定冷热分层及归档政策，不能盲目永久复制全量。</p><h2 id="er">ER 关系图</h2><p>箭头从父表指向子表，分叉端表示零至多条，圆圈加竖线表示零或一条。虚线为可空外键，点线为逻辑引用。蓝色为主数据，绿色为一期业务记录，金色为二期扩展。完整基数见文末关系索引。</p><h3>一期　从来源行追到当前库存</h3><div class="wide"><svg width="487pt" height="529pt"
+ viewBox="0.00 0.00 486.68 528.68" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="g1-graph0" class="graph" transform="scale(1 1) rotate(0) translate(15.84 512.84)">
+<title>G</title>
+<polygon fill="white" stroke="transparent" points="-15.84,15.84 -15.84,-512.84 470.84,-512.84 470.84,15.84 -15.84,15.84"/>
+<!-- org&#45;&gt;warehouse -->
+<g id="g1-edge1" class="edge">
+<title>org&#45;&gt;warehouse</title>
+<path fill="none" stroke="#728a9a" d="M106.71,-454.8C114.73,-442.06 125.16,-425.48 133.77,-411.79"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="133.83,-411.7 139.86,-407.7 135.59,-408.91 137.34,-406.12 137.34,-406.12 137.34,-406.12 135.59,-408.91 134.83,-404.53 133.83,-411.7 133.83,-411.7"/>
+<text text-anchor="middle" x="141.5" y="-428" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">org_id</text>
+</g>
+<!-- org&#45;&gt;material -->
+<g id="g1-edge2" class="edge">
+<title>org&#45;&gt;material</title>
+<path fill="none" stroke="#728a9a" d="M81.52,-454.8C73.64,-442.06 63.4,-425.48 54.94,-411.79"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="54.9,-411.73 53.96,-404.55 53.17,-408.92 51.43,-406.12 51.43,-406.12 51.43,-406.12 53.17,-408.92 48.9,-407.68 54.9,-411.73 54.9,-411.73"/>
+<text text-anchor="middle" x="85.5" y="-428" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">org_id</text>
+</g>
+<!-- warehouse&#45;&gt;stock_key -->
+<g id="g1-edge3" class="edge">
+<title>warehouse&#45;&gt;stock_key</title>
+<path fill="none" stroke="#728a9a" d="M144.33,-363.8C140.81,-351.29 136.26,-335.07 132.45,-321.52"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="132.44,-321.47 133.51,-314.31 131.54,-318.29 130.65,-315.12 130.65,-315.12 130.65,-315.12 131.54,-318.29 127.79,-315.92 132.44,-321.47 132.44,-321.47"/>
+<text text-anchor="middle" x="172" y="-337" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">warehouse_id</text>
+</g>
+<!-- material&#45;&gt;stock_key -->
+<g id="g1-edge4" class="edge">
+<title>material&#45;&gt;stock_key</title>
+<path fill="none" stroke="#728a9a" d="M52.77,-363.65C59.58,-354.21 68.2,-343.09 77,-334 81.76,-329.08 87.13,-324.19 92.5,-319.63"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="92.78,-319.4 99.76,-317.46 95.32,-317.29 97.86,-315.18 97.86,-315.18 97.86,-315.18 95.32,-317.29 95.96,-312.89 92.78,-319.4 92.78,-319.4"/>
+<text text-anchor="middle" x="104" y="-337" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">material_id</text>
+</g>
+<!-- party&#45;&gt;stock_line -->
+<g id="g1-edge10" class="edge">
+<title>party&#45;&gt;stock_line</title>
+<path fill="none" stroke="#728a9a" d="M411.97,-181.63C409.16,-171.73 404.52,-160.23 397,-152 389,-143.24 378.6,-136.23 367.96,-130.7"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="367.96,-130.7 363.36,-125.12 365,-129.24 362.04,-127.78 362.04,-127.78 362.04,-127.78 365,-129.24 360.73,-130.44 367.96,-130.7 367.96,-130.7"/>
+<text text-anchor="middle" x="426" y="-155" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">owner_id</text>
+</g>
+<!-- party&#45;&gt;stock_line -->
+<g id="g1-edge11" class="edge">
+<title>party&#45;&gt;stock_line</title>
+<path fill="none" stroke="#728a9a" d="M376.86,-185.51C365.68,-179.55 354.09,-172.01 345,-163 338.25,-156.3 332.63,-147.63 328.25,-139.39"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="328.1,-139.12 327.79,-131.89 326.62,-136.17 325.13,-133.22 325.13,-133.22 325.13,-133.22 326.62,-136.17 322.48,-134.56 328.1,-139.12 328.1,-139.12"/>
+<text text-anchor="middle" x="368" y="-155" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">keeper_id</text>
+</g>
+<!-- stock_key&#45;&gt;stock_set -->
+<g id="g1-edge7" class="edge">
+<title>stock_key&#45;&gt;stock_set</title>
+<path fill="none" stroke="#728a9a" d="M145.88,-272.8C159.29,-259.83 176.8,-242.88 191.1,-229.06"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="191.46,-228.7 198.27,-226.25 193.83,-226.41 196.21,-224.12 196.21,-224.12 196.21,-224.12 193.83,-226.41 194.14,-221.98 191.46,-228.7 191.46,-228.7"/>
+<text text-anchor="middle" x="192.5" y="-246" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">key_id</text>
+</g>
+<!-- stock_key&#45;&gt;active_stock -->
+<g id="g1-edge12" class="edge">
+<title>stock_key&#45;&gt;active_stock</title>
+<path fill="none" stroke="#728a9a" d="M123.89,-272.62C123.17,-250.11 123.49,-212.94 131,-182 134.43,-167.87 140.69,-153.05 146.7,-140.78"/>
+<ellipse fill="none" stroke="#728a9a" cx="149.38" cy="-135.48" rx="2.64" ry="2.64"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="144.95,-136.94 150.84,-139.92 150.24,-141.09 144.35,-138.11 144.95,-136.94"/>
+<polyline fill="none" stroke="#728a9a" points="148.19,-137.84 146.7,-140.78 "/>
+<text text-anchor="middle" x="146.5" y="-200.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">key_id</text>
+</g>
+<!-- ingest&#45;&gt;ingest -->
+<g id="g1-edge5" class="edge">
+<title>ingest&#45;&gt;ingest</title>
+<path fill="none" stroke="#728a9a" stroke-dasharray="5,2" d="M312.07,-302.25C325.34,-302.29 336,-299.54 336,-294 336,-289.45 328.82,-286.79 318.92,-286"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="318.66,-285.99 312.17,-282.78 315.36,-285.87 312.07,-285.75 312.07,-285.75 312.07,-285.75 315.36,-285.87 311.96,-288.72 318.66,-285.99 318.66,-285.99"/>
+<text text-anchor="middle" x="362" y="-291.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">corrects_id</text>
+</g>
+<!-- ingest&#45;&gt;stock_set -->
+<g id="g1-edge6" class="edge">
+<title>ingest&#45;&gt;stock_set</title>
+<path fill="none" stroke="#728a9a" d="M260.29,-272.8C252.27,-260.06 241.84,-243.48 233.23,-229.79"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="233.17,-229.7 232.17,-222.53 231.41,-226.91 229.66,-224.12 229.66,-224.12 229.66,-224.12 231.41,-226.91 227.14,-225.7 233.17,-229.7 233.17,-229.7"/>
+<text text-anchor="middle" x="266" y="-246" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">load_id</text>
+</g>
+<!-- ingest&#45;&gt;stock_line -->
+<g id="g1-edge8" class="edge">
+<title>ingest&#45;&gt;stock_line</title>
+<path fill="none" stroke="#728a9a" d="M282.87,-272.68C285.47,-266.76 288.08,-260.21 290,-254 302.01,-215.2 309.67,-168.67 313.65,-139.97"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="313.65,-139.97 317.48,-133.82 314.09,-136.7 314.54,-133.43 314.54,-133.43 314.54,-133.43 314.09,-136.7 311.59,-133.03 313.65,-139.97 313.65,-139.97"/>
+<text text-anchor="middle" x="324" y="-200.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">load_id</text>
+</g>
+<!-- stock_set&#45;&gt;stock_line -->
+<g id="g1-edge9" class="edge">
+<title>stock_set&#45;&gt;stock_line</title>
+<path fill="none" stroke="#728a9a" d="M232.7,-182C240.68,-172.42 250.82,-161.09 261,-152 266.8,-146.82 273.31,-141.74 279.78,-137.04"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="279.81,-137.01 286.91,-135.6 282.5,-135.1 285.19,-133.18 285.19,-133.18 285.19,-133.18 282.5,-135.1 283.46,-130.76 279.81,-137.01 279.81,-137.01"/>
+<text text-anchor="middle" x="275" y="-155" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">set_id</text>
+</g>
+<!-- stock_set&#45;&gt;active_stock -->
+<g id="g1-edge13" class="edge">
+<title>stock_set&#45;&gt;active_stock</title>
+<path fill="none" stroke="#728a9a" d="M204.52,-181.8C197,-169.63 187.31,-153.95 179.08,-140.64"/>
+<ellipse fill="none" stroke="#728a9a" cx="175.82" cy="-135.36" rx="2.64" ry="2.64"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="174.75,-139.9 180.36,-136.43 181.05,-137.56 175.44,-141.03 174.75,-139.9"/>
+<polyline fill="none" stroke="#728a9a" points="177.21,-137.61 178.94,-140.41 "/>
+<text text-anchor="middle" x="207" y="-155" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">set_id</text>
+</g>
+<!-- stock_line&#45;&gt;verification -->
+<g id="g1-edge14" class="edge">
+<title>stock_line&#45;&gt;verification</title>
+<path fill="none" stroke="#728a9a" d="M317,-90.8C317,-78.4 317,-62.36 317,-48.89"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="317,-48.72 319.97,-42.12 317,-45.42 317,-42.12 317,-42.12 317,-42.12 317,-45.42 314.03,-42.12 317,-48.72 317,-48.72"/>
+<text text-anchor="middle" x="333" y="-64" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">line_id</text>
+</g>
+<!-- audit&#45;&gt;ingest -->
+<g id="g1-edge15" class="edge">
+<title>audit&#45;&gt;ingest</title>
+<path fill="none" stroke="#728a9a" stroke-dasharray="1,5" d="M273,-363.8C273,-349.24 273,-329.66 273,-315.12"/>
+<text text-anchor="middle" x="302.5" y="-337" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">审计对象示例</text>
+</g>
+<!-- org -->
+<g id="g1-node1" class="node">
+<title>org</title>
+<path fill="#ebf4ff" stroke="#155b8a" d="M121,-497C121,-497 67,-497 67,-497 61,-497 55,-491 55,-485 55,-485 55,-467 55,-467 55,-461 61,-455 67,-455 67,-455 121,-455 121,-455 127,-455 133,-461 133,-467 133,-467 133,-485 133,-485 133,-491 127,-497 121,-497"/>
+<text text-anchor="middle" x="94" y="-479.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">库存组织</text>
+<text text-anchor="middle" x="94" y="-465.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">org</text>
+</g>
+<!-- warehouse -->
+<g id="g1-node2" class="node">
+<title>warehouse</title>
+<path fill="#ebf4ff" stroke="#155b8a" d="M186,-406C186,-406 114,-406 114,-406 108,-406 102,-400 102,-394 102,-394 102,-376 102,-376 102,-370 108,-364 114,-364 114,-364 186,-364 186,-364 192,-364 198,-370 198,-376 198,-376 198,-394 198,-394 198,-400 192,-406 186,-406"/>
+<text text-anchor="middle" x="150" y="-388.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">仓库</text>
+<text text-anchor="middle" x="150" y="-374.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">warehouse</text>
+</g>
+<!-- material -->
+<g id="g1-node3" class="node">
+<title>material</title>
+<path fill="#ebf4ff" stroke="#155b8a" d="M66,-406C66,-406 12,-406 12,-406 6,-406 0,-400 0,-394 0,-394 0,-376 0,-376 0,-370 6,-364 12,-364 12,-364 66,-364 66,-364 72,-364 78,-370 78,-376 78,-376 78,-394 78,-394 78,-400 72,-406 66,-406"/>
+<text text-anchor="middle" x="39" y="-388.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">组织物料</text>
+<text text-anchor="middle" x="39" y="-374.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">material</text>
+</g>
+<!-- party -->
+<g id="g1-node4" class="node">
+<title>party</title>
+<path fill="#ebf4ff" stroke="#155b8a" d="M443,-224C443,-224 389,-224 389,-224 383,-224 377,-218 377,-212 377,-212 377,-194 377,-194 377,-188 383,-182 389,-182 389,-182 443,-182 443,-182 449,-182 455,-188 455,-194 455,-194 455,-212 455,-212 455,-218 449,-224 443,-224"/>
+<text text-anchor="middle" x="416" y="-206.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">业务主体</text>
+<text text-anchor="middle" x="416" y="-192.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">party</text>
+</g>
+<!-- stock_key -->
+<g id="g1-node5" class="node">
+<title>stock_key</title>
+<path fill="#ebf4ff" stroke="#155b8a" d="M157,-315C157,-315 93,-315 93,-315 87,-315 81,-309 81,-303 81,-303 81,-285 81,-285 81,-279 87,-273 93,-273 93,-273 157,-273 157,-273 163,-273 169,-279 169,-285 169,-285 169,-303 169,-303 169,-309 163,-315 157,-315"/>
+<text text-anchor="middle" x="125" y="-297.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">仓库物料</text>
+<text text-anchor="middle" x="125" y="-283.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">stock_key</text>
+</g>
+<!-- ingest -->
+<g id="g1-node6" class="node">
+<title>ingest</title>
+<path fill="#e3f5f0" stroke="#08665b" d="M300,-315C300,-315 246,-315 246,-315 240,-315 234,-309 234,-303 234,-303 234,-285 234,-285 234,-279 240,-273 246,-273 246,-273 300,-273 300,-273 306,-273 312,-279 312,-285 312,-285 312,-303 312,-303 312,-309 306,-315 300,-315"/>
+<text text-anchor="middle" x="273" y="-297.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">导入批次</text>
+<text text-anchor="middle" x="273" y="-283.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">ingest</text>
+</g>
+<!-- stock_set -->
+<g id="g1-node7" class="node">
+<title>stock_set</title>
+<path fill="#e3f5f0" stroke="#08665b" d="M247.5,-224C247.5,-224 186.5,-224 186.5,-224 180.5,-224 174.5,-218 174.5,-212 174.5,-212 174.5,-194 174.5,-194 174.5,-188 180.5,-182 186.5,-182 186.5,-182 247.5,-182 247.5,-182 253.5,-182 259.5,-188 259.5,-194 259.5,-194 259.5,-212 259.5,-212 259.5,-218 253.5,-224 247.5,-224"/>
+<text text-anchor="middle" x="217" y="-206.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">库存版本</text>
+<text text-anchor="middle" x="217" y="-192.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">stock_set</text>
+</g>
+<!-- stock_line -->
+<g id="g1-node8" class="node">
+<title>stock_line</title>
+<path fill="#e3f5f0" stroke="#08665b" d="M350,-133C350,-133 284,-133 284,-133 278,-133 272,-127 272,-121 272,-121 272,-103 272,-103 272,-97 278,-91 284,-91 284,-91 350,-91 350,-91 356,-91 362,-97 362,-103 362,-103 362,-121 362,-121 362,-127 356,-133 350,-133"/>
+<text text-anchor="middle" x="317" y="-115.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">来源明细</text>
+<text text-anchor="middle" x="317" y="-101.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">stock_line</text>
+</g>
+<!-- active_stock -->
+<g id="g1-node9" class="node">
+<title>active_stock</title>
+<path fill="#e3f5f0" stroke="#08665b" d="M202.5,-133C202.5,-133 121.5,-133 121.5,-133 115.5,-133 109.5,-127 109.5,-121 109.5,-121 109.5,-103 109.5,-103 109.5,-97 115.5,-91 121.5,-91 121.5,-91 202.5,-91 202.5,-91 208.5,-91 214.5,-97 214.5,-103 214.5,-103 214.5,-121 214.5,-121 214.5,-127 208.5,-133 202.5,-133"/>
+<text text-anchor="middle" x="162" y="-115.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">当前指针</text>
+<text text-anchor="middle" x="162" y="-101.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">active_stock</text>
+</g>
+<!-- verification -->
+<g id="g1-node10" class="node">
+<title>verification</title>
+<path fill="#e3f5f0" stroke="#08665b" d="M353,-42C353,-42 281,-42 281,-42 275,-42 269,-36 269,-30 269,-30 269,-12 269,-12 269,-6 275,0 281,0 281,0 353,0 353,0 359,0 365,-6 365,-12 365,-12 365,-30 365,-30 365,-36 359,-42 353,-42"/>
+<text text-anchor="middle" x="317" y="-24.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">库存核实</text>
+<text text-anchor="middle" x="317" y="-10.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">verification</text>
+</g>
+<!-- audit -->
+<g id="g1-node11" class="node">
+<title>audit</title>
+<path fill="#e3f5f0" stroke="#08665b" d="M300,-406C300,-406 246,-406 246,-406 240,-406 234,-400 234,-394 234,-394 234,-376 234,-376 234,-370 240,-364 246,-364 246,-364 300,-364 300,-364 306,-364 312,-370 312,-376 312,-376 312,-394 312,-394 312,-400 306,-406 300,-406"/>
+<text text-anchor="middle" x="273" y="-388.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">操作审计</text>
+<text text-anchor="middle" x="273" y="-374.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">audit</text>
+</g>
+</g>
+</svg>
+</div><h3>二期　从分配追到计划和回执</h3><div class="wide"><svg width="479pt" height="347pt"
+ viewBox="0.00 0.00 479.18 346.68" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="g2-graph0" class="graph" transform="scale(1 1) rotate(0) translate(15.84 330.84)">
+<title>G</title>
+<polygon fill="white" stroke="transparent" points="-15.84,15.84 -15.84,-330.84 463.34,-330.84 463.34,15.84 -15.84,15.84"/>
+<!-- party&#45;&gt;eligibility -->
+<g id="g2-edge2" class="edge">
+<title>party&#45;&gt;eligibility</title>
+<path fill="none" stroke="#728a9a" d="M26.94,-276.18C18.18,-270.47 10.01,-263.15 5,-254 0.36,-245.53 3.48,-236.89 9.49,-229.21"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="9.67,-229.01 16.28,-226.04 11.86,-226.54 14.06,-224.07 14.06,-224.07 14.06,-224.07 11.86,-226.54 11.84,-222.1 9.67,-229.01 9.67,-229.01"/>
+<text text-anchor="middle" x="27" y="-246" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">owner_id</text>
+</g>
+<!-- party&#45;&gt;eligibility -->
+<g id="g2-edge3" class="edge">
+<title>party&#45;&gt;eligibility</title>
+<path fill="none" stroke="#728a9a" d="M60.55,-272.8C57.18,-260.29 52.81,-244.07 49.15,-230.52"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="49.14,-230.49 50.29,-223.34 48.28,-227.3 47.42,-224.12 47.42,-224.12 47.42,-224.12 48.28,-227.3 44.56,-224.89 49.14,-230.49 49.14,-230.49"/>
+<text text-anchor="middle" x="79" y="-246" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">keeper_id</text>
+</g>
+<!-- stock_key&#45;&gt;eligibility -->
+<g id="g2-edge1" class="edge">
+<title>stock_key&#45;&gt;eligibility</title>
+<path fill="none" stroke="#728a9a" d="M158.74,-272.8C135.95,-259.38 105.95,-241.69 82.06,-227.61"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="81.81,-227.47 77.64,-221.56 78.97,-225.79 76.13,-224.12 76.13,-224.12 76.13,-224.12 78.97,-225.79 74.62,-226.67 81.81,-227.47 81.81,-227.47"/>
+<text text-anchor="middle" x="142.5" y="-246" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">key_id</text>
+</g>
+<!-- stock_key&#45;&gt;requirement -->
+<g id="g2-edge4" class="edge">
+<title>stock_key&#45;&gt;requirement</title>
+<path fill="none" stroke="#728a9a" d="M237.33,-273.47C268.47,-259.75 310.23,-241.35 342.96,-226.93"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="343.33,-226.76 350.57,-226.82 346.35,-225.43 349.37,-224.1 349.37,-224.1 349.37,-224.1 346.35,-225.43 348.18,-221.38 343.33,-226.76 343.33,-226.76"/>
+<text text-anchor="middle" x="321.5" y="-246" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">key_id</text>
+</g>
+<!-- eligibility&#45;&gt;allocation -->
+<g id="g2-edge7" class="edge">
+<title>eligibility&#45;&gt;allocation</title>
+<path fill="none" stroke="#728a9a" d="M75.54,-181.91C91.56,-172.53 111.1,-161.38 129,-152 139.27,-146.62 150.41,-141.11 161.07,-135.99"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="161.33,-135.87 168.56,-135.7 164.3,-134.44 167.28,-133.02 167.28,-133.02 167.28,-133.02 164.3,-134.44 166,-130.34 161.33,-135.87 161.33,-135.87"/>
+<text text-anchor="middle" x="150.5" y="-155" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">policy_id</text>
+</g>
+<!-- stock_set&#45;&gt;reconcile -->
+<g id="g2-edge11" class="edge">
+<title>stock_set&#45;&gt;reconcile</title>
+<path fill="none" stroke="#728a9a" stroke-dasharray="5,2" d="M366.03,-90.8C353.2,-77.83 336.45,-60.88 322.77,-47.06"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="322.53,-46.81 320,-40.03 320.21,-44.46 317.89,-42.12 317.89,-42.12 317.89,-42.12 320.21,-44.46 315.78,-44.2 322.53,-46.81 322.53,-46.81"/>
+<text text-anchor="middle" x="361" y="-64" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">set_id</text>
+</g>
+<!-- stock_line&#45;&gt;allocation -->
+<g id="g2-edge6" class="edge">
+<title>stock_line&#45;&gt;allocation</title>
+<path fill="none" stroke="#728a9a" d="M166.16,-181.8C174.47,-169.06 185.27,-152.48 194.2,-138.79"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="194.29,-138.65 200.38,-134.74 196.09,-135.88 197.89,-133.12 197.89,-133.12 197.89,-133.12 196.09,-135.88 195.4,-131.49 194.29,-138.65 194.29,-138.65"/>
+<text text-anchor="middle" x="201" y="-155" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">line_id</text>
+</g>
+<!-- verification&#45;&gt;allocation -->
+<g id="g2-edge8" class="edge">
+<title>verification&#45;&gt;allocation</title>
+<path fill="none" stroke="#728a9a" d="M256.61,-181.8C248.16,-169.06 237.17,-152.48 228.09,-138.79"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="227.98,-138.62 226.81,-131.47 226.16,-135.87 224.34,-133.12 224.34,-133.12 224.34,-133.12 226.16,-135.87 221.86,-134.76 227.98,-138.62 227.98,-138.62"/>
+<text text-anchor="middle" x="265" y="-155" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">check_id</text>
+</g>
+<!-- requirement&#45;&gt;allocation -->
+<g id="g2-edge5" class="edge">
+<title>requirement&#45;&gt;allocation</title>
+<path fill="none" stroke="#728a9a" d="M353.42,-181.78C334.66,-172.66 312.22,-161.78 292,-152 281.21,-146.78 269.61,-141.19 258.65,-135.91"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="258.58,-135.88 253.92,-130.34 255.61,-134.45 252.64,-133.02 252.64,-133.02 252.64,-133.02 255.61,-134.45 251.35,-135.69 258.58,-135.88 258.58,-135.88"/>
+<text text-anchor="middle" x="332.5" y="-155" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">need_id</text>
+</g>
+<!-- allocation&#45;&gt;allocation -->
+<g id="g2-edge9" class="edge">
+<title>allocation&#45;&gt;allocation</title>
+<path fill="none" stroke="#728a9a" stroke-dasharray="5,2" d="M255.8,-120.23C269.13,-119.99 279.5,-117.24 279.5,-112 279.5,-107.7 272.52,-105.08 262.66,-104.14"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="262.39,-104.13 255.96,-100.8 259.09,-103.95 255.8,-103.77 255.8,-103.77 255.8,-103.77 259.09,-103.95 255.64,-106.73 262.39,-104.13 262.39,-104.13"/>
+<text text-anchor="middle" x="302.5" y="-109.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">parent_id</text>
+</g>
+<!-- allocation&#45;&gt;reconcile -->
+<g id="g2-edge10" class="edge">
+<title>allocation&#45;&gt;reconcile</title>
+<path fill="none" stroke="#728a9a" d="M230.74,-90.8C243.42,-77.83 259.99,-60.88 273.51,-47.06"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="273.72,-46.84 280.46,-44.19 276.03,-44.48 278.34,-42.12 278.34,-42.12 278.34,-42.12 276.03,-44.48 276.21,-40.04 273.72,-46.84 273.72,-46.84"/>
+<text text-anchor="middle" x="290" y="-64" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">allocation_id</text>
+</g>
+<!-- reconcile&#45;&gt;reconcile -->
+<g id="g2-edge12" class="edge">
+<title>reconcile&#45;&gt;reconcile</title>
+<path fill="none" stroke="#728a9a" stroke-dasharray="5,2" d="M340.21,-29.25C353.51,-29.12 364,-26.37 364,-21 364,-16.59 356.94,-13.95 347.06,-13.08"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="346.8,-13.06 340.35,-9.79 343.51,-12.91 340.21,-12.75 340.21,-12.75 340.21,-12.75 343.51,-12.91 340.07,-15.72 346.8,-13.06 346.8,-13.06"/>
+<text text-anchor="middle" x="390" y="-18.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">reverses_id</text>
+</g>
+<!-- party -->
+<g id="g2-node1" class="node">
+<title>party</title>
+<path fill="#ebf4ff" stroke="#155b8a" d="M93,-315C93,-315 39,-315 39,-315 33,-315 27,-309 27,-303 27,-303 27,-285 27,-285 27,-279 33,-273 39,-273 39,-273 93,-273 93,-273 99,-273 105,-279 105,-285 105,-285 105,-303 105,-303 105,-309 99,-315 93,-315"/>
+<text text-anchor="middle" x="66" y="-297.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">业务主体</text>
+<text text-anchor="middle" x="66" y="-283.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">party</text>
+</g>
+<!-- stock_key -->
+<g id="g2-node2" class="node">
+<title>stock_key</title>
+<path fill="#ebf4ff" stroke="#155b8a" d="M225,-315C225,-315 161,-315 161,-315 155,-315 149,-309 149,-303 149,-303 149,-285 149,-285 149,-279 155,-273 161,-273 161,-273 225,-273 225,-273 231,-273 237,-279 237,-285 237,-285 237,-303 237,-303 237,-309 231,-315 225,-315"/>
+<text text-anchor="middle" x="193" y="-297.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">仓库物料</text>
+<text text-anchor="middle" x="193" y="-283.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">stock_key</text>
+</g>
+<!-- eligibility -->
+<g id="g2-node3" class="node">
+<title>eligibility</title>
+<path fill="#fff4dc" stroke="#9a520b" d="M72,-224C72,-224 12,-224 12,-224 6,-224 0,-218 0,-212 0,-212 0,-194 0,-194 0,-188 6,-182 12,-182 12,-182 72,-182 72,-182 78,-182 84,-188 84,-194 84,-194 84,-212 84,-212 84,-218 78,-224 72,-224"/>
+<text text-anchor="middle" x="42" y="-206.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#9a520b">准用规则</text>
+<text text-anchor="middle" x="42" y="-192.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#9a520b">eligibility</text>
+</g>
+<!-- stock_set -->
+<g id="g2-node4" class="node">
+<title>stock_set</title>
+<path fill="#e3f5f0" stroke="#08665b" d="M416.5,-133C416.5,-133 355.5,-133 355.5,-133 349.5,-133 343.5,-127 343.5,-121 343.5,-121 343.5,-103 343.5,-103 343.5,-97 349.5,-91 355.5,-91 355.5,-91 416.5,-91 416.5,-91 422.5,-91 428.5,-97 428.5,-103 428.5,-103 428.5,-121 428.5,-121 428.5,-127 422.5,-133 416.5,-133"/>
+<text text-anchor="middle" x="386" y="-115.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">库存版本</text>
+<text text-anchor="middle" x="386" y="-101.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">stock_set</text>
+</g>
+<!-- stock_line -->
+<g id="g2-node5" class="node">
+<title>stock_line</title>
+<path fill="#e3f5f0" stroke="#08665b" d="M186,-224C186,-224 120,-224 120,-224 114,-224 108,-218 108,-212 108,-212 108,-194 108,-194 108,-188 114,-182 120,-182 120,-182 186,-182 186,-182 192,-182 198,-188 198,-194 198,-194 198,-212 198,-212 198,-218 192,-224 186,-224"/>
+<text text-anchor="middle" x="153" y="-206.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">来源明细</text>
+<text text-anchor="middle" x="153" y="-192.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">stock_line</text>
+</g>
+<!-- verification -->
+<g id="g2-node6" class="node">
+<title>verification</title>
+<path fill="#e3f5f0" stroke="#08665b" d="M306,-224C306,-224 234,-224 234,-224 228,-224 222,-218 222,-212 222,-212 222,-194 222,-194 222,-188 228,-182 234,-182 234,-182 306,-182 306,-182 312,-182 318,-188 318,-194 318,-194 318,-212 318,-212 318,-218 312,-224 306,-224"/>
+<text text-anchor="middle" x="270" y="-206.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">库存核实</text>
+<text text-anchor="middle" x="270" y="-192.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">verification</text>
+</g>
+<!-- requirement -->
+<g id="g2-node7" class="node">
+<title>requirement</title>
+<path fill="#fff4dc" stroke="#9a520b" d="M435.5,-224C435.5,-224 354.5,-224 354.5,-224 348.5,-224 342.5,-218 342.5,-212 342.5,-212 342.5,-194 342.5,-194 342.5,-188 348.5,-182 354.5,-182 354.5,-182 435.5,-182 435.5,-182 441.5,-182 447.5,-188 447.5,-194 447.5,-194 447.5,-212 447.5,-212 447.5,-218 441.5,-224 435.5,-224"/>
+<text text-anchor="middle" x="395" y="-206.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#9a520b">计划需求引用</text>
+<text text-anchor="middle" x="395" y="-192.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#9a520b">requirement</text>
+</g>
+<!-- allocation -->
+<g id="g2-node8" class="node">
+<title>allocation</title>
+<path fill="#fff4dc" stroke="#9a520b" d="M243.5,-133C243.5,-133 178.5,-133 178.5,-133 172.5,-133 166.5,-127 166.5,-121 166.5,-121 166.5,-103 166.5,-103 166.5,-97 172.5,-91 178.5,-91 178.5,-91 243.5,-91 243.5,-91 249.5,-91 255.5,-97 255.5,-103 255.5,-103 255.5,-121 255.5,-121 255.5,-127 249.5,-133 243.5,-133"/>
+<text text-anchor="middle" x="211" y="-115.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#9a520b">占用记录</text>
+<text text-anchor="middle" x="211" y="-101.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#9a520b">allocation</text>
+</g>
+<!-- reconcile -->
+<g id="g2-node9" class="node">
+<title>reconcile</title>
+<path fill="#fff4dc" stroke="#9a520b" d="M328,-42C328,-42 268,-42 268,-42 262,-42 256,-36 256,-30 256,-30 256,-12 256,-12 256,-6 262,0 268,0 268,0 328,0 328,0 334,0 340,-6 340,-12 340,-12 340,-30 340,-30 340,-36 334,-42 328,-42"/>
+<text text-anchor="middle" x="298" y="-24.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#9a520b">对账事件</text>
+<text text-anchor="middle" x="298" y="-10.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#9a520b">reconcile</text>
+</g>
+</g>
+</svg>
+</div><h2 id="s04">04　金蝶 16 列映射</h2><p>每个明细的 raw_json 同时保存原始列。下表给出查询字段。所有编码按文本读取；仅修剪首尾空白用于匹配，原文另留。无稳定组织或仓库代码时，人工确认映射并登记内部临时代码，不能直接把货主编码当库存组织代码。</p><div class="wide"><table><thead><tr><th>Excel 列</th><th>目标字段或关联</th><th>校验与解释</th></tr></thead><tbody><tr><td>A 物料编码</td><td>material.sku</td><td>必填，按库存组织匹配，不丢前导零</td></tr><tr><td>B 物料名称</td><td>material.name</td><td>必填，名称变化转主数据复核</td></tr><tr><td>C 规格型号</td><td>material.spec、stock_line.raw_json</td><td>可空，变更保留历史，不能推断工程版次</td></tr><tr><td>D 仓库名称</td><td>warehouse.name → stock_key.warehouse_id</td><td>必填，必须在对应组织中唯一匹配</td></tr><tr><td>E 批号</td><td>stock_line.lot</td><td>可空，空值与字符串 0 不同</td></tr><tr><td>F 库存主单位</td><td>material.base_unit、stock_line.unit</td><td>必填；单位不一致隔离，不自动换算</td></tr><tr><td>G 库存量(主单位)</td><td>stock_line.on_hand</td><td>非负定点数</td></tr><tr><td>H 可用量(主单位)</td><td>stock_line.available</td><td>非负且不大于 G，异常先隔离核对</td></tr><tr><td>I 库存状态</td><td>stock_line.status</td><td>原文保留，未知状态不得自动分配</td></tr><tr><td>J 库存组织</td><td>org.name → warehouse.org_id、material.org_id</td><td>必填，两条关联路径必须一致</td></tr><tr><td>K 货主类型</td><td>party.kind，经 owner_id</td><td>必填，类型与编码共同定位</td></tr><tr><td>L 货主编码</td><td>party.code，经 owner_id</td><td>按账套和类型查找</td></tr><tr><td>M 货主名称</td><td>party.name，经 owner_id</td><td>显示和复核，名称变化留历史</td></tr><tr><td>N 保管者类型</td><td>party.kind，经 keeper_id</td><td>必填，独立于货主</td></tr><tr><td>O 保管者编码</td><td>party.code，经 keeper_id</td><td>按账套和类型查找</td></tr><tr><td>P 保管者名称</td><td>party.name，经 keeper_id</td><td>不得以库存组织或货主自动补齐</td></tr></tbody></table></div><p><strong>历史缺口</strong>　当前 instant.mjs 只提取前 13 列，旧快照中的 lots 缺少保管者三列，且缺少可靠物理行号。余额 CSV 与既有网关可能仅含数量。若无同批原件可核对，按 LEGACY、REFERENCE 留作参考，记录缺失原因，不伪造主体、行号、可用量或历史。仅余额的导入不产生正式明细集，汇总值在 totals_json 中按仓物保留。</p><h2 id="s05">05　查询与对账口径</h2><div class="wide"><table><thead><tr><th>建议只读视图</th><th>返回粒度与计算</th><th>业务用途</th></tr></thead><tbody><tr><td>v_current_detail</td><td>每个有效来源行，显示组织、仓库、编码、批号、主单位、双方主体、状态、两列数量、批次和快照时间</td><td>还原筛选范围，定位原表。显式零版本无明细行</td></tr><tr><td>v_stock_balance</td><td>每仓物每单位一行，指针左联当前明细。分别 SUM 两列，确认零才输出 0，无版本为未知</td><td>仓库查询入口。按主体或状态筛选应在聚合前执行</td></tr><tr><td>v_stock_check</td><td>金蝶库存量减同口径、同时间且已核实的台账数，缺一项即显示不可比</td><td>核对差异。现有台账为整数件，非件或范围不一致不得硬比</td></tr><tr><td>v_allocatable</td><td>二期按来源行和用途计算新增可承诺，再按仓物和单位求和</td><td>发货、生产共享同一占用池，两种用途结果不可相加</td></tr><tr><td>v_load_trace</td><td>批次、原始行数、版本数、异常数、启用数、操作者、摘要和覆盖范围</td><td>从异常追到文件和审核。不得将跨单位合计当业务库存</td></tr></tbody></table></div><p>索引优先满足组织与仓库筛选、物料编码精确查询、明细按 set_id 展开、批次追踪和有效占用求和。补充 stock_key(material_id,warehouse_id)、stock_line(set_id,status,owner_id,keeper_id,lot)、ingest(books,as_of)、stock_set(key_id,load_id)。查询先对明细、核实、占用分别取最新或聚合，再连接，避免一对多相乘。分页固定读取批次或版本集合，避免翻页期间切换快照。</p><h2 id="s06">06　库存发布与纠错规则</h2><h3>R1　来源与时点</h3><p>服务端从会话判定身份、账套与授权范围。文件名只预填时点，导入人确认北京时间。API 需有稳定快照标识、分页结束证明和重试游标。不同页属于不同时点、漏页、授权失效或发现超过允许时钟偏差的未来记录时，禁止发布。旧 CSV 台账导入继续走台账权限和核实流程，不能冒充金蝶来源。</p><h3>R2　校验与重放</h3><p>先核实列名唯一、编码无损、数量精度、维度映射、审批范围、总行数及合计。把数量按十进制字符串精确转为万分之一主单位，禁止浮点逐项累加。明细原表合计允许跨单位做文件校验，业务报表仅按相同单位汇总。缺合计时标记为无源合计，须复核控制数。明显无效数据整批拒绝；重复维度保留每行并标记，完全相同行须复核，不擅自删除。无法解析的行通过批次号、行号和原因在受限错误报告中定位。</p><p>token 对规范元组做 SHA-256。相同请求返回原结果，不再创建版本。不同文件同一时点按仓物比较规范化多重集，保留重复次数，忽略排序及文件行号。相同则复用，冲突则整批停发。较旧版本只归档。更正需新批次关联原批、填写原因、由另一授权人复核；旧记录保留。部分重叠的范围按每个仓物检查，不能仅按整个文件的最后时间判断。</p><h3>R3　范围与缺行</h3><div class="wide"><table><thead><tr><th>模式</th><th>发布条件</th><th>未出现的仓物或批次</th></tr></thead><tbody><tr><td>REFERENCE 参考</td><td>只有余额、明细过滤不明、仅某批号或状态</td><td>仅作对照，不能换指针或把缺项补零</td></tr><tr><td>PARTIAL_KEYS 指定仓物</td><td>确认各列出仓物包含所有状态、货主、保管者和批号</td><td>完整替换列出的仓物明细集，其内部旧批次不再生效；其他仓物保留原时点</td></tr><tr><td>FULL_WAREHOUSE 全仓</td><td>明确完整仓库清单、全量条件、分页、零库存省略规则，复核缺项清单</td><td>只有确认省略代表零才给缺项建确认零版本，否则拒绝全仓发布并要求改选范围</td></tr></tbody></table></div><p>默认先预览，未经证实的范围只作参考。空文件不能触发全仓清零。新仓物未核实，计划可分配量为零。未在本次更新的旧值显示原时点和过期标识。修改导入来源时使用同一并发版本线，不允许简单以最后上传者为准。</p><h3>R4　原子发布与回退</h3><p>1. 暂存批次和所有明细，写入按批次分段且可重试。任何前台查询只能走已发布版本。验证来源行数、各单位双数量、明细摘要和引用一致性。</p><p>2. 预览绑定操作者、范围、内容摘要与原指针版本。提交时重查权限、基线版本、核实与未结占用。并发变化返回冲突，要求重做预览。</p><p>3. 一个受支持的原子写批内完成全范围指针切换、代次递增、旧占用冻结、发布状态与审计。采用集合式更新并以数据库约束断言命中数等于预期，任何不符令整批回滚。不得依赖应用先读后写或把多次网络调用当事务。超出原子边界时拒绝发布，另行评审分区方案。</p><p>4. 失败保留旧可见版本、失败原因和请求号。回退用新审计事件、按仓物记录前后版本，旧批次不删除；若后续已发布新版本，不得直接覆盖，须走更正。撤回仅在无指针继续引用且占用已处置后生效。回退不撤销金蝶单据，不自动恢复旧锁。</p><h2 id="s07">07　核实、计划与金蝶回执</h2><p><strong>R5　核实。</strong> 盘点记录只追加，按来源行取最大 seq。新快照需重新核实，未核实、已隔离、已撤销、已过期、主数据待映射或缺准用规则时，允许查询，禁止自动承诺。有效期、例外放行与免复核条件待批准。待复核占用涉及的仓物暂停新增承诺，防止切换版本后重复占用。</p><p><strong>R6　权属与状态。</strong> 废品、报废隔离及不良品默认禁止，仓库分类由业务维护。三方仓是否自有看货主，能否发运看保管、仓库、质量及路线。客户货物默认隔离，后续如需定向使用，先新增客户与订单匹配约束，不能开放为通用库存。组织间调拨必须有正式单据，调出后在途不计目的仓库存，目的仓收到并有快照后再评估。</p><p><strong>R7　量的计算。</strong> 对每条来源行，只在有效准用、已核实及单位一致时计算。基数 = min(金蝶可用量，实物核实量)。占用净额 = 本行所有用途的锁定与待回执数量中，尚未被当前金蝶可用量反映的部分。新增可承诺量 = max(0，基数 − 占用净额)。净额超过基数必须告警；不能用截零掩盖超额。建议不占用。已匹配、已释放不再扣减。金蝶库存量减可用量不等于本地锁定。每次换版必须核对证据，无法证明则转待复核。</p><p><strong>R8　分配与冲突。</strong> 延续先交付、后生产，分别按要求到货或计划完工升序，同时间按登记时间、稳定 ID 排序。只按正式交付未发量或冻结 BOM 的未完工用量申请。每笔分配同时验证需求与来源行属于同一仓物、单位、用途、有效版本和核实行，审批规则须适用。总占用不得超过可分配量与未履行需求，须以事务验证两侧并发版本。不同计划共享组件，不得重复使用。物料主单位未确认换算前不跨单位分配。对整数成品仅在计算可生产件数时向下取整。</p><p><strong>R9　状态流转。</strong> 建议 → 锁定 → 待回执 → 已匹配。建议或未执行锁定可释放，取消、改期、超时必须留原因。部分履行拆分为子记录，原记录释放、子记录合计等于原量，同一事务完成。新版本的承接子记录须重核身份、证据和数量；无法唯一匹配的旧锁转待复核。分配需要的单据回执由 reconcile 记录，匹配量不得超原单行或原占用；冲销引用原事件且不能超额。锁定回执与出库回执代表同一路径的不同阶段，不能重复相加。收到回执但快照尚未体现时继续保留相应净额。待回执记录禁止定时释放。</p><p><strong>R10　正式账与试算。</strong> 现有模拟完工、发货、CSV 核实仅影响协同台账。目标二期正式收发以金蝶单据和相应快照为准；同一业务不能既在本地扣减金蝶余额又导入扣减后的快照。当前接口尚不提供单据证据，禁止据此自动转已匹配。旧逻辑与新逻辑按明确范围和切换日互斥。</p><h2 id="s08">08　权限、安全与数据生命周期</h2><div class="wide"><table><thead><tr><th>角色</th><th>建议授权</th><th>限制</th></tr></thead><tbody><tr><td>管理员</td><td>主数据映射、授权、完整仓发布、更正与回退</td><td>更正及批量清零需独立复核人。分离提交与审批</td></tr><tr><td>仓库</td><td>授权仓导入、盘点、隔离、异常处理</td><td>不可跨仓，不改金蝶源数，不审批自己提出的高风险动作</td></tr><tr><td>技术、物料计划</td><td>技术核对物料及 BOM，物料计划维护采购周期</td><td>均不可改正式库存、签发盘点结果</td></tr><tr><td>交付计划、生产计划</td><td>各自维护业务文档，提出分配要求</td><td>只操作本岗位需求，不能绕过仓物与额度校验</td></tr><tr><td>只读、服务账号</td><td>只读按授权查询；服务账号限指定来源、账套和范围</td><td>导出独立授权，服务账号不得审批或回写金蝶</td></tr></tbody></table></div><p>现有登录角色可读取全部业务数据。拟议范围控制须在 Worker 服务端实现，组织、仓库、操作权限从统一认证侧获取。范围配置尚未建立时不得宣称已经隔离，正式开放前须验证越权查询、汇总和导出。审计仅记录账号快照、请求号、角色和必要差异，禁止记录令牌、密码及密钥。撤权立即阻止新提交。</p><p>业务对象禁止物理级联删除。快照、原始文件、审计、备份的保留期限、脱敏和恢复目标须由业务与 IT 共同批准。仍被活动版本、未结锁或争议引用的记录不能清除。按保留策略归档前核对摘要、行数、可恢复性；保留原始文件时还需私有读权限和到期清理。每次发布监控失败率、滞后时间、待复核数和仓物覆盖率。</p><h2 id="s09">09　迁移与验收计划</h2><p><strong>以下均为未来操作，尚未执行。</strong> 先导出并验证现有公司 ledger 快照、原始导入文件与日志，记录版本和摘要。原快照只读备份，演示空间排除。无可靠还原演练不得切换。</p><p>1. 建立旧仓库名、内部编码和新组织仓物的对照清单。核对旧 items 的 stock、verified、lead、bom、erp、lots，原订单和计划仍引用原键。一个旧键对应多个组织时暂停，由业务人工分配归属。</p><p>2. 独立影子库试导，按批次、仓物、单位、货主、状态核对行数与双数量。仅当原件、时点、覆盖范围、数量与日志一致时补充缺失列。历史无法还原的覆盖和保管者列出差异，保留参考。</p><p>3. 影子期间由单一业务入口记录可重放请求和版本水位，新旧结果独立对照，禁止双向同步。切换窗口暂停相关写入、补齐增量、复核水位，审批后按范围切换读写。失败立即停写，回到旧入口前核对切换后新增记录并受控重放，防止丢单。</p><p>4. 确认正式查询与备份恢复稳定后，再决定是否启用二期分配；回执、冲销、锁定和并发验收未通过前保持试算。旧存储退役另行审批。</p><div class="wide"><table><thead><tr><th>编号</th><th>验证输入</th><th>预期结果</th></tr></thead><tbody><tr><td>T01</td><td>样本文件全量试导</td><td>2,298 来源行、1,261 仓物，8 种单位分别对账，原表合计行不入明细</td></tr><tr><td>T02</td><td>重复维度和全列相同行</td><td>保留 31 组 90 行及其中 5 组 12 行的来源身份，标记待核查</td></tr><tr><td>T03</td><td>同文件重放、行排序变化、同时点异值</td><td>前两者不重复生效，异值不能覆盖</td></tr><tr><td>T04</td><td>两组织同名仓、同编码不同单位、空批号、0.2001</td><td>按组织消歧，单位冲突阻断，空值保持，0.2001 存 2001</td></tr><tr><td>T05</td><td>只导某批号、漏页、全仓缺项</td><td>过滤明细只能参考，漏页拒发，缺项须经清零规则核实</td></tr><tr><td>T06</td><td>废品、客户货物、未核实、新快照</td><td>全部可追溯，未获准的可承诺量为零</td></tr><tr><td>T07</td><td>两人抢占同一可用量、重复点击</td><td>不能超额或重复，失败方刷新，不出现部分扣减</td></tr><tr><td>T08</td><td>锁定 15、已反映 5、基数 78</td><td>可新增 68；证据不清则冻结，冲销后重新核对</td></tr><tr><td>T09</td><td>发布中断、旧版本回退、已产生后续记录</td><td>不暴露半批数据，按前后版本审计，后续变更不被覆盖</td></tr><tr><td>T10</td><td>旧数据缺保管者、账号越权、导出</td><td>缺证据只参考，越权拒绝并审计，跨仓数据不可见</td></tr></tbody></table></div><h2 id="s10">10　建表前需裁决的事项</h2><div class="wide"><table><thead><tr><th>优先级与责任人</th><th>待确认</th><th>未确认时的建议做法</th></tr></thead><tbody><tr><td>P0 · 金蝶管理员</td><td>账套、组织、仓库、物料稳定 ID，是否有库位、辅助属性、库存版本等隐藏维度</td><td>保留来源行，重复候选不自动合并，组织与仓库人工映射</td></tr><tr><td>P0 · 仓储负责人</td><td>原始导出是否全仓、是否过滤零值、废品、委外或客户库存</td><td>按参考模式处理，不删除缺行，不清零</td></tr><tr><td>P0 · 业务与财务</td><td>三方仓、线边仓、客户货物、呆滞品、跨组织调拨的可用政策</td><td>例外先隔离，保留原始余额</td></tr><tr><td>P0 · 计划与金蝶管理员</td><td>可用量已扣哪些锁定，锁定和出库回执如何对应；是否需要正式锁定</td><td>只试算，不开启二期硬占用</td></tr><tr><td>P0 · IT 与管理层</td><td>独立 D1 或现有存储的只读投影、授权范围、恢复时限与可接受数据损失</td><td>先做影子验证，保持现网读写</td></tr><tr><td>P1 · 技术与物料计划</td><td>件、Pcs 等单位的换算、工程版本、允许的数量精度</td><td>原单位隔离，未确认换算不参与跨单位计算</td></tr><tr><td>P1 · 仓库与 IT</td><td>刷新周期、过期阈值、重新核实条件、档案保留年限</td><td>手工发布，不默认启用定时拉取或清理</td></tr></tbody></table></div><h2 id="s11">11　依据与版本</h2><p>依据仓库 9cca2a7 中的 docs/requirements.md（R01–R10）、docs/planning.md、docs/architecture.md、worker.mjs、domain.mjs、instant.mjs、wrangler.jsonc，以及上述用户提供的金蝶样本。版本、表名、准用策略及审批要求均为本次提案；本文没有创建库表、修改接口、重新导入或部署。</p><h1 id="dict">库存域字段字典</h1><p>共 15 个候选实体，142 个字段（含各表主键）。一期 11 个，二期 4 个。表名为逻辑设计，尚未建表。</p><h2>字段约定</h2><p>SQLite / D1 类型。PK 为主键，FK 为外键，U 表示唯一约束。默认无隐式业务值，未标可空的字段必须提供。必填文本去首尾空白后非空。所有关联默认禁止级联删除。时间为 UTC Unix 毫秒，界面按北京时间呈现，有效期采用左闭右开区间。JSON 须校验结构和版本。</p><p>Q4 为 INTEGER，原数量乘 10,000 存储，展示时除以 10,000。例 0.2001 米存为 2001。禁止丢失精度，超过四位或计算超过安全整数范围时阻断并评审。编码始终为 TEXT。枚举由应用白名单与数据库约束共同校验。字段的可空条件优先于通用规则。</p><p>来源原文保留，审核和审批记录必须可追溯。主数据代码在被引用后不可直接重用。org 与 party 按账套一致，仓库、物料和导入范围必须属于同一组织上下文。审计账号不跨库关联 users 表，应用保存当时的用户名和身份快照。</p><input type=search placeholder="按表名、字段、中文含义检索，例如 keeper_id 或保管者" aria-label="搜索字段字典"><output></output><section><h3>一期 · org　库存组织</h3><p>同一账套的一家库存组织。</p><p>U(books,code)；名称仅用于匹配候选</p><div class="wide"><table><thead><tr><th>字段</th><th>类型</th><th>空值</th><th>键</th><th>说明与约束</th></tr></thead><tbody><tr><td>id</td><td>TEXT</td><td>必填</td><td>PK</td><td>稳定 UUID，生成后不可修改</td></tr><tr><td>books</td><td>TEXT</td><td>必填</td><td>—</td><td>账套稳定标识</td></tr><tr><td>code</td><td>TEXT</td><td>必填</td><td>—</td><td>组织编码或受控临时代码</td></tr><tr><td>name</td><td>TEXT</td><td>必填</td><td>—</td><td>库存组织名称</td></tr><tr><td>state</td><td>TEXT</td><td>必填</td><td>—</td><td>已确认/待映射/停用</td></tr></tbody></table></div></section><section><h3>一期 · warehouse　仓库</h3><p>一个组织下的一个仓库。</p><p>U(org_id,code)；同名跨组织分开</p><div class="wide"><table><thead><tr><th>字段</th><th>类型</th><th>空值</th><th>键</th><th>说明与约束</th></tr></thead><tbody><tr><td>id</td><td>TEXT</td><td>必填</td><td>PK</td><td>稳定 UUID，生成后不可修改</td></tr><tr><td>org_id</td><td>TEXT</td><td>必填</td><td>FK → org.id</td><td>所属库存组织</td></tr><tr><td>code</td><td>TEXT</td><td>必填</td><td>—</td><td>仓库编码或受控临时代码</td></tr><tr><td>name</td><td>TEXT</td><td>必填</td><td>—</td><td>当前仓名</td></tr><tr><td>kind</td><td>TEXT</td><td>必填</td><td>—</td><td>原料/成品/车间/线边/三方/隔离/其他</td></tr><tr><td>state</td><td>TEXT</td><td>必填</td><td>—</td><td>待映射/启用/停用</td></tr></tbody></table></div></section><section><h3>一期 · material　组织物料</h3><p>一个库存组织内的一个物料编码。</p><p>U(org_id,sku)；主单位改变须复核</p><div class="wide"><table><thead><tr><th>字段</th><th>类型</th><th>空值</th><th>键</th><th>说明与约束</th></tr></thead><tbody><tr><td>id</td><td>TEXT</td><td>必填</td><td>PK</td><td>稳定 UUID，生成后不可修改</td></tr><tr><td>org_id</td><td>TEXT</td><td>必填</td><td>FK → org.id</td><td>所属库存组织</td></tr><tr><td>sku</td><td>TEXT</td><td>必填</td><td>—</td><td>原始编码，保留前导零与大小写</td></tr><tr><td>name</td><td>TEXT</td><td>必填</td><td>—</td><td>当前物料名称</td></tr><tr><td>spec</td><td>TEXT</td><td>可空</td><td>—</td><td>当前规格型号</td></tr><tr><td>base_unit</td><td>TEXT</td><td>必填</td><td>—</td><td>主单位原码</td></tr><tr><td>revision</td><td>TEXT</td><td>可空</td><td>—</td><td>已确认工程版本，禁止从规格推断</td></tr><tr><td>state</td><td>TEXT</td><td>必填</td><td>—</td><td>待映射/启用/停用</td></tr></tbody></table></div></section><section><h3>一期 · party　业务主体</h3><p>账套、主体类型、编码对应一个货主或保管者。</p><p>U(books,kind,code)；同一主体可兼任两种角色</p><div class="wide"><table><thead><tr><th>字段</th><th>类型</th><th>空值</th><th>键</th><th>说明与约束</th></tr></thead><tbody><tr><td>id</td><td>TEXT</td><td>必填</td><td>PK</td><td>稳定 UUID，生成后不可修改</td></tr><tr><td>books</td><td>TEXT</td><td>必填</td><td>—</td><td>账套稳定标识</td></tr><tr><td>kind</td><td>TEXT</td><td>必填</td><td>—</td><td>业务组织/客户/供应商/其他受控类型</td></tr><tr><td>code</td><td>TEXT</td><td>必填</td><td>—</td><td>主体编码，保留字母和前导零</td></tr><tr><td>name</td><td>TEXT</td><td>必填</td><td>—</td><td>主体名称</td></tr><tr><td>state</td><td>TEXT</td><td>必填</td><td>—</td><td>待映射/启用/停用</td></tr></tbody></table></div></section><section><h3>一期 · stock_key　仓库物料</h3><p>一个仓库中的一种组织物料，作为旧台账对应点。</p><p>U(warehouse_id,material_id)；两者须同组织</p><div class="wide"><table><thead><tr><th>字段</th><th>类型</th><th>空值</th><th>键</th><th>说明与约束</th></tr></thead><tbody><tr><td>id</td><td>TEXT</td><td>必填</td><td>PK</td><td>稳定 UUID，生成后不可修改</td></tr><tr><td>warehouse_id</td><td>TEXT</td><td>必填</td><td>FK → warehouse.id</td><td>所属仓库</td></tr><tr><td>material_id</td><td>TEXT</td><td>必填</td><td>FK → material.id</td><td>组织物料</td></tr><tr><td>lead_days</td><td>INTEGER</td><td>必填</td><td>—</td><td>采购周期，0至3650天</td></tr><tr><td>legacy_key</td><td>TEXT</td><td>可空</td><td>—</td><td>旧仓名与编码的可逆映射，冲突需人工消歧</td></tr><tr><td>state</td><td>TEXT</td><td>必填</td><td>—</td><td>待核对/启用/冻结</td></tr></tbody></table></div></section><section><h3>一期 · ingest　导入批次</h3><p>一次有确定范围的来源快照或校正版本。</p><p>U(token)；索引(scope_hash,as_of,state)</p><div class="wide"><table><thead><tr><th>字段</th><th>类型</th><th>空值</th><th>键</th><th>说明与约束</th></tr></thead><tbody><tr><td>id</td><td>TEXT</td><td>必填</td><td>PK</td><td>稳定 UUID，生成后不可修改</td></tr><tr><td>token</td><td>TEXT</td><td>必填</td><td>—</td><td>来源、账套、范围、模式、时点与内容摘要的幂等键</td></tr><tr><td>source</td><td>TEXT</td><td>必填</td><td>—</td><td>EXCEL/API/LEGACY</td></tr><tr><td>books</td><td>TEXT</td><td>必填</td><td>—</td><td>账套标识</td></tr><tr><td>scope_json</td><td>TEXT · JSON</td><td>必填</td><td>—</td><td>组织仓库清单、筛选条件及分页完成证明</td></tr><tr><td>scope_hash</td><td>TEXT</td><td>必填</td><td>—</td><td>规范范围摘要</td></tr><tr><td>mode</td><td>TEXT</td><td>必填</td><td>—</td><td>PARTIAL_KEYS/FULL_WAREHOUSE/REFERENCE</td></tr><tr><td>as_of</td><td>INTEGER · 时间</td><td>必填</td><td>—</td><td>来源快照时点</td></tr><tr><td>received_at</td><td>INTEGER · 时间</td><td>必填</td><td>—</td><td>服务端接收时点</td></tr><tr><td>actor</td><td>TEXT</td><td>必填</td><td>—</td><td>导入账号或服务身份</td></tr><tr><td>file_name</td><td>TEXT</td><td>可空</td><td>—</td><td>文件名或接口请求编号</td></tr><tr><td>digest</td><td>TEXT</td><td>必填</td><td>—</td><td>原始内容SHA256</td></tr><tr><td>parser</td><td>TEXT</td><td>必填</td><td>—</td><td>解析器和字段映射版本</td></tr><tr><td>rows_n</td><td>INTEGER</td><td>必填</td><td>—</td><td>明细行数，不含合计</td></tr><tr><td>totals_json</td><td>TEXT · JSON</td><td>必填</td><td>—</td><td>按组织仓库单位的双数量校验及原表合计</td></tr><tr><td>state</td><td>TEXT</td><td>必填</td><td>—</td><td>暂存/待核对/已发布/失败/撤回</td></tr><tr><td>reason</td><td>TEXT</td><td>可空</td><td>—</td><td>失败、撤回或更正原因</td></tr><tr><td>corrects_id</td><td>TEXT</td><td>可空</td><td>FK → ingest.id</td><td>同时点授权修正的原批次</td></tr><tr><td>published_at</td><td>INTEGER · 时间</td><td>可空</td><td>—</td><td>成功发布时点</td></tr></tbody></table></div></section><section><h3>一期 · stock_set　库存版本</h3><p>一批次内某仓物的完整明细集合，允许显式空集。</p><p>U(load_id,key_id)；U(id,key_id)、U(id,load_id)供组合引用</p><div class="wide"><table><thead><tr><th>字段</th><th>类型</th><th>空值</th><th>键</th><th>说明与约束</th></tr></thead><tbody><tr><td>id</td><td>TEXT</td><td>必填</td><td>PK</td><td>稳定 UUID，生成后不可修改</td></tr><tr><td>load_id</td><td>TEXT</td><td>必填</td><td>FK → ingest.id</td><td>导入批次</td></tr><tr><td>key_id</td><td>TEXT</td><td>必填</td><td>FK → stock_key.id</td><td>仓库物料</td></tr><tr><td>coverage</td><td>TEXT</td><td>必填</td><td>—</td><td>完整明细/确认零结存/仅参考</td></tr><tr><td>fingerprint</td><td>TEXT</td><td>必填</td><td>—</td><td>去顺序保留重复次数的明细摘要</td></tr><tr><td>review_state</td><td>TEXT</td><td>必填</td><td>—</td><td>通过/待核查/拒绝</td></tr><tr><td>row_count</td><td>INTEGER</td><td>必填</td><td>—</td><td>实际明细行数，非负</td></tr></tbody></table></div></section><section><h3>一期 · stock_line　来源明细</h3><p>一条来自文件或接口的库存记录，永久保留行身份。</p><p>U(load_id,source_row)；(set_id,load_id)组合引用stock_set</p><div class="wide"><table><thead><tr><th>字段</th><th>类型</th><th>空值</th><th>键</th><th>说明与约束</th></tr></thead><tbody><tr><td>id</td><td>TEXT</td><td>必填</td><td>PK</td><td>稳定 UUID，生成后不可修改</td></tr><tr><td>load_id</td><td>TEXT</td><td>必填</td><td>FK → ingest.id</td><td>导入批次</td></tr><tr><td>set_id</td><td>TEXT</td><td>必填</td><td>FK → stock_set.id</td><td>所属库存版本</td></tr><tr><td>source_row</td><td>TEXT</td><td>必填</td><td>—</td><td>工作表名加物理行号或接口页号加行号</td></tr><tr><td>external_id</td><td>TEXT</td><td>可空</td><td>—</td><td>API稳定分录键，只有来源保证唯一时使用</td></tr><tr><td>owner_id</td><td>TEXT</td><td>必填</td><td>FK → party.id</td><td>货主</td></tr><tr><td>keeper_id</td><td>TEXT</td><td>必填</td><td>FK → party.id</td><td>保管者</td></tr><tr><td>lot</td><td>TEXT</td><td>可空</td><td>—</td><td>批号原文，空值保留</td></tr><tr><td>status</td><td>TEXT</td><td>必填</td><td>—</td><td>金蝶库存状态原值</td></tr><tr><td>unit</td><td>TEXT</td><td>必填</td><td>—</td><td>库存主单位</td></tr><tr><td>on_hand</td><td>INTEGER · Q4</td><td>必填</td><td>—</td><td>库存量，非负</td></tr><tr><td>available</td><td>INTEGER · Q4</td><td>必填</td><td>—</td><td>金蝶可用量，0至库存量</td></tr><tr><td>raw_json</td><td>TEXT · JSON</td><td>必填</td><td>—</td><td>原始16列及接口扩展维度，保留空值</td></tr><tr><td>flags_json</td><td>TEXT · JSON</td><td>必填</td><td>—</td><td>重复候选、空批号、缺维度等标记</td></tr></tbody></table></div></section><section><h3>一期 · active_stock　当前指针</h3><p>每仓物至多一个已发布版本。</p><p>U(key_id)；(set_id,key_id)组合引用stock_set；缺行表示未知</p><div class="wide"><table><thead><tr><th>字段</th><th>类型</th><th>空值</th><th>键</th><th>说明与约束</th></tr></thead><tbody><tr><td>id</td><td>TEXT</td><td>必填</td><td>PK</td><td>稳定 UUID，生成后不可修改</td></tr><tr><td>key_id</td><td>TEXT</td><td>必填</td><td>FK → stock_key.id</td><td>仓库物料</td></tr><tr><td>set_id</td><td>TEXT</td><td>必填</td><td>FK → stock_set.id</td><td>当前版本</td></tr><tr><td>generation</td><td>INTEGER</td><td>必填</td><td>—</td><td>乐观锁，从1递增，回退也递增</td></tr><tr><td>changed_at</td><td>INTEGER · 时间</td><td>必填</td><td>—</td><td>切换时点</td></tr></tbody></table></div></section><section><h3>一期 · verification　库存核实</h3><p>按快照行记录一次实物核实或隔离决定。</p><p>U(line_id,seq)；取最大序号，旧版本不得继承</p><div class="wide"><table><thead><tr><th>字段</th><th>类型</th><th>空值</th><th>键</th><th>说明与约束</th></tr></thead><tbody><tr><td>id</td><td>TEXT</td><td>必填</td><td>PK</td><td>稳定 UUID，生成后不可修改</td></tr><tr><td>line_id</td><td>TEXT</td><td>必填</td><td>FK → stock_line.id</td><td>被核实的来源行</td></tr><tr><td>seq</td><td>INTEGER</td><td>必填</td><td>—</td><td>行内递增序号</td></tr><tr><td>counted</td><td>INTEGER · Q4</td><td>可空</td><td>—</td><td>核实实物数量，未点数时为空</td></tr><tr><td>state</td><td>TEXT</td><td>必填</td><td>—</td><td>确认/隔离/撤销</td></tr><tr><td>basis</td><td>TEXT</td><td>必填</td><td>—</td><td>盘点单或异常单号</td></tr><tr><td>actor</td><td>TEXT</td><td>必填</td><td>—</td><td>核实人</td></tr><tr><td>checked_at</td><td>INTEGER · 时间</td><td>必填</td><td>—</td><td>核实时间</td></tr></tbody></table></div></section><section><h3>一期 · audit　操作审计</h3><p>一次业务操作的审计记录，只追加。</p><p>U(request_id,seq)；索引(object_type,object_id,at)</p><div class="wide"><table><thead><tr><th>字段</th><th>类型</th><th>空值</th><th>键</th><th>说明与约束</th></tr></thead><tbody><tr><td>id</td><td>TEXT</td><td>必填</td><td>PK</td><td>稳定 UUID，生成后不可修改</td></tr><tr><td>request_id</td><td>TEXT</td><td>必填</td><td>—</td><td>请求追踪号</td></tr><tr><td>seq</td><td>INTEGER</td><td>必填</td><td>—</td><td>请求内事件序号</td></tr><tr><td>actor</td><td>TEXT</td><td>必填</td><td>—</td><td>账号快照或服务身份</td></tr><tr><td>role</td><td>TEXT</td><td>必填</td><td>—</td><td>执行时岗位</td></tr><tr><td>at</td><td>INTEGER · 时间</td><td>必填</td><td>—</td><td>服务端记录时点</td></tr><tr><td>action</td><td>TEXT</td><td>必填</td><td>—</td><td>导入/发布/回退/核实/分配/释放/对账/授权/导出</td></tr><tr><td>object_type</td><td>TEXT</td><td>必填</td><td>—</td><td>受影响对象类型，逻辑引用</td></tr><tr><td>object_id</td><td>TEXT</td><td>必填</td><td>—</td><td>受影响对象ID或失败请求标识</td></tr><tr><td>result</td><td>TEXT</td><td>必填</td><td>—</td><td>成功/拒绝/失败</td></tr><tr><td>delta_json</td><td>TEXT · JSON</td><td>必填</td><td>—</td><td>变更前后标识、数量、版本、原因及范围，不存凭证</td></tr></tbody></table></div></section><section><h3>二期 · eligibility　准用规则</h3><p>一个仓物、货主、保管者、状态和用途的某一有效期。</p><p>U(key_id,owner_id,keeper_id,status,purpose,valid_from)；有效区间不得重叠</p><div class="wide"><table><thead><tr><th>字段</th><th>类型</th><th>空值</th><th>键</th><th>说明与约束</th></tr></thead><tbody><tr><td>id</td><td>TEXT</td><td>必填</td><td>PK</td><td>稳定 UUID，生成后不可修改</td></tr><tr><td>key_id</td><td>TEXT</td><td>必填</td><td>FK → stock_key.id</td><td>仓库物料</td></tr><tr><td>owner_id</td><td>TEXT</td><td>必填</td><td>FK → party.id</td><td>货主</td></tr><tr><td>keeper_id</td><td>TEXT</td><td>必填</td><td>FK → party.id</td><td>保管者</td></tr><tr><td>status</td><td>TEXT</td><td>必填</td><td>—</td><td>金蝶库存状态</td></tr><tr><td>purpose</td><td>TEXT</td><td>必填</td><td>—</td><td>发货/生产</td></tr><tr><td>decision</td><td>TEXT</td><td>必填</td><td>—</td><td>允许/拒绝</td></tr><tr><td>valid_from</td><td>INTEGER · 时间</td><td>必填</td><td>—</td><td>含起点</td></tr><tr><td>valid_to</td><td>INTEGER · 时间</td><td>可空</td><td>—</td><td>不含终点，空为未截止</td></tr><tr><td>basis</td><td>TEXT</td><td>必填</td><td>—</td><td>审批依据及版本</td></tr><tr><td>approved_by</td><td>TEXT</td><td>必填</td><td>—</td><td>审批人账号快照</td></tr></tbody></table></div></section><section><h3>二期 · requirement　计划需求引用</h3><p>一条交付批次或生产用料行的一次修订。</p><p>U(kind,doc_ref,line_ref,revision)；同来源仅一个生效版本</p><div class="wide"><table><thead><tr><th>字段</th><th>类型</th><th>空值</th><th>键</th><th>说明与约束</th></tr></thead><tbody><tr><td>id</td><td>TEXT</td><td>必填</td><td>PK</td><td>稳定 UUID，生成后不可修改</td></tr><tr><td>key_id</td><td>TEXT</td><td>必填</td><td>FK → stock_key.id</td><td>用料或发货仓物</td></tr><tr><td>kind</td><td>TEXT</td><td>必填</td><td>—</td><td>DELIVERY/PRODUCTION</td></tr><tr><td>doc_ref</td><td>TEXT</td><td>必填</td><td>—</td><td>交付批次号或生产计划号</td></tr><tr><td>line_ref</td><td>TEXT</td><td>必填</td><td>—</td><td>交付行标识或BOM组件行标识</td></tr><tr><td>revision</td><td>INTEGER</td><td>必填</td><td>—</td><td>来源版本号</td></tr><tr><td>bom_ref</td><td>TEXT</td><td>可空</td><td>—</td><td>生产必填，冻结BOM及工程版本</td></tr><tr><td>unit</td><td>TEXT</td><td>必填</td><td>—</td><td>需求单位，须与仓物一致</td></tr><tr><td>needed</td><td>INTEGER · Q4</td><td>必填</td><td>—</td><td>未履行需求，非负</td></tr><tr><td>due_at</td><td>INTEGER · 时间</td><td>必填</td><td>—</td><td>要求到货或计划完工时间</td></tr><tr><td>registered_at</td><td>INTEGER · 时间</td><td>必填</td><td>—</td><td>首次登记时间，改期沿用</td></tr><tr><td>state</td><td>TEXT</td><td>必填</td><td>—</td><td>试算/有效/已替代/关闭</td></tr></tbody></table></div></section><section><h3>二期 · allocation　占用记录</h3><p>一个需求版本在一条明细上的一次分配。</p><p>U(request_key)；索引(line_id,state)、(need_id,state)</p><div class="wide"><table><thead><tr><th>字段</th><th>类型</th><th>空值</th><th>键</th><th>说明与约束</th></tr></thead><tbody><tr><td>id</td><td>TEXT</td><td>必填</td><td>PK</td><td>稳定 UUID，生成后不可修改</td></tr><tr><td>need_id</td><td>TEXT</td><td>必填</td><td>FK → requirement.id</td><td>需求版本</td></tr><tr><td>line_id</td><td>TEXT</td><td>必填</td><td>FK → stock_line.id</td><td>来源库存明细</td></tr><tr><td>policy_id</td><td>TEXT</td><td>必填</td><td>FK → eligibility.id</td><td>准用规则版本</td></tr><tr><td>check_id</td><td>TEXT</td><td>必填</td><td>FK → verification.id</td><td>有效核实记录</td></tr><tr><td>request_key</td><td>TEXT</td><td>必填</td><td>—</td><td>客户端业务请求幂等键</td></tr><tr><td>amount</td><td>INTEGER · Q4</td><td>必填</td><td>—</td><td>分配量，大于零；部分释放按拆分处理</td></tr><tr><td>state</td><td>TEXT</td><td>必填</td><td>—</td><td>建议/锁定/待回执/已匹配/释放/待复核</td></tr><tr><td>parent_id</td><td>TEXT</td><td>可空</td><td>FK → allocation.id</td><td>拆分或换版时指向原占用</td></tr><tr><td>erp_ref</td><td>TEXT</td><td>可空</td><td>—</td><td>金蝶锁定、领料或出库分录号</td></tr><tr><td>created_at</td><td>INTEGER · 时间</td><td>必填</td><td>—</td><td>创建时点</td></tr><tr><td>expires_at</td><td>INTEGER · 时间</td><td>可空</td><td>—</td><td>锁定失效时间，待回执不可自动释放</td></tr><tr><td>version</td><td>INTEGER</td><td>必填</td><td>—</td><td>状态并发版本，从1递增</td></tr></tbody></table></div></section><section><h3>二期 · reconcile　对账事件</h3><p>金蝶单据行与一次占用的匹配或冲销证据。</p><p>U(event_key)；索引(allocation_id,occurred_at)</p><div class="wide"><table><thead><tr><th>字段</th><th>类型</th><th>空值</th><th>键</th><th>说明与约束</th></tr></thead><tbody><tr><td>id</td><td>TEXT</td><td>必填</td><td>PK</td><td>稳定 UUID，生成后不可修改</td></tr><tr><td>allocation_id</td><td>TEXT</td><td>必填</td><td>FK → allocation.id</td><td>关联占用</td></tr><tr><td>set_id</td><td>TEXT</td><td>可空</td><td>FK → stock_set.id</td><td>能证明变动已被包含的新快照版本</td></tr><tr><td>event_key</td><td>TEXT</td><td>必填</td><td>—</td><td>账套、单据、行、事件序号与占用ID的幂等键</td></tr><tr><td>document_ref</td><td>TEXT</td><td>必填</td><td>—</td><td>单据类型、编号、行号</td></tr><tr><td>kind</td><td>TEXT</td><td>必填</td><td>—</td><td>锁定/出库/领料/解锁/冲销</td></tr><tr><td>amount</td><td>INTEGER · Q4</td><td>必填</td><td>—</td><td>正数，方向由事件类型确定</td></tr><tr><td>occurred_at</td><td>INTEGER · 时间</td><td>必填</td><td>—</td><td>业务发生时点</td></tr><tr><td>reverses_id</td><td>TEXT</td><td>可空</td><td>FK → reconcile.id</td><td>冲销指向原事件</td></tr><tr><td>evidence</td><td>TEXT</td><td>必填</td><td>—</td><td>证据来源、游标或人工核对依据</td></tr><tr><td>actor</td><td>TEXT</td><td>必填</td><td>—</td><td>服务身份或复核人</td></tr></tbody></table></div></section><h2>关系索引</h2><p>父端表示每个子记录可引用的父记录数。子端表示每个父记录可拥有的子记录数。审计对象为多态逻辑关联，无跨表强制外键。</p><div class="wide"><table><thead><tr><th>父表</th><th>父端</th><th>子表</th><th>外键</th><th>子端</th></tr></thead><tbody><tr><td>org</td><td>1</td><td>warehouse</td><td>org_id</td><td>0..N</td></tr><tr><td>org</td><td>1</td><td>material</td><td>org_id</td><td>0..N</td></tr><tr><td>warehouse</td><td>1</td><td>stock_key</td><td>warehouse_id</td><td>0..N</td></tr><tr><td>material</td><td>1</td><td>stock_key</td><td>material_id</td><td>0..N</td></tr><tr><td>stock_key</td><td>1</td><td>eligibility</td><td>key_id</td><td>0..N</td></tr><tr><td>party</td><td>1</td><td>eligibility</td><td>owner_id</td><td>0..N</td></tr><tr><td>party</td><td>1</td><td>eligibility</td><td>keeper_id</td><td>0..N</td></tr><tr><td>ingest</td><td>0..1</td><td>ingest</td><td>corrects_id</td><td>0..N</td></tr><tr><td>ingest</td><td>1</td><td>stock_set</td><td>load_id</td><td>0..N</td></tr><tr><td>stock_key</td><td>1</td><td>stock_set</td><td>key_id</td><td>0..N</td></tr><tr><td>ingest</td><td>1</td><td>stock_line</td><td>load_id</td><td>0..N</td></tr><tr><td>stock_set</td><td>1</td><td>stock_line</td><td>set_id</td><td>0..N</td></tr><tr><td>party</td><td>1</td><td>stock_line</td><td>owner_id</td><td>0..N</td></tr><tr><td>party</td><td>1</td><td>stock_line</td><td>keeper_id</td><td>0..N</td></tr><tr><td>stock_key</td><td>1</td><td>active_stock</td><td>key_id</td><td>0..1</td></tr><tr><td>stock_set</td><td>1</td><td>active_stock</td><td>set_id</td><td>0..1</td></tr><tr><td>stock_line</td><td>1</td><td>verification</td><td>line_id</td><td>0..N</td></tr><tr><td>stock_key</td><td>1</td><td>requirement</td><td>key_id</td><td>0..N</td></tr><tr><td>requirement</td><td>1</td><td>allocation</td><td>need_id</td><td>0..N</td></tr><tr><td>stock_line</td><td>1</td><td>allocation</td><td>line_id</td><td>0..N</td></tr><tr><td>eligibility</td><td>1</td><td>allocation</td><td>policy_id</td><td>0..N</td></tr><tr><td>verification</td><td>1</td><td>allocation</td><td>check_id</td><td>0..N</td></tr><tr><td>allocation</td><td>0..1</td><td>allocation</td><td>parent_id</td><td>0..N</td></tr><tr><td>allocation</td><td>1</td><td>reconcile</td><td>allocation_id</td><td>0..N</td></tr><tr><td>stock_set</td><td>0..1</td><td>reconcile</td><td>set_id</td><td>0..N</td></tr><tr><td>reconcile</td><td>0..1</td><td>reconcile</td><td>reverses_id</td><td>0..N</td></tr></tbody></table></div><script>const q=document.querySelector('input');function filter(){let count=0;for(const s of document.querySelectorAll('section')){s.hidden=!s.textContent.toLowerCase().includes(q.value.trim().toLowerCase());if(!s.hidden)count++}document.querySelector('output').textContent='匹配 '+count+' 个实体' }q.oninput=filter;filter()</script></main></html>

@@ -4,6 +4,7 @@
 
 | 需要回答的问题 | 文档 |
 | --- | --- |
+| 库存如何存储、追溯和参与计划？ | [库存设计评审稿](inventory/design.md) · [ER 图](inventory/ER.svg) · [字段字典](inventory/dictionary.md) · [离线整合版](inventory/review.html) |
 | 项目背景、现行分工和库存情况如何？ | [内部调研附录](internal.md) |
 | 目标、取舍、模块及待确认项有哪些？ | [产品需求与范围](requirements.md) |
 | 如何将主机厂需求转为交付、生产和采购计划？ | [计划规则与示例](planning.md) |

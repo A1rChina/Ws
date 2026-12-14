@@ -1,0 +1,306 @@
+<svg width="719pt" height="776pt"
+ viewBox="0.00 0.00 718.68 775.68" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="g0-graph0" class="graph" transform="scale(1 1) rotate(0) translate(15.84 759.84)">
+<title>G</title>
+<polygon fill="white" stroke="transparent" points="-15.84,15.84 -15.84,-759.84 702.84,-759.84 702.84,15.84 -15.84,15.84"/>
+<text text-anchor="middle" x="343.5" y="-730.4" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="12.00" fill="#12354b">Ways SCM 库存域 &#160;· &#160;ER 关系图 &#160;V0.9 &#160;&#160;评审稿</text>
+<text text-anchor="middle" x="343.5" y="-717.4" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="12.00" fill="#12354b">蓝色 主数据 &#160;&#160;&#160;&#160;绿色 一期业务 &#160;&#160;&#160;&#160;金色 二期扩展 &#160;&#160;&#160;｜ &#160;&#160;&#160;分叉 0..N &#160;&#160;&#160;圆圈加竖线 0..1 &#160;&#160;&#160;虚线 可空外键 &#160;&#160;&#160;点线 逻辑关联</text>
+<!-- org&#45;&gt;warehouse -->
+<g id="g0-edge1" class="edge">
+<title>org&#45;&gt;warehouse</title>
+<path fill="none" stroke="#728a9a" d="M420.21,-667.8C428.23,-655.06 438.66,-638.48 447.27,-624.79"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="447.33,-624.7 453.36,-620.7 449.09,-621.91 450.84,-619.12 450.84,-619.12 450.84,-619.12 449.09,-621.91 448.33,-617.53 447.33,-624.7 447.33,-624.7"/>
+<text text-anchor="middle" x="454" y="-641" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">org_id</text>
+</g>
+<!-- org&#45;&gt;material -->
+<g id="g0-edge2" class="edge">
+<title>org&#45;&gt;material</title>
+<path fill="none" stroke="#728a9a" d="M395.02,-667.8C387.14,-655.06 376.9,-638.48 368.44,-624.79"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="368.4,-624.73 367.46,-617.55 366.67,-621.92 364.93,-619.12 364.93,-619.12 364.93,-619.12 366.67,-621.92 362.4,-620.68 368.4,-624.73 368.4,-624.73"/>
+<text text-anchor="middle" x="398" y="-641" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">org_id</text>
+</g>
+<!-- warehouse&#45;&gt;stock_key -->
+<g id="g0-edge3" class="edge">
+<title>warehouse&#45;&gt;stock_key</title>
+<path fill="none" stroke="#728a9a" d="M451.47,-576.8C443.88,-564.06 434.01,-547.48 425.86,-533.79"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="425.86,-533.79 425.03,-526.6 424.17,-530.95 422.48,-528.12 422.48,-528.12 422.48,-528.12 424.17,-530.95 419.93,-529.64 425.86,-533.79 425.86,-533.79"/>
+<text text-anchor="middle" x="472.5" y="-550" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">warehouse_id</text>
+</g>
+<!-- material&#45;&gt;stock_key -->
+<g id="g0-edge4" class="edge">
+<title>material&#45;&gt;stock_key</title>
+<path fill="none" stroke="#728a9a" d="M359.12,-576.7C362.66,-567.27 367.53,-556.15 373.5,-547 376.58,-542.28 380.27,-537.62 384.1,-533.25"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="384.19,-533.15 390.84,-530.27 386.42,-530.71 388.64,-528.27 388.64,-528.27 388.64,-528.27 386.42,-530.71 386.45,-526.27 384.19,-533.15 384.19,-533.15"/>
+<text text-anchor="middle" x="400.5" y="-550" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">material_id</text>
+</g>
+<!-- party&#45;&gt;eligibility -->
+<g id="g0-edge6" class="edge">
+<title>party&#45;&gt;eligibility</title>
+<path fill="none" stroke="#728a9a" d="M395.32,-394.85C401.04,-377.47 411.01,-352.36 425.5,-334 429.64,-328.75 434.65,-323.82 439.88,-319.34"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="440.05,-319.2 447.04,-317.33 442.61,-317.12 445.16,-315.03 445.16,-315.03 445.16,-315.03 442.61,-317.12 443.28,-312.73 440.05,-319.2 440.05,-319.2"/>
+<text text-anchor="middle" x="447.5" y="-352.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">owner_id</text>
+</g>
+<!-- party&#45;&gt;eligibility -->
+<g id="g0-edge7" class="edge">
+<title>party&#45;&gt;eligibility</title>
+<path fill="none" stroke="#728a9a" d="M428.76,-405.75C444.68,-399.92 461.61,-390.63 471.5,-376 482.06,-360.37 482.94,-338.94 481.38,-322.04"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="481.34,-321.67 483.53,-314.77 480.96,-318.39 480.58,-315.11 480.58,-315.11 480.58,-315.11 480.96,-318.39 477.63,-315.45 481.34,-321.67 481.34,-321.67"/>
+<text text-anchor="middle" x="504.5" y="-352.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">keeper_id</text>
+</g>
+<!-- party&#45;&gt;stock_line -->
+<g id="g0-edge13" class="edge">
+<title>party&#45;&gt;stock_line</title>
+<path fill="none" stroke="#728a9a" d="M368.11,-394.72C362.44,-388.91 356.51,-382.41 351.5,-376 337.98,-358.7 339.91,-350.56 325.5,-334 321.11,-328.96 316.04,-324.04 310.88,-319.49"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="310.73,-319.36 307.65,-312.81 308.23,-317.21 305.72,-315.06 305.72,-315.06 305.72,-315.06 308.23,-317.21 303.79,-317.32 310.73,-319.36 310.73,-319.36"/>
+<text text-anchor="middle" x="373.5" y="-352.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">owner_id</text>
+</g>
+<!-- party&#45;&gt;stock_line -->
+<g id="g0-edge14" class="edge">
+<title>party&#45;&gt;stock_line</title>
+<path fill="none" stroke="#728a9a" d="M350.33,-413.11C323.93,-409.55 290.86,-400.15 273.5,-376 262.39,-360.55 264.4,-338.85 268.77,-321.8"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="268.82,-321.64 273.47,-316.09 269.72,-318.46 270.61,-315.29 270.61,-315.29 270.61,-315.29 269.72,-318.46 267.75,-314.48 268.82,-321.64 268.82,-321.64"/>
+<text text-anchor="middle" x="296.5" y="-352.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">keeper_id</text>
+</g>
+<!-- stock_key&#45;&gt;eligibility -->
+<g id="g0-edge5" class="edge">
+<title>stock_key&#45;&gt;eligibility</title>
+<path fill="none" stroke="#728a9a" d="M439.71,-485.83C469.75,-463.14 514.71,-423.2 533.5,-376 540.4,-358.66 542.21,-350.51 533.5,-334 530.62,-328.55 526.61,-323.71 522.02,-319.47"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="521.88,-319.35 518.76,-312.82 519.36,-317.22 516.84,-315.09 516.84,-315.09 516.84,-315.09 519.36,-317.22 514.93,-317.36 521.88,-319.35 521.88,-319.35"/>
+<text text-anchor="middle" x="539" y="-413.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">key_id</text>
+</g>
+<!-- stock_key&#45;&gt;stock_set -->
+<g id="g0-edge10" class="edge">
+<title>stock_key&#45;&gt;stock_set</title>
+<path fill="none" stroke="#728a9a" d="M366.31,-491.1C319.11,-475.19 244.5,-450.04 195.52,-433.53"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="195.34,-433.46 190.03,-428.54 192.21,-432.41 189.08,-431.35 189.08,-431.35 189.08,-431.35 192.21,-432.41 188.13,-434.17 195.34,-433.46 195.34,-433.46"/>
+<text text-anchor="middle" x="310" y="-459" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">key_id</text>
+</g>
+<!-- stock_key&#45;&gt;active_stock -->
+<g id="g0-edge15" class="edge">
+<title>stock_key&#45;&gt;active_stock</title>
+<path fill="none" stroke="#728a9a" d="M366.35,-497.07C346.57,-493.28 322.93,-489.05 301.5,-486 218.79,-474.23 194.2,-492.02 114.5,-467 88.31,-458.78 75.08,-460.26 60.5,-437 39.01,-402.73 41.75,-354.17 46.51,-323.64"/>
+<ellipse fill="none" stroke="#728a9a" cx="47.51" cy="-317.76" rx="2.64" ry="2.64"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="43.7,-320.46 50.21,-321.57 49.99,-322.87 43.48,-321.76 43.7,-320.46"/>
+<polyline fill="none" stroke="#728a9a" points="47.07,-320.36 46.51,-323.62 "/>
+<text text-anchor="middle" x="76" y="-413.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">key_id</text>
+</g>
+<!-- stock_key&#45;&gt;requirement -->
+<g id="g0-edge18" class="edge">
+<title>stock_key&#45;&gt;requirement</title>
+<path fill="none" stroke="#728a9a" d="M454.67,-505.38C491.94,-502.81 545.05,-494.11 582.5,-467 610.03,-447.07 623.45,-408.8 629.65,-382.83"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="629.7,-382.63 634.04,-376.84 630.42,-379.41 631.14,-376.19 631.14,-376.19 631.14,-376.19 630.42,-379.41 628.25,-375.53 629.7,-382.63 629.7,-382.63"/>
+<text text-anchor="middle" x="610" y="-459" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">key_id</text>
+</g>
+<!-- eligibility&#45;&gt;allocation -->
+<g id="g0-edge21" class="edge">
+<title>eligibility&#45;&gt;allocation</title>
+<path fill="none" stroke="#728a9a" d="M465,-272.7C446.43,-239.93 409.86,-175.41 389.35,-139.21"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="389.21,-138.97 388.54,-131.76 387.59,-136.1 385.96,-133.22 385.96,-133.22 385.96,-133.22 387.59,-136.1 383.38,-134.69 389.21,-138.97 389.21,-138.97"/>
+<text text-anchor="middle" x="458" y="-200.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">policy_id</text>
+</g>
+<!-- ingest&#45;&gt;ingest -->
+<g id="g0-edge8" class="edge">
+<title>ingest&#45;&gt;ingest</title>
+<path fill="none" stroke="#728a9a" stroke-dasharray="5,2" d="M219.57,-515.25C232.84,-515.29 243.5,-512.54 243.5,-507 243.5,-502.45 236.32,-499.79 226.42,-499"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="226.16,-498.99 219.67,-495.78 222.86,-498.87 219.57,-498.75 219.57,-498.75 219.57,-498.75 222.86,-498.87 219.46,-501.72 226.16,-498.99 226.16,-498.99"/>
+<text text-anchor="middle" x="269.5" y="-504.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">corrects_id</text>
+</g>
+<!-- ingest&#45;&gt;stock_set -->
+<g id="g0-edge9" class="edge">
+<title>ingest&#45;&gt;stock_set</title>
+<path fill="none" stroke="#728a9a" d="M141.23,-487.34C133.71,-481.88 126.84,-475.14 122.5,-467 118.39,-459.28 120.22,-450.74 124.29,-442.94"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="124.37,-442.8 130.32,-438.67 126.07,-439.97 127.78,-437.14 127.78,-437.14 127.78,-437.14 126.07,-439.97 125.23,-435.61 124.37,-442.8 124.37,-442.8"/>
+<text text-anchor="middle" x="140.5" y="-459" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">load_id</text>
+</g>
+<!-- ingest&#45;&gt;stock_line -->
+<g id="g0-edge11" class="edge">
+<title>ingest&#45;&gt;stock_line</title>
+<path fill="none" stroke="#728a9a" d="M205.13,-485.89C210.82,-480.27 216.4,-473.81 220.5,-467 252.26,-414.22 237.27,-391.45 259.5,-334 261.11,-329.85 262.99,-325.53 264.92,-321.35"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="264.94,-321.31 270.46,-316.64 266.36,-318.34 267.78,-315.36 267.78,-315.36 267.78,-315.36 266.36,-318.34 265.1,-314.08 264.94,-321.31 264.94,-321.31"/>
+<text text-anchor="middle" x="263.5" y="-413.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">load_id</text>
+</g>
+<!-- stock_set&#45;&gt;stock_line -->
+<g id="g0-edge12" class="edge">
+<title>stock_set&#45;&gt;stock_line</title>
+<path fill="none" stroke="#728a9a" d="M155.29,-394.96C164.79,-374 179.87,-342.93 189.5,-334 200.23,-324.05 213.9,-316.37 227.29,-310.56"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="227.31,-310.54 234.55,-310.76 230.36,-309.28 233.41,-308.02 233.41,-308.02 233.41,-308.02 230.36,-309.28 232.27,-305.27 227.31,-310.54 227.31,-310.54"/>
+<text text-anchor="middle" x="203.5" y="-352.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">set_id</text>
+</g>
+<!-- stock_set&#45;&gt;active_stock -->
+<g id="g0-edge16" class="edge">
+<title>stock_set&#45;&gt;active_stock</title>
+<path fill="none" stroke="#728a9a" d="M118.66,-394.64C111.95,-389.03 105.11,-382.64 99.5,-376 86,-360.04 74.2,-339.67 65.81,-323.36"/>
+<ellipse fill="none" stroke="#728a9a" cx="62.92" cy="-317.6" rx="2.64" ry="2.64"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="61.45,-322.03 67.35,-319.07 67.94,-320.25 62.04,-323.21 61.45,-322.03"/>
+<polyline fill="none" stroke="#728a9a" points="64.1,-319.96 65.58,-322.91 "/>
+<text text-anchor="middle" x="113.5" y="-352.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">set_id</text>
+</g>
+<!-- stock_set&#45;&gt;reconcile -->
+<g id="g0-edge25" class="edge">
+<title>stock_set&#45;&gt;reconcile</title>
+<path fill="none" stroke="#728a9a" stroke-dasharray="5,2" d="M146.5,-394.62C146.5,-370.74 146.5,-330 146.5,-295 146.5,-295 146.5,-295 146.5,-111 146.5,-89.7 152.27,-66.27 157.76,-48.81"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="157.87,-48.46 162.74,-43.1 158.9,-45.32 159.92,-42.18 159.92,-42.18 159.92,-42.18 158.9,-45.32 157.09,-41.26 157.87,-48.46 157.87,-48.46"/>
+<text text-anchor="middle" x="160.5" y="-200.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">set_id</text>
+</g>
+<!-- stock_line&#45;&gt;verification -->
+<g id="g0-edge17" class="edge">
+<title>stock_line&#45;&gt;verification</title>
+<path fill="none" stroke="#728a9a" d="M278.5,-272.8C278.5,-260.4 278.5,-244.36 278.5,-230.89"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="278.5,-230.72 281.47,-224.12 278.5,-227.42 278.5,-224.12 278.5,-224.12 278.5,-224.12 278.5,-227.42 275.53,-224.12 278.5,-230.72 278.5,-230.72"/>
+<text text-anchor="middle" x="294.5" y="-246" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">line_id</text>
+</g>
+<!-- stock_line&#45;&gt;allocation -->
+<g id="g0-edge20" class="edge">
+<title>stock_line&#45;&gt;allocation</title>
+<path fill="none" stroke="#728a9a" d="M299.17,-272.86C304.95,-266.94 311.12,-260.35 316.5,-254 327.18,-241.38 330.96,-238.72 338.5,-224 352.53,-196.59 362.59,-162.6 368.45,-139.5"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="368.48,-139.41 372.95,-133.71 369.27,-136.2 370.06,-133 370.06,-133 370.06,-133 369.27,-136.2 367.18,-132.29 368.48,-139.41 368.48,-139.41"/>
+<text text-anchor="middle" x="371.5" y="-200.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">line_id</text>
+</g>
+<!-- verification&#45;&gt;allocation -->
+<g id="g0-edge22" class="edge">
+<title>verification&#45;&gt;allocation</title>
+<path fill="none" stroke="#728a9a" d="M290.18,-181.62C296.33,-171.95 304.48,-160.65 313.5,-152 319.17,-146.56 325.71,-141.46 332.35,-136.84"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="332.46,-136.77 339.6,-135.55 335.2,-134.93 337.94,-133.09 337.94,-133.09 337.94,-133.09 335.2,-134.93 336.28,-130.62 332.46,-136.77 332.46,-136.77"/>
+<text text-anchor="middle" x="334.5" y="-155" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">check_id</text>
+</g>
+<!-- requirement&#45;&gt;allocation -->
+<g id="g0-edge19" class="edge">
+<title>requirement&#45;&gt;allocation</title>
+<path fill="none" stroke="#728a9a" d="M620.31,-333.98C595.58,-300 541.84,-230.09 485.5,-182 465.15,-164.63 440,-148.62 418.78,-136.41"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="418.65,-136.33 414.38,-130.48 415.78,-134.7 412.91,-133.07 412.91,-133.07 412.91,-133.07 415.78,-134.7 411.44,-135.65 418.65,-136.33 418.65,-136.33"/>
+<text text-anchor="middle" x="573" y="-246" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">need_id</text>
+</g>
+<!-- allocation&#45;&gt;allocation -->
+<g id="g0-edge23" class="edge">
+<title>allocation&#45;&gt;allocation</title>
+<path fill="none" stroke="#728a9a" stroke-dasharray="5,2" d="M419.3,-120.23C432.63,-119.99 443,-117.24 443,-112 443,-107.7 436.02,-105.08 426.16,-104.14"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="425.89,-104.13 419.46,-100.8 422.59,-103.95 419.3,-103.77 419.3,-103.77 419.3,-103.77 422.59,-103.95 419.14,-106.73 425.89,-104.13 425.89,-104.13"/>
+<text text-anchor="middle" x="466" y="-109.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">parent_id</text>
+</g>
+<!-- allocation&#45;&gt;reconcile -->
+<g id="g0-edge24" class="edge">
+<title>allocation&#45;&gt;reconcile</title>
+<path fill="none" stroke="#728a9a" d="M329.84,-91.8C296.27,-77.37 250.34,-57.62 215.9,-42.81"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="215.67,-42.71 210.78,-37.38 212.64,-41.41 209.61,-40.11 209.61,-40.11 209.61,-40.11 212.64,-41.41 208.44,-42.83 215.67,-42.71 215.67,-42.71"/>
+<text text-anchor="middle" x="314.5" y="-64" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">allocation_id</text>
+</g>
+<!-- reconcile&#45;&gt;reconcile -->
+<g id="g0-edge26" class="edge">
+<title>reconcile&#45;&gt;reconcile</title>
+<path fill="none" stroke="#728a9a" stroke-dasharray="5,2" d="M209.71,-29.25C223.01,-29.12 233.5,-26.37 233.5,-21 233.5,-16.59 226.44,-13.95 216.56,-13.08"/>
+<polygon fill="#728a9a" stroke="#728a9a" points="216.3,-13.06 209.85,-9.79 213.01,-12.91 209.71,-12.75 209.71,-12.75 209.71,-12.75 213.01,-12.91 209.57,-15.72 216.3,-13.06 216.3,-13.06"/>
+<text text-anchor="middle" x="259.5" y="-18.5" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">reverses_id</text>
+</g>
+<!-- audit&#45;&gt;ingest -->
+<g id="g0-edge27" class="edge">
+<title>audit&#45;&gt;ingest</title>
+<path fill="none" stroke="#728a9a" stroke-dasharray="1,5" d="M180.5,-576.8C180.5,-562.24 180.5,-542.66 180.5,-528.12"/>
+<text text-anchor="middle" x="210" y="-550" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="10.00" fill="#395570">审计对象示例</text>
+</g>
+<!-- org -->
+<g id="g0-node1" class="node">
+<title>org</title>
+<path fill="#ebf4ff" stroke="#155b8a" d="M434.5,-710C434.5,-710 380.5,-710 380.5,-710 374.5,-710 368.5,-704 368.5,-698 368.5,-698 368.5,-680 368.5,-680 368.5,-674 374.5,-668 380.5,-668 380.5,-668 434.5,-668 434.5,-668 440.5,-668 446.5,-674 446.5,-680 446.5,-680 446.5,-698 446.5,-698 446.5,-704 440.5,-710 434.5,-710"/>
+<text text-anchor="middle" x="407.5" y="-692.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">库存组织</text>
+<text text-anchor="middle" x="407.5" y="-678.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">org</text>
+</g>
+<!-- warehouse -->
+<g id="g0-node2" class="node">
+<title>warehouse</title>
+<path fill="#ebf4ff" stroke="#155b8a" d="M499.5,-619C499.5,-619 427.5,-619 427.5,-619 421.5,-619 415.5,-613 415.5,-607 415.5,-607 415.5,-589 415.5,-589 415.5,-583 421.5,-577 427.5,-577 427.5,-577 499.5,-577 499.5,-577 505.5,-577 511.5,-583 511.5,-589 511.5,-589 511.5,-607 511.5,-607 511.5,-613 505.5,-619 499.5,-619"/>
+<text text-anchor="middle" x="463.5" y="-601.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">仓库</text>
+<text text-anchor="middle" x="463.5" y="-587.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">warehouse</text>
+</g>
+<!-- material -->
+<g id="g0-node3" class="node">
+<title>material</title>
+<path fill="#ebf4ff" stroke="#155b8a" d="M379.5,-619C379.5,-619 325.5,-619 325.5,-619 319.5,-619 313.5,-613 313.5,-607 313.5,-607 313.5,-589 313.5,-589 313.5,-583 319.5,-577 325.5,-577 325.5,-577 379.5,-577 379.5,-577 385.5,-577 391.5,-583 391.5,-589 391.5,-589 391.5,-607 391.5,-607 391.5,-613 385.5,-619 379.5,-619"/>
+<text text-anchor="middle" x="352.5" y="-601.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">组织物料</text>
+<text text-anchor="middle" x="352.5" y="-587.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">material</text>
+</g>
+<!-- party -->
+<g id="g0-node4" class="node">
+<title>party</title>
+<path fill="#ebf4ff" stroke="#155b8a" d="M416.5,-437C416.5,-437 362.5,-437 362.5,-437 356.5,-437 350.5,-431 350.5,-425 350.5,-425 350.5,-407 350.5,-407 350.5,-401 356.5,-395 362.5,-395 362.5,-395 416.5,-395 416.5,-395 422.5,-395 428.5,-401 428.5,-407 428.5,-407 428.5,-425 428.5,-425 428.5,-431 422.5,-437 416.5,-437"/>
+<text text-anchor="middle" x="389.5" y="-419.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">业务主体</text>
+<text text-anchor="middle" x="389.5" y="-405.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">party</text>
+</g>
+<!-- stock_key -->
+<g id="g0-node5" class="node">
+<title>stock_key</title>
+<path fill="#ebf4ff" stroke="#155b8a" d="M442.5,-528C442.5,-528 378.5,-528 378.5,-528 372.5,-528 366.5,-522 366.5,-516 366.5,-516 366.5,-498 366.5,-498 366.5,-492 372.5,-486 378.5,-486 378.5,-486 442.5,-486 442.5,-486 448.5,-486 454.5,-492 454.5,-498 454.5,-498 454.5,-516 454.5,-516 454.5,-522 448.5,-528 442.5,-528"/>
+<text text-anchor="middle" x="410.5" y="-510.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">仓库物料</text>
+<text text-anchor="middle" x="410.5" y="-496.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#155b8a">stock_key</text>
+</g>
+<!-- eligibility -->
+<g id="g0-node6" class="node">
+<title>eligibility</title>
+<path fill="#fff4dc" stroke="#9a520b" d="M506.5,-315C506.5,-315 446.5,-315 446.5,-315 440.5,-315 434.5,-309 434.5,-303 434.5,-303 434.5,-285 434.5,-285 434.5,-279 440.5,-273 446.5,-273 446.5,-273 506.5,-273 506.5,-273 512.5,-273 518.5,-279 518.5,-285 518.5,-285 518.5,-303 518.5,-303 518.5,-309 512.5,-315 506.5,-315"/>
+<text text-anchor="middle" x="476.5" y="-297.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#9a520b">准用规则</text>
+<text text-anchor="middle" x="476.5" y="-283.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#9a520b">eligibility</text>
+</g>
+<!-- ingest -->
+<g id="g0-node7" class="node">
+<title>ingest</title>
+<path fill="#e3f5f0" stroke="#08665b" d="M207.5,-528C207.5,-528 153.5,-528 153.5,-528 147.5,-528 141.5,-522 141.5,-516 141.5,-516 141.5,-498 141.5,-498 141.5,-492 147.5,-486 153.5,-486 153.5,-486 207.5,-486 207.5,-486 213.5,-486 219.5,-492 219.5,-498 219.5,-498 219.5,-516 219.5,-516 219.5,-522 213.5,-528 207.5,-528"/>
+<text text-anchor="middle" x="180.5" y="-510.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">导入批次</text>
+<text text-anchor="middle" x="180.5" y="-496.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">ingest</text>
+</g>
+<!-- stock_set -->
+<g id="g0-node8" class="node">
+<title>stock_set</title>
+<path fill="#e3f5f0" stroke="#08665b" d="M177,-437C177,-437 116,-437 116,-437 110,-437 104,-431 104,-425 104,-425 104,-407 104,-407 104,-401 110,-395 116,-395 116,-395 177,-395 177,-395 183,-395 189,-401 189,-407 189,-407 189,-425 189,-425 189,-431 183,-437 177,-437"/>
+<text text-anchor="middle" x="146.5" y="-419.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">库存版本</text>
+<text text-anchor="middle" x="146.5" y="-405.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">stock_set</text>
+</g>
+<!-- stock_line -->
+<g id="g0-node9" class="node">
+<title>stock_line</title>
+<path fill="#e3f5f0" stroke="#08665b" d="M311.5,-315C311.5,-315 245.5,-315 245.5,-315 239.5,-315 233.5,-309 233.5,-303 233.5,-303 233.5,-285 233.5,-285 233.5,-279 239.5,-273 245.5,-273 245.5,-273 311.5,-273 311.5,-273 317.5,-273 323.5,-279 323.5,-285 323.5,-285 323.5,-303 323.5,-303 323.5,-309 317.5,-315 311.5,-315"/>
+<text text-anchor="middle" x="278.5" y="-297.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">来源明细</text>
+<text text-anchor="middle" x="278.5" y="-283.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">stock_line</text>
+</g>
+<!-- active_stock -->
+<g id="g0-node10" class="node">
+<title>active_stock</title>
+<path fill="#e3f5f0" stroke="#08665b" d="M93,-315C93,-315 12,-315 12,-315 6,-315 0,-309 0,-303 0,-303 0,-285 0,-285 0,-279 6,-273 12,-273 12,-273 93,-273 93,-273 99,-273 105,-279 105,-285 105,-285 105,-303 105,-303 105,-309 99,-315 93,-315"/>
+<text text-anchor="middle" x="52.5" y="-297.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">当前指针</text>
+<text text-anchor="middle" x="52.5" y="-283.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">active_stock</text>
+</g>
+<!-- verification -->
+<g id="g0-node11" class="node">
+<title>verification</title>
+<path fill="#e3f5f0" stroke="#08665b" d="M314.5,-224C314.5,-224 242.5,-224 242.5,-224 236.5,-224 230.5,-218 230.5,-212 230.5,-212 230.5,-194 230.5,-194 230.5,-188 236.5,-182 242.5,-182 242.5,-182 314.5,-182 314.5,-182 320.5,-182 326.5,-188 326.5,-194 326.5,-194 326.5,-212 326.5,-212 326.5,-218 320.5,-224 314.5,-224"/>
+<text text-anchor="middle" x="278.5" y="-206.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">库存核实</text>
+<text text-anchor="middle" x="278.5" y="-192.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">verification</text>
+</g>
+<!-- requirement -->
+<g id="g0-node12" class="node">
+<title>requirement</title>
+<path fill="#fff4dc" stroke="#9a520b" d="M675,-376C675,-376 594,-376 594,-376 588,-376 582,-370 582,-364 582,-364 582,-346 582,-346 582,-340 588,-334 594,-334 594,-334 675,-334 675,-334 681,-334 687,-340 687,-346 687,-346 687,-364 687,-364 687,-370 681,-376 675,-376"/>
+<text text-anchor="middle" x="634.5" y="-358.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#9a520b">计划需求引用</text>
+<text text-anchor="middle" x="634.5" y="-344.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#9a520b">requirement</text>
+</g>
+<!-- allocation -->
+<g id="g0-node13" class="node">
+<title>allocation</title>
+<path fill="#fff4dc" stroke="#9a520b" d="M407,-133C407,-133 342,-133 342,-133 336,-133 330,-127 330,-121 330,-121 330,-103 330,-103 330,-97 336,-91 342,-91 342,-91 407,-91 407,-91 413,-91 419,-97 419,-103 419,-103 419,-121 419,-121 419,-127 413,-133 407,-133"/>
+<text text-anchor="middle" x="374.5" y="-115.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#9a520b">占用记录</text>
+<text text-anchor="middle" x="374.5" y="-101.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#9a520b">allocation</text>
+</g>
+<!-- reconcile -->
+<g id="g0-node14" class="node">
+<title>reconcile</title>
+<path fill="#fff4dc" stroke="#9a520b" d="M197.5,-42C197.5,-42 137.5,-42 137.5,-42 131.5,-42 125.5,-36 125.5,-30 125.5,-30 125.5,-12 125.5,-12 125.5,-6 131.5,0 137.5,0 137.5,0 197.5,0 197.5,0 203.5,0 209.5,-6 209.5,-12 209.5,-12 209.5,-30 209.5,-30 209.5,-36 203.5,-42 197.5,-42"/>
+<text text-anchor="middle" x="167.5" y="-24.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#9a520b">对账事件</text>
+<text text-anchor="middle" x="167.5" y="-10.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#9a520b">reconcile</text>
+</g>
+<!-- audit -->
+<g id="g0-node15" class="node">
+<title>audit</title>
+<path fill="#e3f5f0" stroke="#08665b" d="M207.5,-619C207.5,-619 153.5,-619 153.5,-619 147.5,-619 141.5,-613 141.5,-607 141.5,-607 141.5,-589 141.5,-589 141.5,-583 147.5,-577 153.5,-577 153.5,-577 207.5,-577 207.5,-577 213.5,-577 219.5,-583 219.5,-589 219.5,-589 219.5,-607 219.5,-607 219.5,-613 213.5,-619 207.5,-619"/>
+<text text-anchor="middle" x="180.5" y="-601.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">操作审计</text>
+<text text-anchor="middle" x="180.5" y="-587.6" font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif" font-size="13.00" fill="#08665b">audit</text>
+</g>
+</g>
+</svg>
