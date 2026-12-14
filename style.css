@@ -678,3 +678,35 @@ dialog .flat {
 #date:disabled {
   display: none;
 }
+.erp {
+  margin-bottom: 16px;
+}
+.erp .between,
+.erp .row {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.erp p {
+  line-height: 1.7;
+}
+dialog form .scroll {
+  max-height: 42vh;
+  min-width: 0;
+  overflow: auto;
+}
+dialog form table {
+  min-width: 360px;
+}
+.lots {
+  max-height: 34vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.lots .notice + .notice {
+  margin-top: 8px;
+}
+dialog form .scroll th {
+  position: sticky;
+  top: 0;
+  background: #f6f7fc;
+}

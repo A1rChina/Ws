@@ -1,3 +1,4 @@
+import { importInstant } from "./instant.mjs";
 export const day = (n = 0) =>
   new Date(Date.now() + 28800000 + n * 86400000).toISOString().slice(0, 10);
 export const blank = () => ({
@@ -11,8 +12,8 @@ export const blank = () => ({
 export const rights = {
   跟单: ["order", "batch", "receive"],
   计划: ["plan", "revise"],
-  仓库: ["count", "ship", "finish"],
-  技术: ["item", "bom"],
+  仓库: ["instant", "importStock", "inventory", "count", "ship", "finish"],
+  技术: ["importStock", "item", "bom"],
   只读: [],
 };
 export const can = (role, type) =>
@@ -194,6 +195,88 @@ export function analyze(s) {
   }));
   return { orders, plans, batches, available };
 }
+export function previewStock(s, { rows, verified, ref }, role) {
+  ensure(
+    Array.isArray(rows) && rows.length && rows.length <= 500,
+    "每批支持 1–500 行库存",
+  );
+  ensure(typeof verified === "boolean", "请选择核实状态");
+  ensure(can(role, verified ? "count" : "item"), "当前岗位无操作权限");
+  word(ref);
+  const items = new Map(s.items.map((i) => [key(i.site, i.sku), i]));
+  const seen = new Set();
+  return rows.map((row, index) => {
+    try {
+      const site = word(row?.site),
+        sku = word(row.sku),
+        name = word(row.name),
+        stock = num(row.stock, 0);
+      const k = key(site, sku),
+        current = items.get(k);
+      ensure(!seen.has(k), "同仓物料编码重复 " + sku);
+      seen.add(k);
+      if (current) {
+        ensure(verified, "已有档案 " + sku + "，更新数量需先核实实物");
+        ensure(current.name === name, "编码 " + sku + " 的物料名称与档案不符");
+      } else ensure(can(role, "item"), "请先建立物料档案 " + sku);
+      return { current, site, sku, name, stock };
+    } catch (e) {
+      throw Error("第 " + (index + 2) + " 行：" + e.message);
+    }
+  });
+}
+
+export function inventoryPreview(s, { rows, asOf }) {
+  ensure(
+    Number.isSafeInteger(asOf) && asOf > 0 && asOf <= Date.now(),
+    "库存时间无效或晚于当前时间",
+  );
+  ensure(
+    Array.isArray(rows) && rows.length && rows.length <= 500,
+    "每批支持 1–500 行库存",
+  );
+  const index = new Map(s.items.map((i) => [key(i.site, i.sku), i]));
+  const seen = new Set();
+  return rows.map((row) => {
+    const site = word(row.site),
+      sku = word(row.sku),
+      k = key(site, sku);
+    const i = index.get(k);
+    ensure(i, "请先建档或检查仓库及编码：" + site + " / " + sku);
+    ensure(!seen.has(k), "同仓编码重复：" + site + " / " + sku);
+    seen.add(k);
+    const stock = num(row.stock, 0);
+    ensure(
+      !i.erp ||
+        asOf > i.erp.asOf ||
+        (asOf === i.erp.asOf && stock === i.erp.stock),
+      "快照过旧或同一时间数量冲突：" + site + " / " + sku,
+    );
+    return { i, stock };
+  });
+}
+
+// Only the scheduled Worker can supply API snapshots.
+export function recordInventory(s, snapshot, source, user) {
+  const changes = inventoryPreview(s, snapshot).filter(
+    ({ i }) => i.erp?.asOf !== snapshot.asOf,
+  );
+  if (!changes.length) return false;
+  const time = new Date().toISOString();
+  for (const { i, stock } of changes)
+    i.erp = { stock, asOf: snapshot.asOf, source };
+  s.version++;
+  s.logs.unshift({
+    time,
+    user,
+    type: "inventory",
+    ref: source,
+    qty: changes.length,
+    note: "更新金蝶余额（行），协同台账未变",
+  });
+  return true;
+}
+
 export function apply(s, a, user = { name: "演示管理员", role: "管理员" }) {
   ensure(can(user.role, a.type), "当前岗位无操作权限");
   const item = (site, sku) => {
@@ -207,6 +290,56 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
   };
   let note = "";
   switch (a.type) {
+    case "instant":
+      return importInstant(s, a, user);
+    case "importStock": {
+      const batch = previewStock(s, a, user.role);
+      const added = batch.filter((r) => !r.current).length;
+      const changes = [];
+      for (const { current, site, sku, name, stock } of batch) {
+        if (current?.stock === stock && current.verified === a.verified)
+          continue;
+        changes.push({
+          site,
+          sku,
+          before: current?.stock ?? null,
+          previouslyVerified: current?.verified ?? false,
+          stock,
+        });
+        if (current) Object.assign(current, { stock, verified: a.verified });
+        else
+          s.items.push({
+            site,
+            sku,
+            name,
+            stock,
+            verified: a.verified,
+            lead: 0,
+            bom: [],
+          });
+      }
+      if (!changes.length) return s;
+      s.logs.unshift({
+        time: new Date().toISOString(),
+        user: user.name,
+        type: a.type,
+        ref: word(a.ref),
+        qty: changes.length,
+        changes,
+        note:
+          "新增 " +
+          added +
+          " 项，更新 " +
+          (changes.length - added) +
+          " 项 · " +
+          (a.verified ? "已核实" : "待核实"),
+      });
+      s.version++;
+      return s;
+    }
+    case "inventory":
+      recordInventory(s, a, "CSV", user.name);
+      return s;
     case "item": {
       const site = word(a.site),
         sku = word(a.sku);

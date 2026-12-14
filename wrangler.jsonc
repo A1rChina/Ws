@@ -1,5 +1,7 @@
 {
  "name":"ws",
+ // 金蝶网关联调完成后再启用定时任务
+ // "triggers":{"crons":["*/15 * * * *"]},
  "build":{"command":"node build.cjs --deploy"},
  "main":"worker.mjs",
  "compatibility_date":"2026-06-01",
