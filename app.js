@@ -434,11 +434,9 @@ const progress = (a, b) =>
   "%</div>";
 function calculate() {
   d = analyze(s);
-  const activeSite = page === 0 ? "" : site;
-  const match = (r) => !activeSite || r.site === activeSite;
-  batches = d.batches.filter(match);
-  plans = d.plans.filter(match);
-  items = s.items.filter(match);
+  batches = d.batches;
+  plans = d.plans;
+  items = page === 5 && site ? s.items.filter((i) => i.site === site) : s.items;
   orders = d.orders.filter((o) => page !== 1 || within(o.period));
   parts = plans.flatMap((p) =>
     p.parts.filter((m) => m.need).map((m) => ({ ...m, p })),
@@ -486,15 +484,14 @@ function calculate() {
       b.id + " · " + b.item.name + " 缺 " + fmt(b.gap) + " 件",
       "delivery:" + b.id,
     );
-  if (!activeSite)
-    for (const o of d.orders.filter((o) => o.balance && o.kind === kinds[0]))
-      risk(
-        "purple",
-        ClipboardList,
-        "订单未完全分批",
-        o.id + " · 剩余 " + fmt(o.balance) + " 件",
-        "demand:" + o.id,
-      );
+  for (const o of d.orders.filter((o) => o.balance && o.kind === kinds[0]))
+    risk(
+      "purple",
+      ClipboardList,
+      "订单未完全分批",
+      o.id + " · 剩余 " + fmt(o.balance) + " 件",
+      "demand:" + o.id,
+    );
 }
 
 const opt = (v, label, selected) =>
@@ -574,7 +571,7 @@ function render() {
     (!s.demo ? btn(icon(LogOut), "exit", "flat") : "") +
     "</div>";
   updateControls();
-  const pick =
+  const warehousePicker = () =>
     '<select class="tone-input" id="site" aria-label="选择仓库">' +
     opt("", "全部仓库", site) +
     [...new Set(s.items.map((i) => i.site))]
@@ -610,7 +607,7 @@ function render() {
           "chartToggle",
         )
       : "") +
-    (![0, 1, 7].includes(page) ? pick : "") +
+    (page === 5 ? warehousePicker() : "") +
     (page === 1
       ? (allow("order") ? btn("导入 CSV", "import", "", Upload) : "") +
         act("order", "", "primary", "新增需求", Plus)
@@ -1902,7 +1899,7 @@ document.addEventListener("click", (e) => {
       render();
       break;
     case "reset":
-      site = "";
+      if (page === 5) site = "";
       go(page);
       break;
     case "lookup":
