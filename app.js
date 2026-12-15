@@ -1,3 +1,5 @@
+import readXlsxFile, { readSheetNames } from "read-excel-file";
+import { instantPreview, exportTime } from "./instant.mjs";
 import {
   Search,
   ChevronLeft,
@@ -30,7 +32,18 @@ import {
   ChartNoAxesCombined,
 } from "lucide";
 import Papa from "papaparse";
-import { analyze, day, sample, apply, kinds, can, key } from "./domain.mjs";
+import { parseStock, stockTemplate } from "./stock-csv.mjs";
+import {
+  inventoryPreview,
+  previewStock,
+  analyze,
+  day,
+  sample,
+  apply,
+  kinds,
+  can,
+  key,
+} from "./domain.mjs";
 const $ = (s) => document.querySelector(s),
   modal = $("dialog");
 const esc = (v) =>
@@ -79,7 +92,11 @@ const types = {
   plan: "新增生产计划",
   revise: "调整完工日",
   item: "建立库存档案",
+  lead: "调整采购周期",
   count: "更新库存",
+  instant: "金蝶即时库存",
+  inventory: "金蝶余额更新",
+  importStock: "导入库存",
   ship: "登记发货",
   receive: "客户收货",
   finish: "完工入库",
@@ -104,7 +121,10 @@ let periodMode = "",
   parts,
   filter = "",
   busy = false;
-const fmt = (n) => n.toLocaleString("zh-CN");
+const quantityFormat = new Intl.NumberFormat("zh-CN", {
+  maximumFractionDigits: 4,
+});
+const fmt = (n) => quantityFormat.format(n);
 function toast(m) {
   clearTimeout(timer);
   $("#toast").textContent = m;
@@ -166,6 +186,10 @@ function show(title, html, submit, label = "保存") {
       }
     };
 }
+const sessionKey = "ways-session";
+if (!offline) sessionStorage.removeItem("ways");
+const authorization = () =>
+  "Bearer " + (sessionStorage.getItem(sessionKey) || "");
 async function sync(a) {
   let next;
   if (offline) {
@@ -183,14 +207,15 @@ async function sync(a) {
     const r = await fetch("/api", {
       method: a ? "POST" : "GET",
       headers: {
-        Authorization: sessionStorage.getItem("ways") || "",
+        Authorization: authorization(),
         "Content-Type": "application/json",
       },
       body: a ? JSON.stringify({ ...a, version: s.version }) : undefined,
     });
     next = await r.json();
     if (r.status === 401) {
-      login();
+      sessionStorage.removeItem(sessionKey);
+      login(new URLSearchParams(location.search).get("activate") === "1");
       return;
     }
     if (!r.ok) throw Error(next.error || "服务暂不可用");
@@ -198,40 +223,100 @@ async function sync(a) {
   s = next;
   modal.close();
   render();
-  if (a) {
-    const action = { ship: "已发货", receive: "已签收", finish: "已完工" }[
-      a.type
-    ];
+  if (a)
     toast(
-      action
-        ? a.id + " · " + action + " " + fmt(a.qty) + " 件"
-        : types[a.type] + "已保存",
+      a.type === "inventory" || a.type === "instant"
+        ? "金蝶余额已核对，协同台账未变"
+        : ["ship", "receive", "finish"].includes(a.type)
+          ? a.id +
+            " · " +
+            { ship: "已发货", receive: "已签收", finish: "已完工" }[a.type] +
+            " " +
+            fmt(a.qty) +
+            " 件"
+          : types[a.type] + "已保存",
     );
-  }
 }
-function login() {
+function login(activate = false) {
   for (const selector of ["article", "header", "nav", "#side"])
     $(selector).replaceChildren();
   s = null;
   show(
-    "登录 Ways SCM",
-    field("用户名", "name", "text", "", "autocomplete=username autofocus") +
+    activate ? "首次激活账号" : "登录 Ways SCM",
+    field(
+      "用户名",
+      "name",
+      "text",
+      "",
+      'autocomplete="username" autocapitalize="none" spellcheck="false"',
+    ) +
       field(
-        "密码",
+        activate ? "初始密码（6 位）" : "密码",
         "password",
         "password",
         "",
-        "autocomplete=current-password",
-      ),
-    async (a) => {
-      sessionStorage.setItem(
-        "ways",
-        "Bearer " + encodeURIComponent(JSON.stringify([a.name, a.password])),
-      );
+        'autocomplete="current-password"',
+      ) +
+      (activate
+        ? field(
+            "一次性激活码",
+            "activationCode",
+            "password",
+            "",
+            'autocomplete="off"',
+          ) +
+          field(
+            "新密码（至少 9 位）",
+            "newPassword",
+            "password",
+            "",
+            'autocomplete="new-password" minlength="9"',
+          ) +
+          field(
+            "确认新密码",
+            "confirmPassword",
+            "password",
+            "",
+            'autocomplete="new-password"',
+          ) +
+          btn("返回登录", "login", "flat")
+        : btn("首次激活账号", "activate", "flat")),
+    async ({
+      name,
+      password,
+      activationCode,
+      newPassword,
+      confirmPassword,
+    }) => {
+      if (!name.trim()) throw Error("请填写用户名");
+      const a = { name: name.trim(), password };
+      if (activate) {
+        if (password.length !== 6) throw Error("请输入 6 位初始密码");
+        if (newPassword !== confirmPassword) throw Error("两次新密码不一致");
+        a.activationCode = activationCode.trim();
+        a.newPassword = newPassword;
+      } else if (password.length === 6) {
+        login(true);
+        const fields = modal.querySelector("form").elements;
+        fields.name.value = a.name;
+        fields.password.value = password;
+        fields.activationCode.focus();
+        return;
+      } else if (password.length < 9)
+        throw Error("请输入 6 位初始密码或至少 9 位的正式密码");
+
+      const response = await fetch("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(a),
+      });
+      const result = await response.json();
+      if (!response.ok) throw Error(result.error || "登录失败");
+      if (activate) history.replaceState(null, "", location.pathname);
+      sessionStorage.setItem(sessionKey, result.token);
       await sync();
-      if (!s) $(".error").textContent = "请核对用户名和密码";
     },
-    "登录",
+    activate ? "激活并登录" : "登录",
   );
 }
 modal.oncancel = (e) => {
@@ -453,7 +538,8 @@ function render() {
       : page === 3
         ? act("plan", "", "primary", "新增计划", Plus)
         : page === 5
-          ? act("item", "", "primary", "新增物料", Plus)
+          ? act("importStock", "", "primary", "导入库存", Upload) +
+            act("item", "", "", "新增物料", Plus)
           : page === 2
             ? allow("batch")
               ? btn("从订单分批", "focus:1", "primary", Plus)
@@ -817,7 +903,7 @@ function listing(p, short = false) {
     "仅缺料",
   ][p];
   if (p === 1) {
-    heads = "需求编号 类型 客户 客户件号 需求日期 数量 未分批 跟单员";
+    heads = "需求编号 类型 客户 客户件号 需求日期 数量 未分批 交付负责人";
     rows = orders
       .filter((o) => !filter || (o.kind === kinds[0] && o.balance))
       .map((o) => [
@@ -892,13 +978,23 @@ function listing(p, short = false) {
         tag(fmt(m.gap), m.gap ? "red" : "green"),
       ]);
   } else if (p === 5) {
-    heads = "物料编码 物料名称 仓库 台账数量 未分配 采购周期 BOM";
+    heads =
+      "物料编码 物料名称 仓库 单位 台账数量 金蝶余额 金蝶可用量 差额 未分配 采购周期 BOM";
     rows = items.map((i) => [
       "stock:" + s.items.indexOf(i),
       esc(i.sku),
       esc(i.name),
       esc(i.site),
+      esc(i.unit || "—"),
       fmt(i.stock),
+      i.erp ? fmt(i.erp.stock) : "—",
+      i.erp?.available != null ? fmt(i.erp.available) : "—",
+      i.erp
+        ? tag(
+            fmt(i.erp.stock - i.stock),
+            i.erp.stock === i.stock ? "green" : "orange",
+          )
+        : "—",
       fmt(d.available.get(key(i.site, i.sku))),
       i.lead + " 天",
       i.bom.length + " 项",
@@ -916,6 +1012,7 @@ function listing(p, short = false) {
     ]);
   }
   return (
+    (p === 5 ? inventoryStatus() : "") +
     '<section class="box table"><div class="between bar"><h2>' +
     (short
       ? "交付跟进"
@@ -1254,20 +1351,44 @@ function command(type, id) {
         info(i) +
           detail(
             ["台账数量", i.stock],
+            ...(i.erp
+              ? [
+                  ["金蝶余额 · " + i.erp.source, fmt(i.erp.stock)],
+                  ["快照时间（北京）", beijing(i.erp.asOf)],
+                ]
+              : []),
             ["未分配可用", d.available.get(key(i.site, i.sku))],
             ["采购周期", i.lead + " 天"],
           ) +
+          lotDetails(i) +
           notice(
             "单件 BOM<br>" +
               (i.bom.map((m) => esc(m.sku) + " × " + m.rate).join("<br>") ||
                 "尚未维护"),
           ) +
+          act("lead", id) +
           act("count", id) +
           act("bom", id, ""),
       );
+    case "lead":
+      return edit(
+        info(i) + number("采购周期（天）", "lead", i.lead, 0),
+        (a) => ({ ...a, site: i.site, sku: i.sku }),
+      );
     case "count":
       return edit(
-        info(i) + number("新台账数量（件）", "stock", i.stock, 0) + ref(),
+        info(i) +
+          (i.erp
+            ? notice(
+                "金蝶余额 " +
+                  fmt(i.erp.stock) +
+                  " · " +
+                  beijing(i.erp.asOf) +
+                  "。",
+              )
+            : "") +
+          number("新台账数量", "stock", i.stock, 0) +
+          ref(),
         (a) => ({ ...a, site: i.site, sku: i.sku }),
       );
     case "bom":
@@ -1293,6 +1414,302 @@ function command(type, id) {
         }),
       );
   }
+}
+const beijing = (time) =>
+  new Date(time).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" });
+const stockCols = ["工厂及仓库名称", "内部物料编码", "金蝶余额"];
+function lotDetails(i) {
+  if (!i.erp?.lots) return "";
+  return (
+    detail(
+      ["库存组织", i.org],
+      ["金蝶可用量", fmt(i.erp.available) + " " + i.unit],
+    ) +
+    "<h3>金蝶明细 · " +
+    i.erp.lots.length +
+    ' 行</h3><div class="scroll lots">' +
+    i.erp.lots
+      .map((l) =>
+        detail(
+          ["批号", l.batch || "—"],
+          ["规格", l.spec || "—"],
+          ["货主 · " + esc(l.kind), l.owner + " " + l.ownerName],
+          ["库存状态", l.status],
+          [
+            "库存量 / 可用量",
+            fmt(l.stock) + " / " + fmt(l.available) + " " + i.unit,
+          ],
+        ),
+      )
+      .join("") +
+    "</div>"
+  );
+}
+function instantImport() {
+  show(
+    "导入金蝶即时库存",
+    notice(
+      "直接选择金蝶导出的单工作表 .xlsx。" +
+        (site ? "仅更新 " + esc(site) : "导入全部仓库") +
+        "。同仓同编码汇总，保留批次和货主。" +
+        (allow("item") ? "新物料台账初始为 0。" : "仅可更新已建档物料。"),
+    ) +
+      field("金蝶即时库存 Excel", "file", "file", "", 'accept=".xlsx"') +
+      field(
+        "快照时间（北京时间，可根据文件名自动填写）",
+        "at",
+        "datetime-local",
+        "",
+        "step=1",
+      ),
+    async ({ file, at }) => {
+      if (file.size > 5000000)
+        throw Error("请选用 5 MB 以内的金蝶即时库存文件");
+      const data = await file.arrayBuffer();
+      if ((await readSheetNames(data)).length !== 1)
+        throw Error("请使用只含一张即时库存表的文件");
+      const sheet = await readXlsxFile(data);
+      const action = {
+        type: "instant",
+        sheet,
+        warehouse: site,
+        asOf: Date.parse(at + "+08:00"),
+      };
+      if (JSON.stringify(action).length > 1499900)
+        throw Error("文件过大，请从金蝶按仓库分别导出");
+      const { rows, count, summary, waste, customers, sites } = instantPreview(
+        s,
+        action,
+        s.user.role,
+      );
+      const added = rows.filter((g) => !g.current).length,
+        changed = rows.filter((g) => g.changed).length;
+      if (!changed) throw Error("该快照已导入，无需重复提交");
+      show(
+        "核对即时库存",
+        detail(
+          ["快照时间", beijing(action.asOf)],
+          [
+            "仓库 / 明细 / 汇总",
+            sites + " 仓 · " + count + " 行 · " + rows.length + " 项",
+          ],
+          ["新增档案 / 更新余额", added + " / " + (changed - added)],
+          ["原表合计", summary ? "库存量与可用量均核对一致" : "无合计行"],
+        ) +
+          notice(
+            "含废品 " +
+              waste +
+              " 行、客户货物 " +
+              customers +
+              " 行。金蝶可用量按原表显示。只更新金蝶快照，未列出的物料保留原值。新增档案台账初始为 0。",
+          ) +
+          '<div class="scroll"><table><thead><tr><th>仓库 / 物料</th><th>库存量</th><th>可用量</th><th>单位</th></tr></thead><tbody>' +
+          rows
+            .map(
+              (g) =>
+                "<tr><td>" +
+                esc(g.site) +
+                " · " +
+                esc(g.name) +
+                "<br>" +
+                esc(g.sku) +
+                (g.current ? "" : " 新增") +
+                "</td><td>" +
+                fmt(g.stock) +
+                "</td><td>" +
+                fmt(g.available) +
+                "</td><td>" +
+                esc(g.unit) +
+                "</td></tr>",
+            )
+            .join("") +
+          "</tbody></table></div>",
+        () => sync(action),
+        "确认导入 " + changed + " 项",
+      );
+    },
+    "预览金蝶库存",
+  );
+  modal.querySelector("[name=file]").onchange = (e) => {
+    modal.querySelector("[name=at]").value = exportTime(
+      e.target.files[0]?.name || "",
+    );
+  };
+}
+
+function inventoryStatus() {
+  const covered = items.filter((i) => i.erp);
+  const differences = covered.filter((i) => i.erp.stock !== i.stock).length;
+  const last = s.lastPull;
+  return (
+    '<section class="box erp"><div class="between"><div class="row"><h2>金蝶库存</h2>' +
+    (s.autoSync
+      ? tag(
+          last?.error ? "同步失败" : last ? "定时同步已开启" : "等待首次同步",
+          last?.error ? "red" : "green",
+        )
+      : tag("自动同步未启用", "orange")) +
+    "</div>" +
+    (allow("inventory")
+      ? '<div class="row">' +
+        btn("金蝶余额 CSV", "stockImport", "", Upload) +
+        btn("导入金蝶 Excel", "instant", "primary", Upload) +
+        "</div>"
+      : "") +
+    "</div><p>" +
+    "已有余额 " +
+    covered.length +
+    " / " +
+    items.length +
+    " 项 · 差异 " +
+    differences +
+    " 项 · 差额为金蝶余额减台账数量。" +
+    (last
+      ? "<br>最近拉取 " +
+        beijing(last.time) +
+        " · " +
+        (last.error
+          ? esc(last.error)
+          : last.count + " 行，快照时间 " + beijing(last.asOf))
+      : "") +
+    "</p></section>"
+  );
+}
+function importStock() {
+  const modes =
+    (allow("item") ? opt("new", "仅新增档案", "new") : "") +
+    (allow("count")
+      ? opt(
+          "updateExisting",
+          allow("item") ? "新增或更新库存" : "更新已有库存",
+          "",
+        )
+      : "");
+  show(
+    "导入库存",
+    btn("下载库存模板", "ledgerTemplate", "", Download) +
+      notice(
+        "请替换示例行，另存为 CSV UTF-8。每批最多 500 行，数量填实际总数。按仓库和编码匹配，未列出的物料不变。" +
+          (site ? "<br>当前仅导入 " + esc(site) : ""),
+      ) +
+      field("库存文件", "file", "file", "", 'accept=".csv"') +
+      select("导入方式", "mode", modes) +
+      ref(),
+    async ({ file, mode, ref }) => {
+      const rows = parseStock(await file.text(), site);
+      const action = {
+        type: "importStock",
+        rows,
+        updateExisting: mode === "updateExisting",
+        ref,
+      };
+      const preview = previewStock(s, action, s.user.role);
+      const added = preview.filter((r) => !r.current).length;
+      const unchanged = preview.filter(
+        (r) => r.current?.stock === r.stock,
+      ).length;
+      if (unchanged === rows.length)
+        throw Error("全部数量均与台账一致，无需导入");
+      show(
+        "确认库存变更",
+        detail(
+          [
+            "新增 / 更新 / 不变",
+            added +
+              " / " +
+              (rows.length - added - unchanged) +
+              " / " +
+              unchanged,
+          ],
+          ["依据", ref],
+        ) +
+          notice(
+            action.updateExisting
+              ? "确认后将以导入值替换对应台账数量，并重新计算交付和生产分配。"
+              : "新增台账数量将直接参与计划分配。",
+          ) +
+          '<div class="scroll"><table><thead><tr><th>仓库 / 物料</th><th>原数量</th><th>导入数量</th></tr></thead><tbody>' +
+          preview
+            .map(
+              ({ current, site, sku, name, stock }) =>
+                "<tr><td>" +
+                esc(site) +
+                "<br>" +
+                esc(sku + " · " + name) +
+                "</td><td>" +
+                (current ? fmt(current.stock) : tag("新增")) +
+                "</td><td>" +
+                fmt(stock) +
+                "</td></tr>",
+            )
+            .join("") +
+          "</tbody></table></div>",
+        () => sync(action),
+        "确认导入",
+      );
+    },
+    "预览库存变更",
+  );
+}
+function stockImport() {
+  show(
+    "导入金蝶余额",
+    btn("下载 CSV 模板", "stockTemplate", "", Download) +
+      notice(
+        "按模板整理金蝶导出的 UTF-8 CSV，每批最多 500 行。按仓库和编码匹配已建档物料，余额填非负整数。未列出的物料保持原值。",
+      ) +
+      field("金蝶快照时间（北京时间）", "at", "datetime-local", "", "step=1") +
+      field("库存文件", "file", "file", "", 'accept=".csv"'),
+    async ({ file, at }) => {
+      const parsed = Papa.parse(await file.text(), {
+        skipEmptyLines: "greedy",
+        delimiter: ",",
+      });
+      if (
+        parsed.errors.length ||
+        JSON.stringify(parsed.data.shift()) !== JSON.stringify(stockCols)
+      )
+        throw Error("请按库存模板填写");
+      const rows = parsed.data.map(([siteName, sku, n, ...extra], index) => {
+        if (extra.length || !/^\d+$/.test(n?.trim() || ""))
+          throw Error("请检查第 " + (index + 2) + " 行的余额和列数");
+        if (site && site !== siteName.trim())
+          throw Error("文件包含其他仓库，请切换到全部仓库再导入");
+        return { site: siteName, sku, stock: Number(n) };
+      });
+      const action = {
+        type: "inventory",
+        rows,
+        asOf: Date.parse(at + "+08:00"),
+      };
+      const preview = inventoryPreview(s, action);
+      show(
+        "核对金蝶余额 · " + rows.length + " 行",
+        notice(beijing(action.asOf) + " · 仅更新金蝶余额，不影响计划分配。") +
+          '<div class="scroll"><table><thead><tr><th>仓库 / 编码</th><th>台账</th><th>金蝶</th><th>差额</th></tr></thead><tbody>' +
+          preview
+            .map(
+              ({ i, stock }) =>
+                "<tr><td>" +
+                esc(i.site) +
+                "<br>" +
+                esc(i.sku) +
+                "</td><td>" +
+                fmt(i.stock) +
+                "</td><td>" +
+                fmt(stock) +
+                "</td><td>" +
+                fmt(stock - i.stock) +
+                "</td></tr>",
+            )
+            .join("") +
+          "</tbody></table></div>",
+        () => sync(action),
+        "确认导入",
+      );
+    },
+    "预览差异",
+  );
 }
 const cols = ["需求编号", "类型", "客户", "客户件号", "数量", "日期", "负责人"];
 function download(name, data) {
@@ -1380,6 +1797,10 @@ document.addEventListener("click", (e) => {
       render();
       window.scrollTo(0, 0);
       break;
+    case "activate":
+    case "login":
+      login(t === "activate");
+      break;
     case "menu":
       aside.classList.add("open");
       break;
@@ -1391,20 +1812,48 @@ document.addEventListener("click", (e) => {
       go(id);
       break;
     case "reload":
-      el.disabled = true;
       sync()
         .then(() => {
           if (s) toast("数据已刷新");
         })
-        .catch((e) => toast(e.message))
-        .finally(() => (el.disabled = false));
+        .catch((e) => {
+          if (s) toast(e.message);
+          else
+            show(
+              "服务配置或连接异常",
+              notice(esc(e.message)) + btn("重试", "reload"),
+            );
+        });
       break;
     case "exit":
-      sessionStorage.removeItem("ways");
+      fetch("/api/logout", {
+        method: "POST",
+        headers: { Authorization: authorization() },
+        keepalive: true,
+      }).catch(() => {});
+      sessionStorage.removeItem(sessionKey);
       location.reload();
       break;
     case "export":
       download("Ways-" + day() + ".json", JSON.stringify(s, null, 2));
+      break;
+    case "importStock":
+      importStock();
+      break;
+    case "ledgerTemplate":
+      download("库存导入模板.csv", stockTemplate);
+      break;
+    case "instant":
+      instantImport();
+      break;
+    case "stockImport":
+      stockImport();
+      break;
+    case "stockTemplate":
+      download(
+        "金蝶余额模板.csv",
+        "\uFEFF" + Papa.unparse([stockCols, ["一厂 · 主仓", "AF-3101", 520]]),
+      );
       break;
     case "template":
       download(
@@ -1458,5 +1907,5 @@ document.addEventListener("click", (e) => {
   }
 });
 sync().catch((e) =>
-  show("无法连接服务", notice(esc(e.message)) + btn("重试", "reload")),
+  show("服务配置或连接异常", notice(esc(e.message)) + btn("重试", "reload")),
 );
