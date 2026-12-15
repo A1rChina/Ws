@@ -11,10 +11,13 @@
 - `npm run build` 生成 dist/index.html，供 Workers 提供页面。正式构建要求 API 鉴权。
 
 ## 在 Cloudflare 控制台连接 GitHub
-选择 A1rChina/Ws 中包含本版本的分支，根目录为仓库根目录。Worker 名称 `ws`，生产分支 `main`。构建命令可留空，Wrangler 会自动执行 `node build.cjs --deploy`，无前端依赖时采用版本库中的正式页面，部署命令 `npx wrangler deploy`。需要账户允许创建 SQLite Durable Objects。wrangler.jsonc 定义 STORE 绑定与首次迁移。
+选择 A1rChina/Ws 中包含本版本的分支，根目录为仓库根目录。Worker 名称 `ws`，生产分支 `main`。构建命令可留空，Wrangler 会自动执行 `node build.cjs --deploy`，无前端依赖时采用版本库中的正式页面，生产部署命令 `npm run deploy:production`。需要账户允许创建 SQLite Durable Objects。wrangler.jsonc 定义 STORE 绑定与首次迁移。
+
+非生产分支的预览命令为 `npx wrangler preview`。预览使用独立的 Ledger 命名空间，不执行正式 D1 迁移，也不在仓库中绑定正式用户库。预览登录需要在 Cloudflare Preview 基础配置中绑定已迁移的独立测试 D1 数据库 DB。未配置时业务接口拒绝访问。预览成功不会更新生产站点。
+
 ## D1 用户库与上线顺序
 
-使用 Workers Builds 发布 main 时，Wrangler 自定义构建会检查并创建 ws-users、执行远程迁移。构建令牌需要 D1 编辑权限，失败会中止发布。保留原有 USERS 密钥，旧账号首次成功登录时自动导入并转换角色。已经迁入的账号只认 D1，删除后也不会通过旧密钥恢复。全部账号迁入后再移除 USERS。没有旧账号时请按下方第 3、4 步导入管理员。
+生产命令 `npm run deploy:production` 会先检查并按需创建 ws-users、执行远程迁移，再执行 `wrangler deploy`。构建令牌需要 D1 编辑权限，失败会中止发布。保留原有 USERS 密钥，旧账号首次成功登录时自动导入并转换角色。已经迁入的账号只认 D1，删除后也不会通过旧密钥恢复。全部账号迁入后再移除 USERS。没有旧账号时请按下方第 3、4 步导入管理员。
 
 手动部署步骤如下。
 

@@ -6,5 +6,6 @@
  "assets":{"directory":"./dist","binding":"ASSETS"},
  "d1_databases":[{"binding":"DB","database_name":"ws-users"}],
  "durable_objects":{"bindings":[{"name":"STORE","class_name":"Ledger"}]},
+ "previews":{"durable_objects":{"bindings":[{"name":"STORE","class_name":"Ledger"}]}},
  "migrations":[{"tag":"v1","new_sqlite_classes":["Ledger"]}]
 }
