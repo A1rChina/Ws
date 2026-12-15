@@ -434,7 +434,8 @@ const progress = (a, b) =>
   "%</div>";
 function calculate() {
   d = analyze(s);
-  const match = (r) => !site || r.site === site;
+  const activeSite = page === 0 ? "" : site;
+  const match = (r) => !activeSite || r.site === activeSite;
   batches = d.batches.filter(match);
   plans = d.plans.filter(match);
   items = s.items.filter(match);
@@ -485,7 +486,7 @@ function calculate() {
       b.id + " · " + b.item.name + " 缺 " + fmt(b.gap) + " 件",
       "delivery:" + b.id,
     );
-  if (!site)
+  if (!activeSite)
     for (const o of d.orders.filter((o) => o.balance && o.kind === kinds[0]))
       risk(
         "purple",
@@ -609,11 +610,10 @@ function render() {
           "chartToggle",
         )
       : "") +
-    (![1, 7].includes(page) ? pick : "") +
-    ([0, 1].includes(page)
-      ? (page === 1 && allow("order")
-          ? btn("导入 CSV", "import", "", Upload)
-          : "") + act("order", "", "primary", "新增需求", Plus)
+    (![0, 1, 7].includes(page) ? pick : "") +
+    (page === 1
+      ? (allow("order") ? btn("导入 CSV", "import", "", Upload) : "") +
+        act("order", "", "primary", "新增需求", Plus)
       : page === 3
         ? act("plan", "", "primary", "新增计划", Plus)
         : page === 5
