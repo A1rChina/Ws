@@ -50,7 +50,6 @@ export function sample() {
           [360, 540, 80, 660, 210, 500, 1800, 1650, 80, 400],
           [640, 210, 230, 560, 420, 120],
         ][j][i],
-        verified: !(j === 1 && i === 8),
         lead: i === 7 ? 120 : i === 8 ? 95 : 12,
         bom: parts.map((n) => ({ sku: code(n), rate: n === 8 ? 2 : 1 })),
       });
@@ -144,9 +143,7 @@ function date(v) {
   return v;
 }
 export function analyze(s) {
-  const available = new Map(
-    s.items.map((i) => [key(i.site, i.sku), i.verified ? i.stock : 0]),
-  );
+  const available = new Map(s.items.map((i) => [key(i.site, i.sku), i.stock]));
   const items = new Map(s.items.map((i) => [key(i.site, i.sku), i]));
   const allocate = (site, sku, qty) => {
     const k = key(site, sku),
@@ -176,7 +173,7 @@ export function analyze(s) {
     .map((p) => {
       const item = items.get(key(p.site, p.sku)),
         left = p.qty - p.done;
-      let ready = item.bom.length && item.verified ? left : 0;
+      let ready = item.bom.length ? left : 0;
       const parts = item.bom.map((m) => {
         const material = items.get(key(p.site, m.sku)),
           need = m.rate * left,
@@ -220,7 +217,6 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
         name: word(a.name),
         lead: num(a.lead, 0, 3650),
         stock: num(a.stock, 0),
-        verified: false,
         bom: [],
       });
       break;
@@ -250,7 +246,6 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
       const i = item(a.site, a.sku);
       note = i.stock + " → " + num(a.stock, 0) + " · " + word(a.ref);
       i.stock = a.stock;
-      i.verified = true;
       break;
     }
     case "order": {
@@ -319,7 +314,7 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
     }
     case "finish": {
       const p = analyze(s).plans.find((p) => p.id === a.id);
-      ensure(p && num(a.qty) <= p.ready, "超过核实齐套数量");
+      ensure(p && num(a.qty) <= p.ready, "超过齐套可生产数量");
       for (const m of p.parts) m.material.stock -= m.rate * a.qty;
       p.item.stock += a.qty;
       s.plans.find((r) => r.id === a.id).done += a.qty;

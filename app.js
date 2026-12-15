@@ -1,4 +1,9 @@
 import {
+  Search,
+  ChevronLeft,
+  ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
   createElement,
   LayoutDashboard,
   ClipboardList,
@@ -18,11 +23,9 @@ import {
   RefreshCw,
   Clock3,
   PackageOpen,
-  CircleAlert,
   LogOut,
   Download,
   ScanLine,
-  PackageCheck,
   ShieldAlert,
   ChartNoAxesCombined,
 } from "lucide";
@@ -76,7 +79,7 @@ const types = {
   plan: "新增生产计划",
   revise: "调整完工日",
   item: "建立库存档案",
-  count: "核实库存",
+  count: "更新库存",
   ship: "登记发货",
   receive: "客户收货",
   finish: "完工入库",
@@ -107,21 +110,38 @@ function toast(m) {
   $("#toast").textContent = m;
   timer = setTimeout(() => ($("#toast").textContent = ""), 3100);
 }
+const trail = [];
 function show(title, html, submit, label = "保存") {
+  if (modal.open && s)
+    trail.push({
+      nodes: [...modal.childNodes],
+      finder: modal.classList.contains("finder"),
+      scroll: modal.scrollTop,
+      focus: document.activeElement,
+    });
+  else trail.length = 0;
+  modal.classList.toggle("login", !s);
+  modal.classList.toggle("finder", s && html.includes('id="query"'));
   modal.innerHTML =
-    '<div class="between"><h2>' +
+    '<div class="between panelTop">' +
+    (trail.length ? btn(icon(ChevronLeft, 16) + "返回", "back", "flat") : "") +
+    '<h2 id="modalTitle">' +
     title +
     "</h2>" +
-    btn(icon(X), "close", "flat") +
+    (s ? btn(icon(X) + '<span class="sr">关闭</span>', "close", "flat") : "") +
     "</div>" +
     (submit
       ? "<form>" +
         html +
-        '<div class="error"></div><button class="primary">' +
+        '<div role="alert" class="error"></div><button class="primary">' +
         label +
         "</button></form>"
       : '<div class="stack">' + html + "</div>");
   if (!modal.open) modal.showModal();
+  modal.scrollTop = 0;
+  if (submit) modal.querySelector("input,select,textarea")?.focus();
+  else if (s)
+    modal.querySelector("[data-a=close]")?.focus({ preventScroll: true });
   if (submit)
     $("form").onsubmit = async (e) => {
       e.preventDefault();
@@ -131,12 +151,17 @@ function show(title, html, submit, label = "保存") {
       const data = Object.fromEntries(new FormData(form));
       for (const input of form.querySelectorAll("[type=number]"))
         data[input.name] = input.valueAsNumber;
+      const save = form.querySelector(".primary");
+      save.disabled = true;
+      save.textContent = s ? "正在保存…" : "正在登录…";
       try {
         await submit(data);
       } catch (err) {
         if ($(".error")) $(".error").textContent = err.message;
         else toast(err.message);
       } finally {
+        save.disabled = false;
+        save.textContent = label;
         busy = false;
       }
     };
@@ -173,14 +198,31 @@ async function sync(a) {
   s = next;
   modal.close();
   render();
-  if (a) toast("已保存，计划与库存已更新");
+  if (a) {
+    const action = { ship: "已发货", receive: "已签收", finish: "已完工" }[
+      a.type
+    ];
+    toast(
+      action
+        ? a.id + " · " + action + " " + fmt(a.qty) + " 件"
+        : types[a.type] + "已保存",
+    );
+  }
 }
 function login() {
-  document.querySelector("article").innerHTML = "";
+  for (const selector of ["article", "header", "nav", "#side"])
+    $(selector).replaceChildren();
   s = null;
   show(
     "登录 Ways SCM",
-    field("用户名", "name") + field("密码", "password", "password"),
+    field("用户名", "name", "text", "", "autocomplete=username autofocus") +
+      field(
+        "密码",
+        "password",
+        "password",
+        "",
+        "autocomplete=current-password",
+      ),
     async (a) => {
       sessionStorage.setItem(
         "ways",
@@ -193,13 +235,26 @@ function login() {
   );
 }
 modal.oncancel = (e) => {
-  if (!s) e.preventDefault();
+  if (!s || busy) e.preventDefault();
 };
+modal.addEventListener("click", (event) => {
+  if (event.target !== modal || !s || busy || modal.querySelector("form"))
+    return;
+  const bounds = modal.getBoundingClientRect();
+  if (
+    event.clientX < bounds.left ||
+    event.clientX > bounds.right ||
+    event.clientY < bounds.top ||
+    event.clientY > bounds.bottom
+  )
+    modal.close();
+});
 const badge = (i, c, n = 21) =>
   '<div class="badge ' + c + '">' + icon(i, n) + "</div>";
 const go = (p, f = "") => {
   page = +p;
   filter = f;
+  periodMode = "";
   q = "";
   modal.close();
   render();
@@ -254,21 +309,17 @@ function calculate() {
     risk(
       "orange",
       Boxes,
-      m.material.verified ? "生产物料不足" : "物料库存待核实",
+      "生产物料不足",
       m.p.id + " · " + m.material.name + " 缺 " + fmt(m.gap) + " 件",
       "production:" + m.p.id,
     );
   for (const p of plans.filter(
-    (p) => p.left && (!p.item.verified || !p.parts.length || p.due < day()),
+    (p) => p.left && (!p.parts.length || p.due < day()),
   ))
     risk(
       "red",
       ShieldAlert,
-      !p.parts.length
-        ? "未维护 BOM"
-        : !p.item.verified
-          ? "成品库存待核实"
-          : "生产计划延期",
+      !p.parts.length ? "未维护 BOM" : "生产计划延期",
       p.id + " · " + p.item.name,
       "production:" + p.id,
     );
@@ -279,14 +330,6 @@ function calculate() {
       "交付库存缺口",
       b.id + " · " + b.item.name + " 缺 " + fmt(b.gap) + " 件",
       "delivery:" + b.id,
-    );
-  for (const i of items.filter((i) => !i.verified))
-    risk(
-      "orange",
-      PackageOpen,
-      "库存待核实",
-      i.site + " · " + i.name,
-      "stock:" + s.items.indexOf(i),
     );
   if (!site)
     for (const o of d.orders.filter((o) => o.balance && o.kind === kinds[0]))
@@ -327,6 +370,7 @@ function render() {
         ),
     )
     .join("");
+  $("nav .active").setAttribute("aria-current", "page");
   $("#side").innerHTML =
     btn("导出当前数据", "export", "", Download) +
     '<div class="box"><div class="row">' +
@@ -346,7 +390,13 @@ function render() {
     icon(ChevronRight, 14) +
     "</span><b>" +
     pages[page] +
-    '</b><div class="user"><span class="row">' +
+    "</b>" +
+    btn(
+      icon(Search, 16) + "<span>搜索订单、计划、物料</span><kbd>Ctrl K</kbd>",
+      "lookup",
+      "lookup",
+    ) +
+    '<div class="user"><span class="row">' +
     icon(CalendarDays, 16) +
     day().replaceAll("-", " / ") +
     "</span>" +
@@ -360,7 +410,7 @@ function render() {
     (!s.demo ? btn(icon(LogOut), "exit", "flat") : "") +
     "</div>";
   const pick =
-    '<select id="site">' +
+    '<select id="site" aria-label="选择仓库">' +
     opt("", "全部仓库", site) +
     [...new Set(s.items.map((i) => i.site))]
       .map((v) => opt(v, v, site))
@@ -368,19 +418,33 @@ function render() {
     "</select>";
   $("article").innerHTML =
     '<div class="between title"><div><h1>' +
-    ["供应链总览", ...pages.slice(1)][page] +
+    ["运营工作台", ...pages.slice(1)][page] +
     "</h1><p>" +
     [
-      "查看交付进度、生产安排与待处理风险",
+      "今日应到 " +
+        batches.filter((b) => b.when.startsWith(day()) && b.received < b.qty)
+          .length +
+        " 批，另有 " +
+        batches.filter((b) => b.late && !b.when.startsWith(day())).length +
+        " 批往期交付逾期",
       "各类需求独立登记，仅正式订单参与分批交付",
       "按主机厂要求到货时间排序 · 北京时间",
       "按完工日期优先分配物料，支持半成品与备货计划",
-      "按单层 BOM 汇总，未核实库存不参与齐套",
-      "按仓库独立核实库存，库存变动仅用于协同试算",
+      "按单层 BOM 汇总，未更新库存不参与齐套",
+      "同仓台账数量直接参与交付分配和生产齐套计算",
       "按交付、生产、库存和订单逐项核查",
       "记录各岗位提交的业务变更",
     ][page] +
     '</p></div><div class="row">' +
+    (!page
+      ? btn(
+          icon(ChartNoAxesCombined, 16) +
+            (chartsVisible() ? "收起图表" : "展开图表") +
+            icon(chartsVisible() ? ChevronUp : ChevronDown, 14),
+          "charts",
+          "chartToggle",
+        )
+      : "") +
     (![1, 7].includes(page) ? pick : "") +
     ([0, 1].includes(page)
       ? (page === 1 && allow("order")
@@ -391,11 +455,29 @@ function render() {
         : page === 5
           ? act("item", "", "primary", "新增物料", Plus)
           : page === 2
-            ? btn("从订单分批", "go:1", "primary", Plus)
+            ? allow("batch")
+              ? btn("从订单分批", "focus:1", "primary", Plus)
+              : ""
             : "") +
     '</div></div><div id="body"></div>';
   $("#body").innerHTML =
-    page === 0 ? home() : page === 6 ? riskList(false) : listing(page);
+    page === 0 ? home() : page === 6 ? riskList() : listing(page);
+  for (const button of document.querySelectorAll(".tabs button,.switch button"))
+    button.setAttribute("aria-pressed", button.classList.contains("selected"));
+  $(".chartToggle")?.setAttribute("aria-expanded", chartsVisible());
+  for (const [action, label] of Object.entries({
+    menu: "打开菜单",
+    reload: "刷新数据",
+    "go:6": "异常中心",
+    exit: "退出登录",
+    lookup: "全局搜索",
+  })) {
+    const control = $('header [data-a="' + action + '"]');
+    if (control) {
+      control.title = label;
+      control.setAttribute("aria-label", label);
+    }
+  }
   if ($("#mode")) {
     $("#mode").onchange = (e) => {
       periodMode = e.target.value;
@@ -419,42 +501,182 @@ function render() {
       search();
     };
   search();
-  if ($("#range"))
-    $("#range").onchange = (e) => {
-      range = +e.target.value;
-      render();
-    };
 }
 function search() {
-  for (const tr of document.querySelectorAll("tbody tr"))
-    tr.hidden = !tr.textContent.toLowerCase().includes(q.toLowerCase());
+  if (!$("#search")) return;
+  let count = 0;
+  for (const tr of document.querySelectorAll("article tbody tr")) {
+    tr.hidden = !tr.textContent.toLowerCase().includes(q.trim().toLowerCase());
+    if (!tr.hidden) count++;
+  }
+  $("#count").textContent = "共 " + count + " 条";
+  $("#noResults").hidden = count > 0;
 }
-function riskList(short) {
+function lookup() {
+  const records = [
+    ...d.orders.map((o) => [
+      "demand:" + o.id,
+      "需求",
+      o.id,
+      o.customer,
+      o.part,
+      o.owner,
+    ]),
+    ...d.batches.map((b) => [
+      "delivery:" + b.id,
+      "交付",
+      b.id,
+      b.order.customer,
+      b.item.name,
+      b.site,
+      b.po,
+    ]),
+    ...d.plans.map((p) => [
+      "production:" + p.id,
+      "生产",
+      p.id,
+      p.item.name,
+      p.site,
+      p.owner,
+    ]),
+    ...s.items.map((i, n) => ["stock:" + n, "库存", i.sku, i.name, i.site]),
+  ];
+  show(
+    "全局搜索",
+    '<input type="search" id="query" placeholder="输入单号、客户、产品或物料名称" aria-label="搜索全部仓库"><div id="results"></div>',
+  );
+  const input = $("#query");
+  input.focus();
+  input.oninput = () => {
+    const term = input.value.trim().toLowerCase();
+    const matches = records.filter(([, ...fields]) =>
+      fields.join(" ").toLowerCase().includes(term),
+    );
+    $("#results").innerHTML =
+      "<small>全部仓库 · " +
+      matches.length +
+      " 条结果</small>" +
+      matches
+        .map(([action, kind, id, ...fields]) =>
+          btn(
+            tag(kind) +
+              "<span><b>" +
+              esc(id) +
+              "</b><small>" +
+              esc(fields.join(" · ")) +
+              "</small></span>",
+            action,
+            "result",
+          ),
+        )
+        .join("");
+  };
+  input.oninput();
+  input.onkeydown = (e) => {
+    if (e.key === "Escape" && !e.isComposing) {
+      e.preventDefault();
+      modal.close();
+      return;
+    }
+    if (e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      $(".result")?.click();
+    }
+  };
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") $("aside").classList.remove("open");
+  if (!s || modal.open) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    lookup();
+  }
+  if (e.target.matches("tr[data-a]") && ["Enter", " "].includes(e.key)) {
+    e.preventDefault();
+    e.target.click();
+  }
+});
+const groups = [
+  ["delivery", "交付异常", "#fe806a"],
+  ["production", "生产异常", "#ffba50"],
+  ["demand", "订单待分批", "#7563ef"],
+];
+function riskBreakdown() {
+  let offset = 0;
+  const segments = [];
+  const links = groups
+    .map(([key, title, color]) => {
+      const count = risks.filter((r) => r.a.startsWith(key + ":")).length;
+      if (count) {
+        const fraction = (count / risks.length) * 100;
+        const gap = Math.min(1.3, fraction / 3);
+        segments.push(
+          `<circle cx="50" cy="50" r="42" pathLength="100" stroke="${color}" stroke-dasharray="${fraction - gap} 100" stroke-dashoffset="${-offset}" />`,
+        );
+        offset += fraction;
+      }
+      return btn(
+        `<i style="background:${color}"></i>${title}<b>${count}</b>` +
+          icon(ChevronRight, 14),
+        "riskGroup:" + key,
+        "breakdown",
+      );
+    })
+    .join("");
+  const late = batches.filter((b) => b.late);
+  return `<section class="box summary"><div class="between"><h2>异常分布</h2>${btn("全部异常" + icon(ArrowRight, 15), "go:6", "flat")}</div>
+ <div class="distribution"><button class="ring" data-a="go:6"><svg viewBox="0 0 100 100" fill="none" stroke-width="12"><circle cx="50" cy="50" r="42" stroke="#f4f4fa"/>${segments.join("")}</svg><b>${risks.length}</b><small>待处理</small></button><div>${links}</div></div>
+ ${late.length ? btn(icon(Clock3, 17) + late.length + " 批收货逾期，优先跟进" + icon(ArrowRight, 16), "riskGroup:late", "urgent") : '<div class="clear">当前无逾期交付</div>'}</section>`;
+}
+function riskList() {
+  const tabs = [["", "全部"], ["late", "收货逾期"], ...groups];
+  const selected = risks.filter(
+    (r) =>
+      !filter ||
+      (filter === "late"
+        ? r.title === "客户收货逾期"
+        : r.a.startsWith(filter + ":")),
+  );
   return (
-    '<section class="box"><div class="between"><h2>待处理异常 <em>' +
-    risks.length +
-    "</em></h2>" +
-    (short ? btn("全部" + icon(ChevronRight, 14), "go:6", "flat") : "") +
-    '</div><div style="height:8px"></div>' +
-    (risks
-      .slice(0, short ? 4 : undefined)
-      .map(
-        (r) =>
-          '<div class="risk" data-a="' +
-          esc(r.a) +
-          '">' +
-          badge(r.i, r.c, 18) +
-          "<div><b>" +
-          r.title +
-          "</b><small>" +
-          esc(r.detail) +
-          "</small></div>" +
-          icon(ChevronRight, 16) +
-          "</div>",
+    '<section class="box"><div class="tabs">' +
+    tabs
+      .map(([key, label]) =>
+        btn(label, "riskGroup:" + key, filter === key ? "selected" : ""),
       )
-      .join("") || '<div class="empty">当前暂无异常</div>') +
+      .join("") +
+    "</div>" +
+    (selected
+      .map((r) =>
+        btn(
+          badge(r.i, r.c, 18) +
+            "<span><b>" +
+            r.title +
+            "</b><small>" +
+            esc(r.detail) +
+            "</small></span>" +
+            icon(ChevronRight, 16),
+          r.a,
+          "risk",
+        ),
+      )
+      .join("") || '<div class="empty">当前分类暂无异常</div>') +
     "</section>"
   );
+}
+function curve(data, index, step, color) {
+  const points = data.map((row, i) => [
+    (600 * (i + 0.5)) / range,
+    160 - (row[index] * 40) / step,
+  ]);
+  let path = "M" + points[0];
+  points.slice(1).forEach(([x, y], i) => {
+    const [px, py] = points[i],
+      mid = (x + px) / 2;
+    path += " C" + mid + "," + py + " " + mid + "," + y + " " + x + "," + y;
+  });
+  return `<defs><linearGradient id="fade${index}" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".26"/><stop offset="1" stop-color="${color}" stop-opacity=".015"/></linearGradient></defs>
+ <path d="${path} V160 H${points[0][0]}Z" fill="url(#fade${index})"/>
+ <path d="${path}" fill="none" stroke="${color}" stroke-width="2.6" vector-effect="non-scaling-stroke"/>`;
 }
 function chart() {
   const data = Array.from({ length: range }, (_, i) => {
@@ -466,70 +688,60 @@ function chart() {
       list.reduce((n, b) => n + b.sent, 0),
     ];
   });
-  const step = Math.max(
-    1,
-    Math.ceil(Math.max(...data.map((a) => a[1])) / 400) * 100,
-  );
-  const dx = 570 / range,
-    w = dx * 0.24;
-  return (
-    '<section class="box"><div class="between"><h2>交付计划与发运</h2><select id="range">' +
-    [7, 14].map((n) => opt(n, "未来 " + n + " 天", range)).join("") +
-    '</select></div><div class="legend"><span><i style="color:#655bed"></i>计划交付</span><span><i style="color:#34c6ac"></i>已发货</span><span style="margin-left:auto">单位 / 件</span></div><svg class="chart" viewBox="0 0 620 195" preserveAspectRatio="none" fill="#8993a8" font-size="12">' +
-    [0, 1, 2, 3, 4]
-      .map(
-        (n) =>
-          '<path d="M46 ' +
-          (160 - 36 * n) +
-          'h570" stroke="#e7ebf2" stroke-dasharray="4 4"/><text x="36" y="' +
-          (164 - 36 * n) +
-          '" text-anchor="end">' +
-          fmt(n * step) +
-          "</text>",
-      )
-      .join("") +
-    data
-      .map(([dt, a, b], i) => {
-        const x = 46 + dx * (i + 0.5);
-        return (
-          "<g><title>" +
-          dt +
-          " 计划 " +
-          a +
-          " 已发 " +
-          b +
-          "</title>" +
-          [a, b]
-            .map(
-              (v, j) =>
-                '<rect x="' +
-                (x + (j ? 2 : -w - 2)) +
-                '" y="' +
-                (160 - (v / step) * 36) +
-                '" width="' +
-                w +
-                '" height="' +
-                (v / step) * 36 +
-                '" rx="4" fill="' +
-                (j ? "#34c6ac" : "#655bed") +
-                '"/>',
-            )
-            .join("") +
-          '<text x="' +
-          x +
-          '" y="185" text-anchor="middle">' +
-          dt.slice(5).replace("-", "/") +
-          "</text></g>"
-        );
-      })
-      .join("") +
-    "</svg></section>"
-  );
+  const peak = Math.max(4, ...data.map((a) => a[1]));
+  const unit = 10 ** Math.floor(Math.log10(peak / 4));
+  const step = Math.ceil(peak / 4 / unit) * unit;
+  return `<section class="box plot"><div class="between"><h2>交付趋势</h2>
+  <div class="switch">${[7, 14].map((n) => btn("未来 " + n + " 天", "range:" + n, n === range ? "selected" : "")).join("")}</div></div>
+  <div class="legend"><span><i></i>计划交付</span><span><i></i>已发货</span><span>单位 / 件</span></div>
+  <div class="chart days${range}">${[0, 1, 2, 3, 4].map((n) => `<div class="line" style="bottom:${25 * n}%"><span>${fmt(n * step)}</span></div>`).join("")}
+  <svg viewBox="0 0 600 160" preserveAspectRatio="none" aria-hidden="true">${curve(data, 1, step, "#7059ee")}${curve(data, 2, step, "#15b69e")}</svg>
+  ${data
+    .map(
+      (
+        [dt, a, b],
+        i,
+      ) => `<button class="column" data-a="day:${dt}" aria-label="${dt} 计划 ${a} 件 已发 ${b} 件，查看交付计划">
+  <i style="bottom:${(a * 25) / step}%"></i><i style="bottom:${(b * 25) / step}%"></i>
+  <span>${i === 0 ? "今天" : dt.slice(5).replace("-", "/")}</span>
+  <strong class="${i < range / 3 ? "start" : i >= (range * 2) / 3 ? "end" : ""}">${dt}<br>计划 ${fmt(a)} 件<br>已发 ${fmt(b)} 件</strong></button>`,
+    )
+    .join("")}</div></section>`;
 }
+let queue = "";
+const mobileView = matchMedia("(max-width:760px)");
+const chartKey = () =>
+  mobileView.matches ? "ways-mobile-charts" : "ways-desktop-charts";
+const preferences = {};
+function chartsVisible() {
+  const key = chartKey();
+  try {
+    preferences[key] ??= localStorage.getItem(key);
+  } catch {}
+  return preferences[key] == null
+    ? !mobileView.matches
+    : preferences[key] === "show";
+}
+mobileView.addEventListener("change", () => {
+  if (s && !page && !modal.open) render();
+});
+
+modal.addEventListener("close", () => {
+  if (!modal.open) trail.length = 0;
+  if (s && !page && Boolean($(".plot")) !== chartsVisible()) render();
+});
+
+const queues = [
+  ["", "全部待交付", (b) => b.received < b.qty],
+  ["late", "已逾期", (b) => b.late],
+  ["ship", "可发货", (b) => b.ready > 0],
+  ["receive", "待签收", (b) => b.sent > b.received],
+];
 function home() {
   const open = batches.filter((b) => b.received < b.qty),
     running = plans.filter((p) => p.left),
     lacking = parts.filter((m) => m.gap);
+  const shortages = open.filter((b) => b.gap > 0);
   const cards = [
     [
       "待交付批次",
@@ -537,8 +749,7 @@ function home() {
       "批",
       "今日到货",
       open.filter((b) => b.when.startsWith(day())).length,
-      Truck,
-      "purple",
+      "blue",
       2,
     ],
     [
@@ -547,8 +758,7 @@ function home() {
       "单",
       "已齐套",
       running.filter((p) => p.ready === p.left).length,
-      Factory,
-      "blue",
+      "purple",
       3,
     ],
     [
@@ -557,51 +767,32 @@ function home() {
       "项",
       "超 90 天物料",
       lacking.filter((m) => m.material.lead > 90).length,
-      Boxes,
       "orange",
       4,
     ],
     [
-      "待核实库存",
-      items.filter((i) => !i.verified).length,
-      "项",
-      "已核实",
-      items.filter((i) => i.verified).length,
-      Warehouse,
-      "green",
-      5,
+      "交付缺口",
+      shortages.length,
+      "批",
+      "已逾期",
+      shortages.filter((b) => b.late).length,
+      "red",
+      2,
+      "gap",
     ],
   ];
   return (
-    '<div class="grid">' +
+    '<section class="box grid">' +
     cards
       .map(
-        ([title, n, unit, label, v, i, c, p]) =>
-          '<section class="box stat" data-a="go:' +
-          p +
-          '">' +
-          badge(i, c) +
-          '<div class="muted">' +
-          title +
-          '</div><div class="num">' +
-          n +
-          "<small>" +
-          unit +
-          "</small></div><small>" +
-          label +
-          ' <b class="' +
-          c +
-          '" style="background:none">' +
-          v +
-          "</b> " +
-          unit +
-          "</small></section>",
+        ([title, n, unit, label, v, c, p, mode = "focus"]) =>
+          `<button class="stat" data-a="${mode}:${p}"><span class="statTitle">${badge(mode === "gap" ? PackageOpen : icons[p], c, 18)}${title}${icon(ArrowUpRight, 16)}</span><span class="num">${fmt(n)}<small>${unit}</small></span><small>${label} <b>${v}</b> ${unit}</small></button>`,
       )
       .join("") +
-    '</div><div class="middle">' +
-    chart() +
-    riskList(true) +
-    "</div>" +
+    "</section>" +
+    (chartsVisible()
+      ? '<div class="middle">' + chart() + riskBreakdown() + "</div>"
+      : "") +
     listing(2, true)
   );
 }
@@ -618,54 +809,76 @@ const status = (b) =>
 const when = (b) => esc(b.when.replace("T", " "));
 function listing(p, short = false) {
   let heads, rows;
+  const focusLabel = [
+    "",
+    "待分批",
+    filter === "gap" ? "交付缺口" : "待交付",
+    "未完工",
+    "仅缺料",
+  ][p];
   if (p === 1) {
     heads = "需求编号 类型 客户 客户件号 需求日期 数量 未分批 跟单员";
-    rows = orders.map((o) => [
-      "demand:" + o.id,
-      esc(o.id),
-      tag(o.kind, o.kind === kinds[0] ? "purple" : "blue"),
-      esc(o.customer),
-      esc(o.part),
-      o.period,
-      fmt(o.qty),
-      o.kind === kinds[0] ? fmt(o.balance) : "—",
-      esc(o.owner),
-    ]);
+    rows = orders
+      .filter((o) => !filter || (o.kind === kinds[0] && o.balance))
+      .map((o) => [
+        "demand:" + o.id,
+        esc(o.id),
+        tag(o.kind, o.kind === kinds[0] ? "purple" : "blue"),
+        esc(o.customer),
+        esc(o.part),
+        o.period,
+        fmt(o.qty),
+        o.kind === kinds[0] ? fmt(o.balance) : "—",
+        esc(o.owner),
+      ]);
   } else if (p === 2) {
-    heads = "交付批次 客户 产品 要求到货 计划数量 已收进度 状态 可发量";
+    const gapView = !short && filter === "gap";
+    heads = "交付批次 客户与产品 要求到货 已发/计划 可发量 签收进度 状态 操作";
+    if (gapView) heads = heads.replace("签收进度", "缺口");
     rows = (
-      short ? batches.filter((b) => b.received !== b.qty).slice(0, 6) : batches
+      short
+        ? batches.filter(queues.find(([key]) => key === queue)[2])
+        : batches.filter((b) =>
+            filter === "gap" ? b.gap > 0 : !filter || b.received < b.qty,
+          )
     ).map((b) => [
       "delivery:" + b.id,
       esc(b.id),
-      esc(b.order.customer),
-      esc(b.item.name),
+      esc(b.order.customer) + "<small>" + esc(b.item.name) + "</small>",
       when(b).slice(5),
-      fmt(b.qty),
-      progress(b.received, b.qty),
-      status(b),
+      fmt(b.sent) + " / " + fmt(b.qty),
       fmt(b.ready),
+      gapView ? tag(fmt(b.gap), "red") : progress(b.received, b.qty),
+      status(b),
+      '<div class="actions">' +
+        (b.ready ? act("ship", b.id, "flat", "发货") : "") +
+        (b.sent > b.received ? act("receive", b.id, "flat", "签收") : "") +
+        btn("详情", "delivery:" + b.id, "flat") +
+        "</div>",
     ]);
   } else if (p === 3) {
     heads = "计划单号 仓库 产品 计划完工 数量 完工进度 齐套可做 负责人";
-    rows = plans.map((p) => [
-      "production:" + p.id,
-      esc(p.id),
-      esc(p.site),
-      esc(p.item.name),
-      p.due,
-      fmt(p.qty),
-      progress(p.done, p.qty),
-      !p.left
-        ? tag("已完成", "green")
-        : !p.parts.length
-          ? tag("无 BOM", "red")
-          : tag(fmt(p.ready), p.ready < p.left ? "orange" : "green"),
-      esc(p.owner),
-    ]);
+    rows = plans
+      .filter((p) => !filter || p.left)
+      .map((p) => [
+        "production:" + p.id,
+        esc(p.id),
+        esc(p.site),
+        esc(p.item.name),
+        p.due,
+        fmt(p.qty),
+        progress(p.done, p.qty),
+        !p.left
+          ? tag("已完成", "green")
+          : !p.parts.length
+            ? tag("无 BOM", "red")
+            : tag(fmt(p.ready), p.ready < p.left ? "orange" : "green"),
+        esc(p.owner),
+      ]);
   } else if (p === 4) {
     heads = "生产计划 物料编码 物料名称 仓库 采购周期 需求 已分配 缺口";
     rows = parts
+      .filter((m) => !filter || m.gap)
       .sort((a, b) => b.gap - a.gap)
       .map((m) => [
         "production:" + m.p.id,
@@ -679,7 +892,7 @@ function listing(p, short = false) {
         tag(fmt(m.gap), m.gap ? "red" : "green"),
       ]);
   } else if (p === 5) {
-    heads = "物料编码 物料名称 仓库 台账数量 未分配 核实状态 采购周期 BOM";
+    heads = "物料编码 物料名称 仓库 台账数量 未分配 采购周期 BOM";
     rows = items.map((i) => [
       "stock:" + s.items.indexOf(i),
       esc(i.sku),
@@ -687,7 +900,6 @@ function listing(p, short = false) {
       esc(i.site),
       fmt(i.stock),
       fmt(d.available.get(key(i.site, i.sku))),
-      i.verified ? tag("已核实", "green") : tag("待核实", "orange"),
       i.lead + " 天",
       i.bom.length + " 项",
     ]);
@@ -706,12 +918,19 @@ function listing(p, short = false) {
   return (
     '<section class="box table"><div class="between bar"><h2>' +
     (short
-      ? "近期交付跟踪"
-      : pages[p] + " <small>共 " + rows.length + " 条</small>") +
+      ? "交付跟进"
+      : pages[p] + ' <small id="count" aria-live="polite"></small>') +
     "</h2>" +
     (short
       ? btn("查看全部 " + icon(ArrowRight, 15), "go:2", "flat")
       : '<div class="row">' +
+        (focusLabel
+          ? btn(
+              focusLabel + (filter ? icon(X, 14) : ""),
+              "toggle",
+              filter ? "mini selected" : "mini",
+            )
+          : "") +
         (p <= 3
           ? '<select id="mode">' +
             opt("", "全部日期", periodMode) +
@@ -724,10 +943,24 @@ function listing(p, short = false) {
             (!periodMode ? "disabled" : "") +
             ">"
           : "") +
-        '<input id="search" placeholder="搜索当前列表" value="' +
+        '<input id="search" type="search" aria-label="搜索当前列表" placeholder="搜索当前列表" value="' +
         esc(q) +
         '"></div>') +
-    '</div><div class="scroll"><table><thead><tr>' +
+    "</div>" +
+    (short
+      ? '<div class="tabs">' +
+        queues
+          .map(([key, label, test]) =>
+            btn(
+              label + " <b>" + batches.filter(test).length + "</b>",
+              "queue:" + key,
+              queue === key ? "selected" : "",
+            ),
+          )
+          .join("") +
+        "</div>"
+      : "") +
+    '<div class="scroll"><table><thead><tr>' +
     heads
       .split(" ")
       .map((h) => "<th>" + h + "</th>")
@@ -737,16 +970,27 @@ function listing(p, short = false) {
       .map(
         ([a, ...cells]) =>
           "<tr " +
-          (a ? 'data-a="' + esc(a) + '"' : "") +
+          (a ? 'tabindex="0" data-a="' + esc(a) + '"' : "") +
           ">" +
-          cells.map((v) => "<td>" + v + "</td>").join("") +
+          cells
+            .map(
+              (v, i) =>
+                '<td data-label="' + heads.split(" ")[i] + '">' + v + "</td>",
+            )
+            .join("") +
           "<td>" +
-          (a ? icon(ChevronRight, 15) : "") +
+          (a && p !== 2 ? icon(ChevronRight, 15) : "") +
           "</td></tr>",
       )
       .join("") +
     "</tbody></table>" +
-    (rows.length ? "" : '<div class="empty">暂无记录</div>') +
+    (short
+      ? rows.length
+        ? ""
+        : '<div class="empty">当前分类暂无批次</div>'
+      : '<div id="noResults" class="empty">暂无匹配记录' +
+        btn("重置筛选", "reset", "flat") +
+        "</div>") +
     "</div></section>"
   );
 }
@@ -787,7 +1031,12 @@ const detail = (...rows) =>
       )
       .join(""),
   );
-const info = (i) => esc(i.sku + " · " + i.name) + "<p>" + esc(i.site) + "</p>";
+const info = (i) =>
+  "<div><h3>" +
+  esc(i.name) +
+  "</h3><p>" +
+  esc(i.sku + " · " + i.site) +
+  "</p></div>";
 const choose = () =>
   select(
     "确认适用的仓库与内部编码",
@@ -810,7 +1059,18 @@ function command(type, id) {
     p = d.plans.find((p) => p.id === id),
     i = s.items[+id];
   const edit = (html, transform = (a) => a) =>
-    show(types[type], html, (a) => sync({ ...transform(a), type }));
+    show(
+      types[type],
+      html,
+      (a) => sync({ ...transform(a), type }),
+      {
+        ship: "确认发货",
+        receive: "确认签收",
+        finish: "确认完工",
+        order: "保存需求",
+        plan: "保存计划",
+      }[type],
+    );
   switch (type) {
     case "order":
       return edit(
@@ -884,19 +1144,38 @@ function command(type, id) {
       );
     case "delivery":
       return show(
-        esc(id),
-        info(b.item) +
+        "交付批次 · " + esc(id),
+        status(b) +
+          info(b.item) +
+          '<div class="steps">' +
+          [
+            ["计划", b.qty],
+            ["已发货", b.sent],
+            ["已签收", b.received],
+          ]
+            .map(
+              ([name, value]) =>
+                "<div>" + name + "<b>" + fmt(value) + "</b></div>",
+            )
+            .join("") +
+          "</div>" +
           detail(
             ["订单行", b.po],
             ["客户", b.order.customer],
             ["收货点", b.dest],
             ["到货时间", when(b)],
-            ["计划 / 发货 / 收货", [b.qty, b.sent, b.received].join(" / ")],
-            ["可发 / 缺口", b.ready + " / " + b.gap],
+            ["在途待签收", fmt(b.sent - b.received) + " 件"],
+            ["可发 / 缺口", fmt(b.ready) + " / " + fmt(b.gap)],
           ) +
-          status(b) +
           (b.ready ? act("ship", id) : "") +
-          (b.sent > b.received ? act("receive", id) : "") +
+          (b.sent > b.received
+            ? act(
+                "receive",
+                id,
+                b.ready && allow("ship") ? "" : "primary",
+                "登记签收",
+              )
+            : "") +
           btn("查看来源需求", "demand:" + b.po),
       );
     case "ship":
@@ -910,7 +1189,10 @@ function command(type, id) {
             : p.ready;
       return edit(
         notice(
-          esc(id) +
+          (b && type !== "finish"
+            ? esc(b.order.customer + " · " + b.item.name) + "<br>"
+            : "") +
+            esc(id) +
             " · " +
             (type === "finish"
               ? "试算将扣减 BOM 用料并增加成品。"
@@ -919,7 +1201,13 @@ function command(type, id) {
                 : "按主机厂实际签收数量登记。") +
             "不会写入金蝶。",
         ) +
-          number("本次数量（最多 " + max + "）", "qty", max) +
+          field(
+            "本次数量（最多 " + fmt(max) + " 件）",
+            "qty",
+            "number",
+            max,
+            'min="1" max="' + max + '"',
+          ) +
           ref(),
         (a) => ({ ...a, id }),
       );
@@ -933,7 +1221,6 @@ function command(type, id) {
             ["计划 / 已完成", p.qty + " / " + p.done],
             ["当前可做", p.ready],
           ) +
-          (!p.item.verified ? notice("产出物料库存尚未核实") : "") +
           (p.parts
             .map((m) =>
               btn(
@@ -941,7 +1228,7 @@ function command(type, id) {
                 "stock:" + s.items.indexOf(m.material),
               ),
             )
-            .join("") || notice("暂无 BOM，请由技术人员核实维护。")) +
+            .join("") || notice("暂无 BOM，请由技术人员维护。")) +
           btn("查看产出物料", "stock:" + s.items.indexOf(p.item)) +
           (p.ready ? act("finish", id) : "") +
           (p.left ? act("revise", id, "") : ""),
@@ -959,7 +1246,7 @@ function command(type, id) {
             number("台账数量", "stock", 0, 0),
             number("采购周期（天）", "lead", 0, 0),
           ) +
-          notice("新增档案处于待核实状态。"),
+          notice("保存后，台账数量将直接参与同仓库存分配。"),
       );
     case "stock":
       return show(
@@ -969,7 +1256,6 @@ function command(type, id) {
             ["台账数量", i.stock],
             ["未分配可用", d.available.get(key(i.site, i.sku))],
             ["采购周期", i.lead + " 天"],
-            ["状态", i.verified ? "已核实" : "待核实"],
           ) +
           notice(
             "单件 BOM<br>" +
@@ -981,7 +1267,7 @@ function command(type, id) {
       );
     case "count":
       return edit(
-        info(i) + number("核实后的实际数量", "stock", i.stock, 0) + ref(),
+        info(i) + number("新台账数量（件）", "stock", i.stock, 0) + ref(),
         (a) => ({ ...a, site: i.site, sku: i.sku }),
       );
     case "bom":
@@ -1019,11 +1305,81 @@ function download(name, data) {
 document.addEventListener("click", (e) => {
   const el = e.target.closest("[data-a]"),
     aside = $("aside");
-  if (aside.classList.contains("open")) aside.classList.remove("open");
-  if (!el) return;
+  if (aside.classList.contains("open") && aside.offsetWidth) {
+    aside.classList.remove("open");
+    if (!aside.contains(e.target)) return;
+  }
+  if (!el || busy) return;
   const [t, ...rest] = el.dataset.a.split(":"),
     id = rest.join(":");
   switch (t) {
+    case "charts": {
+      const key = chartKey();
+      preferences[key] = chartsVisible() ? "hide" : "show";
+      try {
+        localStorage.setItem(key, preferences[key]);
+      } catch {}
+      render();
+      $(".chartToggle").focus({ preventScroll: true });
+      break;
+    }
+    case "back": {
+      const previous = trail.pop();
+      modal.classList.toggle("finder", previous.finder);
+      modal.replaceChildren(...previous.nodes);
+      previous.focus?.focus();
+      modal.scrollTop = previous.scroll;
+      break;
+    }
+    case "riskGroup":
+      go(6, id);
+      break;
+    case "queue": {
+      queue = id;
+      const table = $(".table");
+      const top = table.getBoundingClientRect().top;
+      table.outerHTML = listing(2, true);
+      for (const button of document.querySelectorAll(".tabs button"))
+        button.setAttribute(
+          "aria-pressed",
+          button.classList.contains("selected"),
+        );
+      const tab = $(".tabs .selected");
+      tab.focus({ preventScroll: true });
+      if (top < 0) $(".table").scrollIntoView({ block: "start" });
+      tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+      break;
+    }
+    case "gap":
+      go(2, "gap");
+      break;
+    case "focus":
+      go(id, "pending");
+      break;
+    case "toggle":
+      filter = filter ? "" : "pending";
+      render();
+      break;
+    case "reset":
+      site = "";
+      go(page);
+      break;
+    case "lookup":
+      lookup();
+      break;
+    case "range":
+      range = +id;
+      render();
+      $(".switch .selected").focus({ preventScroll: true });
+      break;
+    case "day":
+      periodDay = id;
+      page = 2;
+      periodMode = "日";
+      filter = q = "";
+      render();
+      window.scrollTo(0, 0);
+      break;
     case "menu":
       aside.classList.add("open");
       break;
@@ -1031,10 +1387,17 @@ document.addEventListener("click", (e) => {
       if (s) modal.close();
       break;
     case "go":
+      if (id === "0") queue = "";
       go(id);
       break;
     case "reload":
-      sync().catch((e) => toast(e.message));
+      el.disabled = true;
+      sync()
+        .then(() => {
+          if (s) toast("数据已刷新");
+        })
+        .catch((e) => toast(e.message))
+        .finally(() => (el.disabled = false));
       break;
     case "exit":
       sessionStorage.removeItem("ways");

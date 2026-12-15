@@ -9,15 +9,8 @@ function fixture() {
       site: "一厂",
       sku,
       name: sku,
-      stock: 0,
-      lead: 100,
-    });
-    apply(s, {
-      type: "count",
-      site: "一厂",
-      sku,
       stock: sku === "X" ? 100 : 0,
-      ref: "盘点",
+      lead: 100,
     });
   }
   for (const sku of ["A", "B"]) {
@@ -50,10 +43,32 @@ test("共用件不得重复分配，部分完工扣料", () => {
   );
   assert.equal(s.items[2].stock, 76);
 });
-test("未核实、跨仓库存不可用", () => {
+test("旧档案的核实标记不影响成品、原料和交付分配", () => {
   const s = fixture();
-  s.items[2].verified = false;
-  s.items.push({ ...s.items[2], verified: true, site: "二厂" });
+  for (const item of s.items) item.verified = false;
+  assert.deepEqual(
+    analyze(s).plans.map((p) => p.ready),
+    [40, 10],
+  );
+  const state = sample();
+  const expected = analyze(state).batches.map((b) => b.ready);
+  assert.ok(expected.some((n) => n > 0));
+  for (const item of state.items) item.verified = false;
+  assert.deepEqual(
+    analyze(state).batches.map((b) => b.ready),
+    expected,
+  );
+});
+test("更新数量即时重算，其他仓库的库存不可用", () => {
+  const s = fixture();
+  s.items.push({ ...s.items[2], site: "二厂" });
+  apply(s, {
+    type: "count",
+    site: "一厂",
+    sku: "X",
+    stock: 0,
+    ref: "库存调整",
+  });
   assert.equal(analyze(s).plans[0].ready, 0);
 });
 test("禁止循环用料", () => {
