@@ -2,7 +2,9 @@
 
 [项目文档总览](docs/README.md) · [产品需求](docs/requirements.md) · [业务流程](docs/workflows.md) · [试用验收](docs/acceptance.md)
 
-单公司、多仓协同试算。使用 Node.js 24，Cloudflare Workers、D1 用户库、静态资源及 SQLite Durable Object。生产空间首次使用为空，演示空间使用虚构数据。暂用文字标识。
+单公司、多仓协同试算。使用 Node.js 24，Cloudflare Workers、D1 用户库、静态资源及 SQLite Durable Object。生产空间首次使用为空，演示空间使用虚构数据。
+
+界面采用 [Tone UI v12](vendor/tone/README.md)。默认跟随系统明暗偏好，顶栏可切换主题和信息密度。桌面端可折叠侧栏，使用 Ctrl+K 或 ⌘K 打开全局搜索。
 
 ## 运行
 - `npm ci` 安装锁定依赖，`npm test` 验证业务规则。

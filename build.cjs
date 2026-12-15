@@ -16,11 +16,32 @@ const js = require("esbuild").buildSync({
   minify: true,
   write: false,
 }).outputFiles[0].text;
+// Bundle the upstream styles and license in both self-contained outputs.
+const toneFile = (name) => fs.readFileSync("vendor/tone/" + name, "utf8");
+const css = [
+  "01-tokens.generated",
+  "02-base-typography",
+  "button",
+  "card",
+  "badge",
+  "input",
+  "overlays",
+]
+  .map((name) => toneFile(name + ".css"))
+  .join("\n");
+const styles =
+  "/*! Tone UI v12.0.0\n" +
+  toneFile("LICENSE") +
+  "*/\n" +
+  require("esbuild").transformSync(
+    css + "\n" + fs.readFileSync("style.css", "utf8"),
+    { loader: "css", minify: true },
+  ).code;
 fs.mkdirSync("dist", { recursive: true });
 fs.writeFileSync(
   demo ? "Ways-SCM.html" : "dist/index.html",
   fs
     .readFileSync("shell.html", "utf8")
-    .replace("/*CSS*/", () => fs.readFileSync("style.css", "utf8"))
+    .replace("/*CSS*/", () => styles)
     .replace("/*JS*/", () => js),
 );

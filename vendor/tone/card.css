@@ -1,0 +1,86 @@
+/* ==========================================================================
+ * Tone UI · Component Recipe: Card Layout Slots (.tone-card)
+ * Tone DOM Contract v1 — Architectural Sand Paper Card (16px radius-lg)
+ * Note: Canonical surface tokens (background, border, radius-lg, shadow-card,
+ *       dark --tone-specular-top, and [data-variant="subtle"]) live in
+ *       styles/02-base-typography.css to guarantee React/CSS/Vue zero drift.
+ *       Allowed variants: default | subtle only.
+ * ========================================================================== */
+
+.tone-card {
+  display: flex;
+  flex-direction: column;
+  transition:
+    border-color var(--tone-dur-micro) var(--tone-ease-out),
+    box-shadow var(--tone-dur-control) var(--tone-ease-out),
+    transform var(--tone-dur-press-out, 200ms) var(--tone-ease-press-release, var(--tone-ease-out));
+}
+
+.tone-card[data-radius="md"] {
+  --tone-card-radius: var(--tone-radius-md);
+}
+
+.tone-card[data-radius="lg"] {
+  --tone-card-radius: var(--tone-radius-lg);
+}
+
+.tone-card[data-interactive="true"] {
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .tone-card[data-interactive="true"]:hover {
+    border-color: var(--tone-border-hover);
+    box-shadow: var(--tone-shadow-sm);
+  }
+
+  :where(.dark, [data-theme="dark"], [data-tn-mode="dark"], [data-tone-mode="dark"])
+    .tone-card[data-interactive="true"]:not([data-variant="subtle"]):hover {
+    box-shadow: var(--tone-specular-top), var(--tone-shadow-sm);
+  }
+}
+
+.tone-card[data-interactive="true"]:active {
+  transform: scale(var(--tone-press-scale-card, 0.99));
+  transition-duration: var(--tone-dur-press-in, 90ms);
+}
+
+.tone-card[data-interactive="true"]:focus-visible {
+  outline: none;
+  box-shadow: var(--tone-shadow-focus);
+}
+
+.tone-card-header {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: var(--tone-card-pad) var(--tone-card-pad) 0;
+}
+
+.tone-card-title {
+  margin: 0;
+  font-family: var(--tone-font-display, var(--tone-font-sans));
+  font-size: var(--tone-text-base, 0.9375rem);
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--tone-ink);
+}
+
+.tone-card-body {
+  padding: var(--tone-card-pad);
+  font-size: var(--tone-text-caption, 0.875rem);
+  line-height: 1.6;
+  color: var(--tone-ink-secondary);
+}
+
+.tone-card-header + .tone-card-body {
+  padding-top: 0.75rem;
+}
+
+.tone-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding: 0 var(--tone-card-pad) var(--tone-card-pad);
+}

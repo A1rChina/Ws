@@ -1,0 +1,303 @@
+/* ==========================================================================
+ * Tone UI · Component Recipe: Button & ButtonGroup (.tone-btn / .tone-btn-group)
+ * Tone DOM Contract v1 — 6-Variant Ceiling:
+ *   primary | secondary | ghost | destructive | link | accent
+ * ========================================================================== */
+
+.tone-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--tone-btn-gap, 6px);
+  min-height: var(--tone-control-h, 36px);
+  padding: 0 var(--tone-btn-px-md, 16px);
+  border: 1px solid transparent;
+  border-radius: var(--tone-radius-md);
+  corner-shape: var(--tone-corner-shape, superellipse(1.75));
+  font-family: var(--tone-font-sans);
+  font-size: var(--tone-text-caption, 0.875rem);
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: var(--tone-tracking-normal, 0);
+  white-space: nowrap;
+  user-select: none;
+  text-decoration: none;
+  cursor: pointer;
+  background-color: var(--tone-primary);
+  color: var(--tone-ink-on-primary);
+  box-shadow: var(--tone-bevel-primary, var(--tone-shadow-xs));
+  transition:
+    background-color var(--tone-dur-micro) var(--tone-ease-out),
+    border-color var(--tone-dur-micro) var(--tone-ease-out),
+    color var(--tone-dur-micro) var(--tone-ease-out),
+    box-shadow var(--tone-dur-micro) var(--tone-ease-out),
+    opacity var(--tone-dur-micro) var(--tone-ease-out),
+    transform var(--tone-dur-press-out, 200ms) var(--tone-ease-press-release, var(--tone-ease-out));
+}
+
+.tone-btn > svg {
+  flex-shrink: 0;
+  width: 1rem;
+  height: 1rem;
+  stroke-width: 1.5;
+}
+
+.tone-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--tone-shadow-focus);
+}
+
+.tone-btn:active:not(:disabled):not([data-disabled="true"]):not([data-loading="true"]) {
+  transform: scale(var(--tone-press-scale, 0.98));
+  transition-duration: var(--tone-dur-press-in, 90ms);
+  transition-timing-function: var(--tone-ease-out);
+}
+
+/* 1. Primary (Monochrome High-Contrast Bevel) */
+.tone-btn[data-variant="primary"],
+.tone-btn:not([data-variant]) {
+  background-color: var(--tone-primary);
+  color: var(--tone-ink-on-primary);
+  border-color: transparent;
+  box-shadow: var(--tone-bevel-primary, var(--tone-shadow-xs));
+}
+
+@media (hover: hover) {
+  .tone-btn[data-variant="primary"]:hover:not(:disabled):not([data-disabled="true"]),
+  .tone-btn:not([data-variant]):hover:not(:disabled):not([data-disabled="true"]) {
+    background-color: var(--tone-primary-hover);
+  }
+}
+
+/* 2. Secondary (Sole Neutral Secondary — Elevated Paper; Demotes Inside Floating Overlays) */
+.tone-btn[data-variant="secondary"] {
+  background-color: var(--tone-bg-surface);
+  color: var(--tone-ink);
+  border-color: var(--tone-border-strong);
+  box-shadow: var(--tone-shadow-xs);
+}
+
+@media (hover: hover) {
+  .tone-btn[data-variant="secondary"]:hover:not(:disabled):not([data-disabled="true"]) {
+    background-color: var(--tone-bg-hover);
+    border-color: var(--tone-border-control, var(--tone-border-hover));
+  }
+}
+
+:is(
+    .tone-glass-floating,
+    .tone-dialog-content,
+    .tone-popover-content,
+    .tone-drawer-content,
+    .tone-sheet-content
+  )
+  .tone-btn[data-variant="secondary"] {
+  background-color: var(--tone-bg-subtle);
+  border-color: var(--tone-border);
+  box-shadow: none;
+}
+
+@media (hover: hover) {
+  :is(
+      .tone-glass-floating,
+      .tone-dialog-content,
+      .tone-popover-content,
+      .tone-drawer-content,
+      .tone-sheet-content
+    )
+    .tone-btn[data-variant="secondary"]:hover:not(:disabled):not([data-disabled="true"]) {
+    background-color: var(--tone-bg-hover);
+    border-color: var(--tone-border-strong);
+  }
+}
+
+/* 3. Ghost */
+.tone-btn[data-variant="ghost"] {
+  background-color: transparent;
+  color: var(--tone-ink-secondary);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+@media (hover: hover) {
+  .tone-btn[data-variant="ghost"]:hover:not(:disabled):not([data-disabled="true"]) {
+    background-color: var(--tone-bg-hover);
+    color: var(--tone-ink);
+  }
+}
+
+/* 4. Destructive (Solid Danger Bevel) */
+.tone-btn[data-variant="destructive"] {
+  background-color: var(--tone-danger-solid);
+  color: var(--tone-ink-on-danger);
+  border-color: transparent;
+  box-shadow: var(--tone-bevel-solid, var(--tone-shadow-xs));
+}
+
+@media (hover: hover) {
+  .tone-btn[data-variant="destructive"]:hover:not(:disabled):not([data-disabled="true"]) {
+    background-color: var(--tone-danger-solid-hover);
+  }
+}
+
+/* 5. Link */
+.tone-btn[data-variant="link"] {
+  min-height: auto;
+  padding: 0 0.125rem;
+  background-color: transparent;
+  color: var(--tone-accent-ink);
+  border-color: transparent;
+  box-shadow: none;
+  text-underline-offset: 0.2em;
+}
+
+@media (hover: hover) {
+  .tone-btn[data-variant="link"]:hover:not(:disabled):not([data-disabled="true"]) {
+    text-decoration: underline;
+  }
+}
+
+/* 6. Accent (Explicit 1% Brand CTA) */
+.tone-btn[data-variant="accent"] {
+  background-color: var(--tone-accent-solid);
+  color: var(--tone-ink-on-accent);
+  border-color: transparent;
+  box-shadow: var(--tone-bevel-solid, var(--tone-shadow-xs));
+}
+
+@media (hover: hover) {
+  .tone-btn[data-variant="accent"]:hover:not(:disabled):not([data-disabled="true"]) {
+    background-color: var(--tone-accent-solid-hover);
+  }
+}
+
+/* Sizes (hard 12px floor maintained; synced 1:1 with React ToneButton via geometry.ts tokens) */
+.tone-btn[data-size="xs"] {
+  min-height: 1.75rem;
+  padding: 0 var(--tone-btn-px-xs, 10px);
+  border-radius: var(--tone-radius-sm);
+  font-size: var(--tone-text-sm, 0.8125rem);
+}
+
+.tone-btn[data-size="sm"] {
+  min-height: var(--tone-control-h-sm, 32px);
+  padding: 0 var(--tone-btn-px-sm, 12px);
+  border-radius: var(--tone-radius-md);
+  font-size: var(--tone-text-sm, 0.8125rem);
+}
+
+.tone-btn[data-size="md"] {
+  min-height: var(--tone-control-h, 36px);
+  padding: 0 var(--tone-btn-px-md, 16px);
+  font-size: var(--tone-text-caption, 0.875rem);
+}
+
+.tone-btn[data-size="lg"] {
+  min-height: var(--tone-control-h-lg, 42px);
+  padding: 0 var(--tone-btn-px-lg, 20px);
+  border-radius: var(--tone-radius-md);
+  font-size: var(--tone-text-base, 0.9375rem);
+}
+
+.tone-btn[data-size="icon"] {
+  width: var(--tone-control-h, 36px);
+  height: var(--tone-control-h, 36px);
+  min-height: var(--tone-control-h, 36px);
+  padding: 0;
+}
+
+.tone-btn[data-size="icon-sm"] {
+  width: var(--tone-control-h-sm, 32px);
+  height: var(--tone-control-h-sm, 32px);
+  min-height: var(--tone-control-h-sm, 32px);
+  padding: 0;
+  border-radius: var(--tone-radius-md);
+}
+
+.tone-btn[data-size="icon-lg"] {
+  width: var(--tone-control-h-lg, 42px);
+  height: var(--tone-control-h-lg, 42px);
+  min-height: var(--tone-control-h-lg, 42px);
+  padding: 0;
+}
+
+.tone-btn[data-size^="icon"]:active:not(:disabled):not([data-disabled="true"]) {
+  transform: scale(var(--tone-press-scale-icon, 0.95));
+}
+
+/* Width-locked loading state */
+.tone-btn[data-loading="true"] {
+  cursor: progress;
+}
+
+.tone-btn-label {
+  display: inline-flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  justify-content: inherit;
+  gap: inherit;
+  transition: opacity var(--tone-dur-micro) var(--tone-ease-out);
+}
+
+.tone-btn[data-loading="true"] > .tone-btn-label {
+  opacity: 0;
+}
+
+.tone-btn-spinner {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+/* Disabled (highest visual priority) */
+.tone-btn:disabled,
+.tone-btn[data-disabled="true"] {
+  opacity: var(--tone-opacity-disabled, 0.45);
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+/* Attached opaque button group */
+.tone-btn-group {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 0.375rem;
+}
+
+.tone-btn-group[data-orientation="vertical"] {
+  flex-direction: column;
+}
+
+.tone-btn-group[data-attached="true"] {
+  gap: 0;
+}
+
+.tone-btn-group[data-attached="true"] > .tone-btn:not(:first-child):not(:last-child) {
+  border-radius: 0;
+}
+
+.tone-btn-group[data-attached="true"]:not([data-orientation="vertical"]) > .tone-btn:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.tone-btn-group[data-attached="true"]:not([data-orientation="vertical"]) > .tone-btn:last-child {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.tone-btn-group[data-attached="true"]:not([data-orientation="vertical"]) > .tone-btn + .tone-btn {
+  margin-left: -1px;
+}
+
+@media (pointer: coarse) {
+  .tone-btn[data-size="sm"],
+  .tone-btn[data-size="md"] {
+    min-height: 2.75rem;
+  }
+}

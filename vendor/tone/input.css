@@ -1,0 +1,208 @@
+/* ==========================================================================
+ * Tone UI · Component Recipe: Input, Textarea, Field, Label & InputGroup
+ * Tone DOM Contract v1 — Sole Opaque Recessed Input Trough (1:1 .tone-field-surface)
+ * iOS 16px Mobile Floor, Focus Halo, Invalid Ring — Zero Glass Input Skin
+ * ========================================================================== */
+
+.tone-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-family: var(--tone-font-sans);
+  font-size: var(--tone-text-caption, 0.875rem);
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--tone-ink-secondary);
+}
+
+.tone-label[data-disabled="true"] {
+  opacity: var(--tone-opacity-disabled, 0.45);
+  cursor: not-allowed;
+}
+
+.tone-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.tone-field-error {
+  margin: 0;
+  font-size: var(--tone-text-sm, 0.8125rem);
+  line-height: 1.45;
+  color: var(--tone-danger-ink);
+}
+
+.tone-input,
+.tone-textarea {
+  width: 100%;
+  border: 1px solid var(--tone-border-control-soft, var(--tone-border-strong));
+  border-radius: var(--tone-radius-md);
+  corner-shape: var(--tone-corner-shape, superellipse(1.75));
+  background-color: var(--tone-bg-input, var(--tone-bg-surface));
+  color: var(--tone-ink);
+  font-family: var(--tone-font-sans);
+  font-size: 1rem;
+  line-height: 1.5;
+  box-shadow: var(--tone-input-trough);
+  transition:
+    border-color var(--tone-dur-micro) var(--tone-ease-out),
+    box-shadow var(--tone-dur-micro) var(--tone-ease-out),
+    background-color var(--tone-dur-micro) var(--tone-ease-out);
+}
+
+@media (min-width: 640px) {
+  .tone-input,
+  .tone-textarea {
+    font-size: var(--tone-text-caption, 0.875rem);
+  }
+
+  .tone-input[data-size="lg"] {
+    font-size: var(--tone-text-base, 0.9375rem);
+  }
+}
+
+.tone-input {
+  min-height: var(--tone-control-h, 36px);
+  padding: 0 var(--tone-input-px-md, 14px);
+}
+
+.tone-input[data-size="sm"] {
+  min-height: var(--tone-control-h-sm, 32px);
+  padding: 0 var(--tone-input-px-sm, 12px);
+  border-radius: var(--tone-radius-md);
+}
+
+.tone-input[data-size="lg"] {
+  min-height: var(--tone-control-h-lg, 42px);
+  padding: 0 var(--tone-input-px-lg, 14px);
+}
+
+.tone-textarea {
+  min-height: 5.5rem;
+  padding: 0.625rem 0.75rem;
+  resize: vertical;
+}
+
+.tone-input::placeholder,
+.tone-textarea::placeholder {
+  color: var(--tone-ink-faint);
+}
+
+@media (hover: hover) {
+  .tone-input:hover:not(:disabled):not([data-disabled="true"]):not([data-invalid="true"]):not(
+      [aria-invalid="true"]
+    ),
+  .tone-textarea:hover:not(:disabled):not([data-disabled="true"]):not([data-invalid="true"]):not(
+      [aria-invalid="true"]
+    ) {
+    border-color: var(--tone-border-control);
+  }
+}
+
+.tone-input:focus,
+.tone-input:focus-visible,
+.tone-textarea:focus,
+.tone-textarea:focus-visible {
+  outline: none;
+  border-color: var(--tone-control-accent, var(--tone-accent));
+  box-shadow: var(--tone-shadow-input-focus);
+}
+
+.tone-input[data-invalid="true"],
+.tone-input[aria-invalid="true"],
+.tone-textarea[data-invalid="true"],
+.tone-textarea[aria-invalid="true"] {
+  border-color: var(--tone-danger);
+}
+
+.tone-input[data-invalid="true"]:is(:focus, :focus-visible),
+.tone-input[aria-invalid="true"]:is(:focus, :focus-visible),
+.tone-textarea[data-invalid="true"]:is(:focus, :focus-visible),
+.tone-textarea[aria-invalid="true"]:is(:focus, :focus-visible) {
+  border-color: var(--tone-danger);
+  box-shadow: var(--tone-shadow-danger-focus);
+}
+
+.tone-input:disabled,
+.tone-input[data-disabled="true"],
+.tone-textarea:disabled,
+.tone-textarea[data-disabled="true"] {
+  background-color: var(--tone-bg-disabled, var(--tone-bg-subtle));
+  color: var(--tone-ink-disabled);
+  opacity: var(--tone-opacity-disabled, 0.45);
+  cursor: not-allowed;
+}
+
+/* InputGroup — 1:1 Recessed Field Surface */
+.tone-input-group {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  border: 1px solid var(--tone-border-control-soft, var(--tone-border-strong));
+  border-radius: var(--tone-radius-md);
+  corner-shape: var(--tone-corner-shape, superellipse(1.75));
+  background-color: var(--tone-bg-input, var(--tone-bg-surface));
+  box-shadow: var(--tone-input-trough);
+  overflow: hidden;
+  transition:
+    border-color var(--tone-dur-micro) var(--tone-ease-out),
+    box-shadow var(--tone-dur-micro) var(--tone-ease-out),
+    background-color var(--tone-dur-micro) var(--tone-ease-out);
+}
+
+@media (hover: hover) {
+  .tone-input-group:hover:not([data-disabled="true"]):not([data-invalid="true"]):not(
+      [aria-invalid="true"]
+    ) {
+    border-color: var(--tone-border-control);
+  }
+}
+
+.tone-input-group:focus-within {
+  border-color: var(--tone-control-accent, var(--tone-accent));
+  box-shadow: var(--tone-shadow-input-focus);
+}
+
+.tone-input-group:is([data-invalid="true"], [aria-invalid="true"]) {
+  border-color: var(--tone-danger);
+}
+
+.tone-input-group:is([data-invalid="true"], [aria-invalid="true"]):focus-within {
+  border-color: var(--tone-danger);
+  box-shadow: var(--tone-shadow-danger-focus);
+}
+
+.tone-input-group[data-disabled="true"] {
+  background-color: var(--tone-bg-disabled, var(--tone-bg-subtle));
+  opacity: var(--tone-opacity-disabled, 0.45);
+  cursor: not-allowed;
+}
+
+.tone-input-group > .tone-input,
+.tone-input-group > .tone-input:is(:focus, :focus-visible),
+.tone-input-group
+  > .tone-input:is([data-invalid="true"], [aria-invalid="true"]):is(:focus, :focus-visible) {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background-color: transparent;
+}
+
+.tone-input-group-addon {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 0.625rem;
+  background-color: var(--tone-bg-subtle);
+  color: var(--tone-ink-muted);
+  font-size: var(--tone-text-sm, 0.8125rem);
+  white-space: nowrap;
+}
+
+.tone-input-group-addon:first-child {
+  border-inline-end: 1px solid var(--tone-border);
+}
+
+.tone-input-group-addon:last-child {
+  border-inline-start: 1px solid var(--tone-border);
+}

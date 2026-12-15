@@ -1,0 +1,506 @@
+/* ==========================================================================
+ * Module 02: Information Density, Relative Typography, Surface & CJK Base
+ * ========================================================================== */
+
+/* ==========================================================================
+ * Three-Tier Information Density & Scoped Relative UI Font-Size Overrides
+ * - Maintain a single density tier per view (`compact` | `default` | `spacious`)
+ * - Recomputes `--tone-text-*` ladder cleanly inside `[data-tone-font-size]`
+ * ========================================================================== */
+
+[data-tone-density="compact"] {
+  --tone-control-h: 30px;
+  --tone-control-h-sm: 26px;
+  --tone-control-h-md: 30px;
+  --tone-control-h-lg: 36px;
+  --tone-row-py: 6px;
+  --tone-card-p: 14px;
+  --tone-gap-inline: 4px;
+  --tone-gap-field: 8px;
+  --tone-gap-section: 18px;
+  --tone-grid-gutter: 16px;
+}
+
+[data-tone-density="default"] {
+  --tone-control-h: 36px;
+  --tone-control-h-sm: 32px;
+  --tone-control-h-md: 36px;
+  --tone-control-h-lg: 42px;
+  --tone-row-py: 10px;
+  --tone-card-p: 20px;
+  --tone-gap-inline: 6px;
+  --tone-gap-field: 12px;
+  --tone-gap-section: 24px;
+  --tone-grid-gutter: 20px;
+}
+
+[data-tone-density="spacious"] {
+  --tone-control-h: 44px;
+  --tone-control-h-sm: 38px;
+  --tone-control-h-md: 44px;
+  --tone-control-h-lg: 48px;
+  --tone-row-py: 14px;
+  --tone-card-p: 24px;
+  --tone-gap-inline: 8px;
+  --tone-gap-field: 16px;
+  --tone-gap-section: 32px;
+  --tone-grid-gutter: 24px;
+}
+
+[data-tone-font-size="13"] {
+  --tone-ui-font-size: 13px;
+}
+
+[data-tone-font-size="14"] {
+  --tone-ui-font-size: 14px;
+}
+
+[data-tone-font-size="15"] {
+  --tone-ui-font-size: 15px;
+}
+
+[data-tone-font-size="16"] {
+  --tone-ui-font-size: 16px;
+}
+
+[data-tone-font-size] {
+  --tone-text-2xs: max(calc(var(--tone-ui-font-size) - 3px), 12px);
+  --tone-text-xs: max(calc(var(--tone-ui-font-size) - 3px), 12px);
+  --tone-text-sm: max(calc(var(--tone-ui-font-size) - 2px), 13px);
+  --tone-text-caption: max(calc(var(--tone-ui-font-size) - 1px), 14px);
+  --tone-text-base: var(--tone-ui-font-size);
+  --tone-text-lg: calc(var(--tone-ui-font-size) + 2px);
+  --tone-text-xl: calc(var(--tone-ui-font-size) + 4px);
+  --tone-text-xl-plus: calc(var(--tone-ui-font-size) + 6px);
+  --tone-text-2xl: calc(var(--tone-ui-font-size) + 10px);
+  --tone-text-3xl: calc(var(--tone-ui-font-size) + 16px);
+}
+
+/* RTL Directional Icon Mirror Helper */
+[dir="rtl"] .tone-rtl-flip {
+  transform: scaleX(-1);
+}
+
+/* ==========================================================================
+ * Core Surface, Selection, Typography, Prose, Scrollbar, Touch & CJK Utilities
+ * ========================================================================== */
+
+::selection {
+  background-color: var(--tone-selection-bg);
+  color: var(--tone-selection-ink);
+}
+
+input,
+textarea,
+[contenteditable] {
+  caret-color: var(--tone-accent);
+}
+
+/* Language-Aware Shared Punctuation Routing (Chinese gets unbroken ——, centered ……, and CJK quotes from the active CJK preset; nested English subtrees restore Latin punctuation) */
+:root:lang(zh),
+[lang^="zh"] {
+  --tone-tracking-display: -0.004em;
+  --tone-tracking-heading: 0em;
+  --tone-tracking-body: 0em;
+  --tone-font-sans:
+    "Tone CJK Punct Web", "Tone CJK Punct", "Tone CJK Sans", "Tone Sans", "InterVariable",
+    "Inter Variable", "Inter", "MiSans VF", "MiSans", "HarmonyOS Sans", "HarmonyOS Sans SC",
+    "OPPO Sans 4.0", "Tone CJK Local", "Tone CJK Fallback", -apple-system, BlinkMacSystemFont,
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
+  --tone-font-display:
+    "Tone CJK Punct Web", "Tone CJK Punct", "Tone CJK Sans", "Tone Display",
+    "Instrument Sans Variable", "Instrument Sans", "Tone Sans", "InterVariable", "Inter Variable",
+    "Inter", "MiSans VF", "MiSans", "HarmonyOS Sans", "HarmonyOS Sans SC", "OPPO Sans 4.0",
+    "Tone CJK Local", "Tone CJK Fallback", -apple-system, BlinkMacSystemFont, "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
+}
+
+[lang^="en"] {
+  --tone-tracking-display: -0.024em;
+  --tone-tracking-heading: -0.015em;
+  --tone-tracking-body: -0.004em;
+  --tone-font-sans:
+    "Tone CJK Sans", "Tone Sans", "InterVariable", "Inter Variable", "Inter", "MiSans VF", "MiSans",
+    "HarmonyOS Sans", "HarmonyOS Sans SC", "OPPO Sans 4.0", "Tone CJK Local", "Tone CJK Fallback",
+    -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI",
+    sans-serif;
+  --tone-font-display:
+    "Tone CJK Sans", "Tone Display", "Instrument Sans Variable", "Instrument Sans", "Tone Sans",
+    "InterVariable", "Inter Variable", "Inter", "MiSans VF", "MiSans", "HarmonyOS Sans",
+    "HarmonyOS Sans SC", "OPPO Sans 4.0", "Tone CJK Local", "Tone CJK Fallback", -apple-system,
+    BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
+}
+
+/* Razor-Clean Architectural Studio Canvas (Pure Neutral — Zero Pastel Orbs or Gradient Fog) */
+.tone-liquid-canvas,
+.tone-liquid-canvas-local {
+  background-color: var(--tone-bg);
+  background-image: none;
+  color: var(--tone-ink);
+  font-feature-settings:
+    "cv02" 1,
+    "cv03" 1,
+    "cv04" 1;
+}
+
+/* Quiet Neutral Showcase Stage (Light #f3f3f2 / Dark #222220) */
+.tone-stage {
+  position: relative;
+  background-color: var(--tone-bg-stage);
+  color: var(--tone-ink);
+  border-radius: var(--tone-radius-xl);
+  font-feature-settings:
+    "cv02" 1,
+    "cv03" 1,
+    "cv04" 1;
+}
+
+/* Crisp 40px Radial-Faded Hairline DOM Grid (Quiet Architectural Backdrop) */
+.tone-optical-grid {
+  --tone-optical-grid-size: 40px;
+  pointer-events: none;
+  background-image:
+    linear-gradient(
+      to right,
+      var(--tone-optical-grid-line) 0px,
+      var(--tone-optical-grid-line) 1px,
+      transparent 1px,
+      transparent var(--tone-optical-grid-size)
+    ),
+    linear-gradient(
+      to bottom,
+      var(--tone-optical-grid-line) 0px,
+      var(--tone-optical-grid-line) 1px,
+      transparent 1px,
+      transparent var(--tone-optical-grid-size)
+    );
+  background-size: var(--tone-optical-grid-size) var(--tone-optical-grid-size);
+  background-position: center center;
+  -webkit-mask-image: radial-gradient(ellipse 68% 68% at 50% 50%, #000000 32%, transparent 94%);
+  mask-image: radial-gradient(ellipse 68% 68% at 50% 50%, #000000 32%, transparent 94%);
+}
+
+/* 1px Architectural Chrome Rails & 7px Corner Rivets */
+.tone-arch-rail {
+  border-color: var(--tone-rail);
+}
+
+.tone-arch-rivet {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  background-color: var(--tone-bg);
+  border: 1px solid var(--tone-rivet);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.tone-surface {
+  background-color: var(--tone-bg-surface);
+  color: var(--tone-ink);
+  border: 1px solid var(--tone-border);
+  font-feature-settings:
+    "cv02" 1,
+    "cv03" 1,
+    "cv04" 1;
+}
+
+/* Atomic Light/Dark Theme Switch Shield (Eliminates Per-Element Color-Tearing) */
+.tone-theme-switching,
+.tone-theme-switching *,
+.tone-theme-switching *::before,
+.tone-theme-switching *::after {
+  transition: none !important;
+}
+
+.tone-bevel-cta {
+  background-image: var(--tone-bevel-sheen);
+}
+
+/* Tactile Physical Keycap Surface (macOS / Linear Precision) */
+.tone-kbd {
+  position: relative;
+  top: -0.5px;
+  letter-spacing: 0;
+  text-autospace: no-autospace;
+  text-spacing-trim: space-all;
+  font-feature-settings:
+    "zero" 1,
+    "ss03" 1;
+  font-variant-numeric: slashed-zero tabular-nums;
+  background-image: linear-gradient(180deg, var(--tone-bg-surface) 0%, var(--tone-bg-subtle) 100%);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.85),
+    0 1px 0 0 var(--tone-border-strong),
+    0 1.5px 1px rgba(26, 26, 23, 0.06);
+}
+
+:where(.dark, [data-theme="dark"], [data-tn-mode="dark"], [data-tone-mode="dark"]) .tone-kbd {
+  background-image: linear-gradient(
+    180deg,
+    var(--tone-bg-elevated) 0%,
+    var(--tone-bg-surface) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.1),
+    0 1px 0 0 rgba(0, 0, 0, 0.65),
+    0 1.5px 2px rgba(0, 0, 0, 0.35);
+}
+
+/* Editorial Link Underline Craft (0.22em Offset, 1px Hairline, Crisp Hover Solidification) */
+.tone-link {
+  text-decoration-line: underline;
+  text-underline-offset: 0.22em;
+  text-decoration-thickness: 1px;
+  text-decoration-color: color-mix(in srgb, currentColor 36%, transparent);
+  transition:
+    color var(--tone-dur-micro) var(--tone-ease-out),
+    text-decoration-color var(--tone-dur-micro) var(--tone-ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tone-link:hover {
+    text-decoration-color: currentColor;
+  }
+}
+
+/* Optical Icon-Text Padding Compensation (Tightens Icon Side by 2px so Leading/Trailing Icons Never Look Floaty) */
+.tone-btn-label {
+  justify-content: inherit;
+}
+
+.tone-btn-optical:has(.tone-btn-label > svg:first-child) {
+  padding-inline-start: calc(var(--tone-space-3) - 1px);
+}
+
+.tone-btn-optical:has(.tone-btn-label > svg:last-child) {
+  padding-inline-end: calc(var(--tone-space-3) - 1px);
+}
+
+.tone-card {
+  --tone-card-radius: var(--tone-radius-lg);
+  --tone-card-pad: var(--tone-card-p, 20px);
+  --tone-parent-radius: var(--tone-card-radius);
+  --tone-parent-pad: 4px;
+  --tone-radius-concentric: max(2px, calc(var(--tone-card-radius) - var(--tone-parent-pad, 4px)));
+  position: relative;
+  isolation: isolate;
+  background-color: var(--tone-bg-card);
+  color: var(--tone-ink);
+  border: 1px solid var(--tone-border);
+  border-radius: var(--tone-card-radius);
+  corner-shape: var(--tone-corner-shape, superellipse(1.75));
+  box-shadow: var(--tone-shadow-card);
+  font-feature-settings:
+    "cv02" 1,
+    "cv03" 1,
+    "cv04" 1;
+}
+
+:where(.dark, [data-theme="dark"], [data-tn-mode="dark"], [data-tone-mode="dark"]) .tone-card {
+  box-shadow: var(--tone-specular-top), var(--tone-shadow-card);
+}
+
+.tone-card-subtle,
+.tone-card[data-variant="subtle"],
+.tone-card[data-tone-card-subtle="true"] {
+  background-color: var(--tone-bg-subtle);
+  border-color: var(--tone-border-subtle);
+  box-shadow: none;
+}
+
+:where(.dark, [data-theme="dark"], [data-tn-mode="dark"], [data-tone-mode="dark"])
+  :is(
+    .tone-card-subtle,
+    .tone-card[data-variant="subtle"],
+    .tone-card[data-tone-card-subtle="true"]
+  ) {
+  box-shadow: none;
+}
+
+.tone-hairline {
+  border-color: var(--tone-border);
+}
+
+/* Retina 2x/3x Crisp 0.5px Hairline Border Optimization */
+.tone-hairline-retina {
+  border-style: solid;
+  border-width: 1px;
+  border-color: var(--tone-border);
+}
+
+@media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 2dppx) {
+  .tone-hairline-retina {
+    border-width: 0.5px;
+  }
+}
+
+.tone-display-heading {
+  font-family: var(--tone-font-display);
+  font-weight: var(--tone-weight-semibold);
+  letter-spacing: var(--tone-tracking-display);
+  line-height: 1.12;
+  text-wrap: balance;
+  font-feature-settings: normal;
+}
+
+.tone-display-heading:lang(zh) {
+  line-height: 1.24;
+}
+
+/* Editorial Display Title, Architectural Eyebrow, Tabular Index & Calm Row Utilities */
+.tone-display-title {
+  font-family: var(--tone-font-display);
+  font-size: var(--tone-text-display-lg);
+  font-weight: var(--tone-weight-semibold);
+  letter-spacing: -0.028em;
+  line-height: 1.08;
+  color: var(--tone-ink);
+  text-wrap: balance;
+  font-feature-settings: normal;
+}
+
+.tone-display-title:lang(zh) {
+  letter-spacing: -0.006em;
+  line-height: 1.22;
+}
+
+.tone-mono {
+  font-family: var(--tone-font-mono);
+  letter-spacing: 0;
+  text-autospace: no-autospace;
+  text-spacing-trim: space-all;
+  font-feature-settings:
+    "zero" 1,
+    "ss03" 1;
+  font-variant-numeric: slashed-zero;
+  font-variant-ligatures: none;
+}
+
+.tone-eyebrow {
+  font-family: var(--tone-font-sans);
+  font-size: var(--tone-text-sm);
+  font-weight: var(--tone-weight-medium);
+  line-height: var(--tone-leading-snug);
+  letter-spacing: var(--tone-tracking-normal);
+  text-transform: none;
+  color: var(--tone-ink-muted);
+}
+
+.tone-eyebrow:lang(zh) {
+  letter-spacing: var(--tone-tracking-normal);
+  text-transform: none;
+}
+
+.tone-index-no {
+  font-family: var(--tone-font-sans);
+  font-size: var(--tone-text-sm);
+  font-weight: var(--tone-weight-medium);
+  line-height: var(--tone-leading-snug);
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--tone-ink-muted);
+}
+
+.tone-editorial-row {
+  transition: background-color var(--tone-dur-press-in) var(--tone-ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tone-editorial-row:hover {
+    background-color: var(--tone-bg-hover);
+  }
+}
+
+@keyframes tone-marquee-scroll {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.tone-marquee {
+  position: relative;
+  overflow: hidden;
+  overflow-x: clip;
+  overflow-y: visible;
+  width: 100%;
+}
+
+.tone-marquee-fade {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000000 6%,
+    #000000 94%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(to right, transparent 0%, #000000 6%, #000000 94%, transparent 100%);
+}
+
+.tone-marquee-track {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+  animation: tone-marquee-scroll var(--tone-marquee-duration) linear infinite;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tone-marquee[data-pause-on-hover="true"]:hover .tone-marquee-track,
+  .tone-marquee[data-pause-on-hover="true"]:focus-within .tone-marquee-track {
+    animation-play-state: paused;
+  }
+}
+
+.tone-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.tone-wrap-phrase {
+  overflow-wrap: break-word;
+  word-break: normal;
+  line-break: strict;
+  text-wrap: pretty;
+}
+
+@supports (word-break: auto-phrase) {
+  .tone-wrap-phrase {
+    word-break: auto-phrase;
+  }
+}
+
+/* Global zero-specificity keyboard focus-visible fallback (never overrides .tone-focus / .tone-input-focus) */
+:where(
+  button,
+  a[href],
+  summary,
+  [role="button"],
+  [role="tab"],
+  [role="menuitem"],
+  [role="option"],
+  [tabindex]:not([tabindex="-1"])
+):focus-visible {
+  outline: 2px solid var(--tone-accent);
+  outline-offset: 2px;
+}
+
+.tone-focus:focus-visible {
+  outline: none;
+  box-shadow: var(--tone-shadow-focus);
+}
+
+.tone-input-focus:focus-visible {
+  outline: none;
+}
+
+/* Apple Continuous Superellipse Corners Base Fallback (Lives in @layer tone.base so @layer tone.components
+ * and @layer tone.utilities rules like corner-shape: round on circular controls cleanly override it) */
+@supports (corner-shape: squircle) {
+  :where([class*="tone-"], [class*="rounded-"], button, input, select, textarea, dialog),
+  :where([class*="tone-"], [class*="rounded-"])::before,
+  :where([class*="tone-"], [class*="rounded-"])::after {
+    corner-shape: var(--tone-corner-shape, superellipse(1.75));
+  }
+}

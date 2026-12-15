@@ -2,6 +2,11 @@ import readXlsxFile, { readSheetNames } from "read-excel-file";
 import { instantPreview, exportTime } from "./instant.mjs";
 import {
   Search,
+  Moon,
+  Sun,
+  PanelLeft,
+  Rows2,
+  Rows3,
   ChevronLeft,
   ArrowUpRight,
   ChevronDown,
@@ -54,18 +59,80 @@ const esc = (v) =>
         c
       ],
   );
-const icon = (i, n = 18) =>
-  createElement(i, { width: n, height: n, "stroke-width": 1.8 }).outerHTML;
-const btn = (t, a, c = "", i) =>
-  '<button type="button" data-a="' +
-  esc(a) +
-  '" class="' +
-  c +
-  '">' +
-  (i ? icon(i, 17) : "") +
-  t +
-  "</button>";
-const tag = (t, c = "purple") => '<span class="tag ' + c + '">' + t + "</span>";
+const icon = ([name, attrs, children], n = 18) =>
+  createElement([
+    name,
+    {
+      ...attrs,
+      width: n,
+      height: n,
+      "aria-hidden": "true",
+      "stroke-width": 1.5,
+    },
+    children,
+  ]).outerHTML;
+const btn = (t, a, c = "", i) => {
+  const ghost =
+    c.includes("flat") ||
+    [
+      "active",
+      "lookup",
+      "risk",
+      "result",
+      "breakdown",
+      "chartToggle",
+      "urgent",
+      "selected",
+    ].includes(c) ||
+    /^(go|range|riskGroup|queue|export):?/.test(a);
+  const variant = c === "primary" ? "primary" : ghost ? "ghost" : "secondary";
+  return `<button type="button" data-a="${esc(a)}" class="tone-btn ${c}" data-variant="${variant}">${i ? icon(i, 17) : ""}${t}</button>`;
+};
+const tag = (t, c = "purple") =>
+  `<span class="tone-badge tag ${c}" data-tone="${c === "red" ? "destructive" : c === "orange" ? "warning" : "neutral"}">${t}</span>`;
+const root = document.documentElement;
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+function setting(key, fallback) {
+  try {
+    return localStorage.getItem("ways-" + key) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+function setView(key, value) {
+  root.dataset[key] = value;
+  try {
+    localStorage.setItem("ways-" + key, value);
+  } catch {}
+}
+root.dataset.theme = setting("theme", systemDark.matches ? "dark" : "light");
+root.dataset.toneDensity = setting("toneDensity", "default");
+root.dataset.rail = setting("rail", "wide");
+systemDark.addEventListener("change", () => {
+  if (!setting("theme", "")) {
+    root.dataset.theme = systemDark.matches ? "dark" : "light";
+    if (s) updateControls();
+  }
+});
+function updateControls() {
+  const dark = root.dataset.theme === "dark",
+    compact = root.dataset.toneDensity === "compact";
+  for (const [name, label, glyph] of [
+    ["theme", dark ? "切换浅色模式" : "切换深色模式", dark ? Sun : Moon],
+    [
+      "density",
+      compact ? "使用标准间距" : "使用紧凑间距",
+      compact ? Rows2 : Rows3,
+    ],
+    ["rail", root.dataset.rail === "wide" ? "收起侧栏" : "展开侧栏", PanelLeft],
+  ]) {
+    const control = $('header [data-a="' + name + '"]');
+    if (!control) continue;
+    control.title = label;
+    control.setAttribute("aria-label", label);
+    control.innerHTML = icon(glyph, 18);
+  }
+}
 const pages = [
   "工作台",
   "客户需求",
@@ -144,6 +211,7 @@ function show(title, html, submit, label = "保存") {
   modal.classList.toggle("finder", s && html.includes('id="query"'));
   modal.innerHTML =
     '<div class="between panelTop">' +
+    (!s ? document.querySelector(".brand").outerHTML : "") +
     (trail.length ? btn(icon(ChevronLeft, 16) + "返回", "back", "flat") : "") +
     '<h2 id="modalTitle">' +
     title +
@@ -153,10 +221,11 @@ function show(title, html, submit, label = "保存") {
     (submit
       ? "<form>" +
         html +
-        '<div role="alert" class="error"></div><button class="primary">' +
+        '<div role="alert" class="error tone-field-error"></div><button class="primary tone-btn" data-variant="primary">' +
         label +
         "</button></form>"
       : '<div class="stack">' + html + "</div>");
+  if (modal.querySelector("#itemFilter")) setupItemFilter();
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
   if (submit) modal.querySelector("input,select,textarea")?.focus();
@@ -238,7 +307,7 @@ async function sync(a) {
     );
 }
 function login(activate = false) {
-  for (const selector of ["article", "header", "nav", "#side"])
+  for (const selector of ["article", "header", "nav", "#quick", "#side"])
     $(selector).replaceChildren();
   s = null;
   show(
@@ -456,35 +525,44 @@ function render() {
     )
     .join("");
   $("nav .active").setAttribute("aria-current", "page");
+  $("#quick").innerHTML = btn(
+    icon(Search, 16) +
+      "<span>全局搜索</span><kbd class='tone-kbd'>" +
+      (/Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K") +
+      "</kbd>",
+    "lookup",
+    "lookup",
+  );
+  $("#quick button").title = "全局搜索";
+  $("#quick button").setAttribute("aria-label", "全局搜索");
+  document
+    .querySelectorAll("nav button")
+    .forEach((button, i) => (button.title = pages[i]));
   $("#side").innerHTML =
     btn("导出当前数据", "export", "", Download) +
-    '<div class="box"><div class="row">' +
+    '<div class="tone-card box"><div class="row">' +
     icon(ScanLine) +
     " " +
     (s.demo ? "演示空间" : "公司空间") +
     "</div><p>" +
-    (offline
-      ? "本机数据 · 离线演示"
-      : s.demo
-        ? "Workers 本地演示"
-        : "Workers · 独立台账") +
+    (offline ? "本机数据 · 离线演示" : s.demo ? "本地演示" : "独立台账") +
     "</p></div>";
+  $("#side button").title = "导出当前数据";
   $("header").innerHTML =
     btn(icon(Menu), "menu", "mob flat") +
+    btn("", "rail", "flat collapse") +
     '<span class="crumb">供应链协同 ' +
     icon(ChevronRight, 14) +
     "</span><b>" +
     pages[page] +
     "</b>" +
-    btn(
-      icon(Search, 16) + "<span>搜索订单、计划、物料</span><kbd>Ctrl K</kbd>",
-      "lookup",
-      "lookup",
-    ) +
+    btn(icon(Search), "lookup", "mob flat") +
     '<div class="user"><span class="row">' +
     icon(CalendarDays, 16) +
     day().replaceAll("-", " / ") +
     "</span>" +
+    btn("", "density", "flat density") +
+    btn("", "theme", "flat") +
     btn(icon(RefreshCw, 17), "reload", "flat") +
     btn(icon(Bell, 19), "go:6", "flat " + (risks.length ? "bell" : "")) +
     '<span class="avatar">' +
@@ -494,8 +572,9 @@ function render() {
     "</b>" +
     (!s.demo ? btn(icon(LogOut), "exit", "flat") : "") +
     "</div>";
+  updateControls();
   const pick =
-    '<select id="site" aria-label="选择仓库">' +
+    '<select class="tone-input" id="site" aria-label="选择仓库">' +
     opt("", "全部仓库", site) +
     [...new Set(s.items.map((i) => i.site))]
       .map((v) => opt(v, v, site))
@@ -515,7 +594,7 @@ function render() {
       "各类需求独立登记，仅正式订单参与分批交付",
       "按主机厂要求到货时间排序 · 北京时间",
       "按完工日期优先分配物料，支持半成品与备货计划",
-      "按单层 BOM 汇总，未更新库存不参与齐套",
+      "按单层 BOM 汇总，按同仓剩余库存计算齐套数量",
       "同仓台账数量直接参与交付分配和生产齐套计算",
       "按交付、生产、库存和订单逐项核查",
       "记录各岗位提交的业务变更",
@@ -568,6 +647,7 @@ function render() {
     $("#mode").onchange = (e) => {
       periodMode = e.target.value;
       render();
+      $("#mode")?.focus({ preventScroll: true });
     };
     $("#date").onchange = (e) => {
       if (e.target.value) {
@@ -580,6 +660,7 @@ function render() {
     $("#site").onchange = (e) => {
       site = e.target.value;
       render();
+      $("#site")?.focus({ preventScroll: true });
     };
   if ($("#search"))
     $("#search").oninput = (e) => {
@@ -629,7 +710,7 @@ function lookup() {
   ];
   show(
     "全局搜索",
-    '<input type="search" id="query" placeholder="输入单号、客户、产品或物料名称" aria-label="搜索全部仓库"><div id="results"></div>',
+    '<input class="tone-input" type="search" id="query" placeholder="输入单号、客户、产品或物料名称" aria-label="搜索全部仓库"><div id="results"></div>',
   );
   const input = $("#query");
   input.focus();
@@ -683,9 +764,9 @@ document.addEventListener("keydown", (e) => {
   }
 });
 const groups = [
-  ["delivery", "交付异常", "#fe806a"],
-  ["production", "生产异常", "#ffba50"],
-  ["demand", "订单待分批", "#7563ef"],
+  ["delivery", "交付异常", "var(--tone-chart-4)"],
+  ["production", "生产异常", "var(--tone-chart-3)"],
+  ["demand", "订单待分批", "var(--tone-chart-1)"],
 ];
 function riskBreakdown() {
   let offset = 0;
@@ -710,8 +791,8 @@ function riskBreakdown() {
     })
     .join("");
   const late = batches.filter((b) => b.late);
-  return `<section class="box summary"><div class="between"><h2>异常分布</h2>${btn("全部异常" + icon(ArrowRight, 15), "go:6", "flat")}</div>
- <div class="distribution"><button class="ring" data-a="go:6"><svg viewBox="0 0 100 100" fill="none" stroke-width="12"><circle cx="50" cy="50" r="42" stroke="#f4f4fa"/>${segments.join("")}</svg><b>${risks.length}</b><small>待处理</small></button><div>${links}</div></div>
+  return `<section class="tone-card box summary"><div class="between"><h2>异常分布</h2>${btn("全部异常" + icon(ArrowRight, 15), "go:6", "flat")}</div>
+ <div class="distribution"><button class="ring" data-a="go:6"><svg viewBox="0 0 100 100" fill="none" stroke-width="12"><circle cx="50" cy="50" r="42" stroke="var(--tone-bg-subtle)"/>${segments.join("")}</svg><b>${risks.length}</b><small>待处理</small></button><div>${links}</div></div>
  ${late.length ? btn(icon(Clock3, 17) + late.length + " 批收货逾期，优先跟进" + icon(ArrowRight, 16), "riskGroup:late", "urgent") : '<div class="clear">当前无逾期交付</div>'}</section>`;
 }
 function riskList() {
@@ -724,7 +805,7 @@ function riskList() {
         : r.a.startsWith(filter + ":")),
   );
   return (
-    '<section class="box"><div class="tabs">' +
+    '<section class="tone-card box"><div class="tabs">' +
     tabs
       .map(([key, label]) =>
         btn(label, "riskGroup:" + key, filter === key ? "selected" : ""),
@@ -777,11 +858,11 @@ function chart() {
   const peak = Math.max(4, ...data.map((a) => a[1]));
   const unit = 10 ** Math.floor(Math.log10(peak / 4));
   const step = Math.ceil(peak / 4 / unit) * unit;
-  return `<section class="box plot"><div class="between"><h2>交付趋势</h2>
+  return `<section class="tone-card box plot"><div class="between"><h2>交付趋势</h2>
   <div class="switch">${[7, 14].map((n) => btn("未来 " + n + " 天", "range:" + n, n === range ? "selected" : "")).join("")}</div></div>
   <div class="legend"><span><i></i>计划交付</span><span><i></i>已发货</span><span>单位 / 件</span></div>
   <div class="chart days${range}">${[0, 1, 2, 3, 4].map((n) => `<div class="line" style="bottom:${25 * n}%"><span>${fmt(n * step)}</span></div>`).join("")}
-  <svg viewBox="0 0 600 160" preserveAspectRatio="none" aria-hidden="true">${curve(data, 1, step, "#7059ee")}${curve(data, 2, step, "#15b69e")}</svg>
+  <svg viewBox="0 0 600 160" preserveAspectRatio="none" aria-hidden="true">${curve(data, 1, step, "var(--tone-chart-1)")}${curve(data, 2, step, "var(--tone-chart-5)")}</svg>
   ${data
     .map(
       (
@@ -868,11 +949,11 @@ function home() {
     ],
   ];
   return (
-    '<section class="box grid">' +
+    '<section class="grid">' +
     cards
       .map(
         ([title, n, unit, label, v, c, p, mode = "focus"]) =>
-          `<button class="stat" data-a="${mode}:${p}"><span class="statTitle">${badge(mode === "gap" ? PackageOpen : icons[p], c, 18)}${title}${icon(ArrowUpRight, 16)}</span><span class="num">${fmt(n)}<small>${unit}</small></span><small>${label} <b>${v}</b> ${unit}</small></button>`,
+          `<button class="tone-card stat" data-interactive="true" data-a="${mode}:${p}"><span class="statTitle">${badge(mode === "gap" ? PackageOpen : icons[p], c, 18)}${title}${icon(ArrowUpRight, 16)}</span><span class="num">${fmt(n)}<small>${unit}</small></span><small>${label} <b>${v}</b> ${unit}</small></button>`,
       )
       .join("") +
     "</section>" +
@@ -1013,7 +1094,7 @@ function listing(p, short = false) {
   }
   return (
     (p === 5 ? inventoryStatus() : "") +
-    '<section class="box table"><div class="between bar"><h2>' +
+    '<section class="tone-card box table"><div class="between bar"><h2>' +
     (short
       ? "交付跟进"
       : pages[p] + ' <small id="count" aria-live="polite"></small>') +
@@ -1029,18 +1110,18 @@ function listing(p, short = false) {
             )
           : "") +
         (p <= 3
-          ? '<select id="mode">' +
+          ? '<select class="tone-input" id="mode" aria-label="日期范围">' +
             opt("", "全部日期", periodMode) +
             ["日", "周", "月"]
               .map((v) => opt(v, "按" + v, periodMode))
               .join("") +
-            '</select><input type="date" id="date" value="' +
+            '</select><input class="tone-input" type="date" id="date" value="' +
             periodDay +
             '" ' +
             (!periodMode ? "disabled" : "") +
             ">"
           : "") +
-        '<input id="search" type="search" aria-label="搜索当前列表" placeholder="搜索当前列表" value="' +
+        '<input class="tone-input" id="search" type="search" aria-label="搜索当前列表" placeholder="搜索当前列表" value="' +
         esc(q) +
         '"></div>') +
     "</div>" +
@@ -1092,9 +1173,9 @@ function listing(p, short = false) {
   );
 }
 const field = (t, n, type = "text", v = "", extra = "") =>
-  "<label>" +
+  '<label class="tone-field">' +
   t +
-  '<input required name="' +
+  '<input class="tone-input" required name="' +
   n +
   '" type="' +
   type +
@@ -1104,9 +1185,9 @@ const field = (t, n, type = "text", v = "", extra = "") =>
   extra +
   "></label>";
 const select = (t, n, opts) =>
-  "<label>" +
+  '<label class="tone-field">' +
   t +
-  '<select required name="' +
+  '<select class="tone-input" required name="' +
   n +
   '">' +
   opts +
@@ -1134,13 +1215,41 @@ const info = (i) =>
   "</h3><p>" +
   esc(i.sku + " · " + i.site) +
   "</p></div>";
+function setupItemFilter() {
+  const input = $("#itemFilter");
+  const picker = modal.querySelector("select[name=idx]");
+  const items = Array.from(picker.options).slice(1);
+  input.oninput = () => {
+    const terms = input.value.trim().toLowerCase().split(/\s+/);
+    const matches = items.filter((item) =>
+      terms.every((term) => item.text.toLowerCase().includes(term)),
+    );
+    const value = picker.value;
+    picker.replaceChildren(picker.options[0], ...matches);
+    picker.value = matches.some((item) => item.value === value) ? value : "";
+    picker.options[0].text = matches.length ? "请选择物料" : "没有匹配的物料";
+    $("#matchCount").textContent = matches.length + " 项";
+  };
+  input.onkeydown = (event) => {
+    if (event.isComposing || !["ArrowDown", "Enter"].includes(event.key)) return;
+    event.preventDefault();
+    picker.focus();
+    picker.showPicker?.();
+  };
+}
 const choose = () =>
+  (s.items.length > 8
+    ? '<label class="tone-field"><span class="between">筛选物料<small id="matchCount" role="status">' +
+      s.items.length +
+      ' 项</small></span><input class="tone-input" type="search" id="itemFilter" placeholder="仓库、内部编码或名称" autocomplete="off"></label>'
+    : "") +
   select(
     "确认适用的仓库与内部编码",
     "idx",
-    s.items
-      .map((i, n) => opt(n, i.site + " / " + i.sku + " " + i.name))
-      .join(""),
+    '<option value="" disabled selected>请选择物料</option>' +
+      s.items
+        .map((i, n) => opt(n, i.site + " / " + i.sku + " " + i.name))
+        .join(""),
   );
 const ref = () => field("依据单号或说明", "ref");
 const owner = () => field("负责人", "owner", "text", s.user.name);
@@ -1394,7 +1503,7 @@ function command(type, id) {
     case "bom":
       return edit(
         info(i) +
-          '<label>同仓物料，每行填写「内部编码,单件用量」<textarea name="bom" rows="6">' +
+          '<label>同仓物料，每行填写「内部编码,单件用量」<textarea class="tone-textarea" name="bom" rows="6">' +
           esc(i.bom.map((m) => m.sku + "," + m.rate).join("\n")) +
           "</textarea></label>" +
           notice("保存将替换当前清单，影响全部未完成计划。留空将清除用料。"),
@@ -1542,7 +1651,7 @@ function inventoryStatus() {
   const differences = covered.filter((i) => i.erp.stock !== i.stock).length;
   const last = s.lastPull;
   return (
-    '<section class="box erp"><div class="between"><div class="row"><h2>金蝶库存</h2>' +
+    '<section class="tone-card box erp"><div class="between"><div class="row"><h2>金蝶库存</h2>' +
     (s.autoSync
       ? tag(
           last?.error ? "同步失败" : last ? "定时同步已开启" : "等待首次同步",
@@ -1730,6 +1839,21 @@ document.addEventListener("click", (e) => {
   const [t, ...rest] = el.dataset.a.split(":"),
     id = rest.join(":");
   switch (t) {
+    case "theme":
+      setView("theme", root.dataset.theme === "dark" ? "light" : "dark");
+      updateControls();
+      break;
+    case "density":
+      setView(
+        "toneDensity",
+        root.dataset.toneDensity === "compact" ? "default" : "compact",
+      );
+      updateControls();
+      break;
+    case "rail":
+      setView("rail", root.dataset.rail === "wide" ? "narrow" : "wide");
+      updateControls();
+      break;
     case "charts": {
       const key = chartKey();
       preferences[key] = chartsVisible() ? "hide" : "show";

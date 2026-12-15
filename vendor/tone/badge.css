@@ -1,0 +1,106 @@
+/* ==========================================================================
+ * Tone UI · Component Recipe: Badge (.tone-badge)
+ * Tone DOM Contract v1 — Iconic 1.5px Linear Stroke (Zero Pastel Pills, Zero Dots)
+ *   - Semantic tones (accent | info | success | warning | destructive | ai) and
+ *     iconic neutral badges (`data-iconic="true"`) stay 100% chromeless inline
+ *     (transparent ground, zero border) led by a 13px/14px 1.5px linear icon.
+ *   - Bare neutral metadata chips (`[data-tone="neutral"]` without `data-iconic`)
+ *     stay pure warm-sand monochrome (`--tone-bg-subtle` + 1px `--tone-border`).
+ *   - Exception-only hue discipline: only `warning` (icon) and `destructive`
+ *     (icon + ink) spend semantic color; all everyday states stay pure ink.
+ * ========================================================================== */
+
+.tone-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  min-height: 1.375rem;
+  padding: 0.125rem 0.5rem;
+  border: 1px solid var(--tone-border);
+  border-radius: var(--tone-radius-sm);
+  corner-shape: var(--tone-corner-shape, superellipse(1.75));
+  background-color: var(--tone-bg-subtle);
+  color: var(--tone-ink-secondary);
+  font-family: var(--tone-font-sans);
+  font-size: var(--tone-text-xs, 0.75rem);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.tone-badge[data-size="md"] {
+  min-height: 1.5rem;
+  font-size: var(--tone-text-sm, 0.8125rem);
+}
+
+.tone-badge[data-tone="neutral"]:not([data-iconic="true"]) {
+  background-color: var(--tone-bg-subtle);
+  color: var(--tone-ink-secondary);
+  border-color: var(--tone-border);
+}
+
+/* Chromeless Iconic 1.5px Inline Statuses (zero pastel wash, zero border, zero dot) */
+.tone-badge:is(
+  [data-iconic="true"],
+  [data-tone="accent"],
+  [data-tone="info"],
+  [data-tone="success"],
+  [data-tone="warning"],
+  [data-tone="destructive"],
+  [data-tone="ai"]
+) {
+  min-height: auto;
+  padding: 0;
+  gap: 0.3125rem;
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+  color: var(--tone-ink);
+}
+
+.tone-badge[data-tone="neutral"][data-iconic="true"] {
+  color: var(--tone-ink-secondary);
+}
+
+.tone-badge[data-tone="destructive"] {
+  color: var(--tone-danger-ink);
+}
+
+.tone-badge-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0.8125rem;
+  height: 0.8125rem;
+  flex-shrink: 0;
+  color: var(--tone-ink-secondary);
+}
+
+.tone-badge[data-size="md"] .tone-badge-icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.tone-badge-icon svg {
+  width: 100%;
+  height: 100%;
+  stroke-width: 1.5;
+}
+
+.tone-badge[data-tone="neutral"] .tone-badge-icon {
+  color: var(--tone-ink-muted);
+}
+
+.tone-badge[data-tone="accent"] .tone-badge-icon {
+  color: var(--tone-accent-ink);
+}
+
+.tone-badge[data-tone="warning"] .tone-badge-icon {
+  color: var(--tone-warning);
+}
+
+.tone-badge[data-tone="destructive"] .tone-badge-icon {
+  color: var(--tone-danger);
+}
