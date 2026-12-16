@@ -839,11 +839,42 @@ test("需求层级冲抵严格口径：确认包含才扣减，禁止负净需�
   apply(s, {
     type: "order",
     rows: [
-      { ...common, id: "FC-1", kind: "月度预测", qty: 10000, rawPeriod: "2027-01" },
-      { ...common, id: "PO-1", kind: "正式订单", qty: 8000, rawPeriod: "2027-01-10" },
-      { ...common, id: "WK-1", kind: "周滚动计划", qty: 2000, rawPeriod: "2027-W02" },
-      { ...common, id: "DY-1", kind: "每日要货", qty: 500, rawPeriod: "2027-01-12" },
-      { ...common, id: "PO-OTHER", part: "OEM-99999", kind: "正式订单", qty: 100, rawPeriod: "2027-01-10" },
+      {
+        ...common,
+        id: "FC-1",
+        kind: "月度预测",
+        qty: 10000,
+        rawPeriod: "2027-01",
+      },
+      {
+        ...common,
+        id: "PO-1",
+        kind: "正式订单",
+        qty: 8000,
+        rawPeriod: "2027-01-10",
+      },
+      {
+        ...common,
+        id: "WK-1",
+        kind: "周滚动计划",
+        qty: 2000,
+        rawPeriod: "2027-W02",
+      },
+      {
+        ...common,
+        id: "DY-1",
+        kind: "每日要货",
+        qty: 500,
+        rawPeriod: "2027-01-12",
+      },
+      {
+        ...common,
+        id: "PO-OTHER",
+        part: "OEM-99999",
+        kind: "正式订单",
+        qty: 100,
+        rawPeriod: "2027-01-10",
+      },
     ],
   });
   assert.throws(() =>
@@ -855,11 +886,35 @@ test("需求层级冲抵严格口径：确认包含才扣减，禁止负净需�
       qty: 100,
     }),
   );
-  apply(s, { type: "offsetDemand", id: "OF-1", parentId: "FC-1", childId: "PO-1", qty: 8000 });
-  apply(s, { type: "offsetDemand", id: "OF-2", parentId: "PO-1", childId: "WK-1", qty: 2000 });
-  apply(s, { type: "offsetDemand", id: "OF-3", parentId: "WK-1", childId: "DY-1", qty: 500 });
+  apply(s, {
+    type: "offsetDemand",
+    id: "OF-1",
+    parentId: "FC-1",
+    childId: "PO-1",
+    qty: 8000,
+  });
+  apply(s, {
+    type: "offsetDemand",
+    id: "OF-2",
+    parentId: "PO-1",
+    childId: "WK-1",
+    qty: 2000,
+  });
+  apply(s, {
+    type: "offsetDemand",
+    id: "OF-3",
+    parentId: "WK-1",
+    childId: "DY-1",
+    qty: 500,
+  });
   assert.throws(() =>
-    apply(s, { type: "offsetDemand", id: "OF-OVER", parentId: "FC-1", childId: "WK-1", qty: 2001 }),
+    apply(s, {
+      type: "offsetDemand",
+      id: "OF-OVER",
+      parentId: "FC-1",
+      childId: "WK-1",
+      qty: 2001,
+    }),
   );
   const byId = new Map(analyze(s).orders.map((o) => [o.id, o]));
   assert.equal(byId.get("FC-1").netQty, 2000);

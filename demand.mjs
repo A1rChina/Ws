@@ -61,7 +61,12 @@ export function parsePeriod(raw) {
     ensure(m >= 1 && m <= 12, "月份无效：" + v);
     const start = `${v}-01`;
     const end = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
-    return { granularity: "month", rawPeriod: v, period: start, periodEnd: end };
+    return {
+      granularity: "month",
+      rawPeriod: v,
+      period: start,
+      periodEnd: end,
+    };
   }
   const weekMatch = /^(\d{4})-[Ww](\d{2})$/.exec(v);
   if (weekMatch) {
@@ -146,13 +151,7 @@ export function matchMappings(s, o, atDate = o.period) {
 }
 
 function compositeKey(customer, customerSite, kind, part, rawPeriod) {
-  return JSON.stringify([
-    customer,
-    customerSite || "",
-    kind,
-    part,
-    rawPeriod,
-  ]);
+  return JSON.stringify([customer, customerSite || "", kind, part, rawPeriod]);
 }
 
 function isCompositeKind(kind) {
@@ -213,7 +212,13 @@ function assessDownstreamImpact(s, order, nextQty, isCancel) {
 
 export function previewDemandImport(
   s,
-  { rows, mode = "incremental", source = "CSV导入", ref = "需求导入", scope = null },
+  {
+    rows,
+    mode = "incremental",
+    source = "CSV导入",
+    ref = "需求导入",
+    scope = null,
+  },
 ) {
   ensure(
     Array.isArray(rows) && rows.length && rows.length <= 500,
@@ -702,8 +707,7 @@ export function applyDemandAction(s, a, user) {
         const line = rev.lines.find((l) => l.orderId === o.id);
         if (line) {
           line.applied = decision === "apply";
-          line.conflict =
-            decision === "apply" ? "" : "已驳回：" + reason;
+          line.conflict = decision === "apply" ? "" : "已驳回：" + reason;
         }
         const hasPending = s.orders.some(
           (x) => x.pendingChange?.revId === rev.id,
@@ -885,8 +889,7 @@ export function analyzeDemands(s) {
     const o = normalizeOrder(raw);
     const stats = batchSums.get(o.id) || { planned: 0, sent: 0, received: 0 };
     const allocated = stats.planned;
-    const balance =
-      o.status === "已取消" ? 0 : Math.max(0, o.qty - allocated);
+    const balance = o.status === "已取消" ? 0 : Math.max(0, o.qty - allocated);
     const offsetOut = offsetsOut.get(o.id) || 0;
     const offsetIn = offsetsIn.get(o.id) || 0;
     const netQty = o.status === "已取消" ? 0 : Math.max(0, o.qty - offsetOut);

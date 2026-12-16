@@ -434,10 +434,14 @@ function within(dt, end = dt) {
   const start = dt.slice(0, 10),
     finish = (end || dt).slice(0, 10);
   if (periodMode === "月")
-    return start <= periodDay.slice(0, 7) + "-31" && finish >= periodDay.slice(0, 7) + "-01";
+    return (
+      start <= periodDay.slice(0, 7) + "-31" &&
+      finish >= periodDay.slice(0, 7) + "-01"
+    );
   if (periodMode === "日") return start <= periodDay && finish >= periodDay;
   const monMs =
-    Date.parse(periodDay) - ((new Date(periodDay).getUTCDay() + 6) % 7) * 86400000;
+    Date.parse(periodDay) -
+    ((new Date(periodDay).getUTCDay() + 6) % 7) * 86400000;
   const mon = new Date(monMs).toISOString().slice(0, 10);
   const sun = new Date(monMs + 6 * 86400000).toISOString().slice(0, 10);
   return start <= sun && finish >= mon;
@@ -509,7 +513,12 @@ function calculate() {
       "red",
       ShieldAlert,
       "需求变更待确认",
-      o.id + " · " + o.pendingChange.op + "至 " + fmt(o.pendingChange.qty) + " 件",
+      o.id +
+        " · " +
+        o.pendingChange.op +
+        "至 " +
+        fmt(o.pendingChange.qty) +
+        " 件",
       "demand:" + o.id,
     );
   for (const o of d.orders.filter(
@@ -1055,14 +1064,16 @@ function listing(p, short = false) {
           : tag("生效中", "green");
     const mappingText = (o) =>
       o.deliverableMappings.length
-        ? esc(
+        ? "<small>" +
+          esc(
             o.deliverableMappings[0].sku +
               " · " +
-              o.deliverableMappings[0].site,
+              o.deliverableMappings[0].site +
+              (o.deliverableMappings.length > 1
+                ? " 等 " + o.deliverableMappings.length + " 方案"
+                : ""),
           ) +
-          (o.deliverableMappings.length > 1
-            ? "<small>共 " + o.deliverableMappings.length + " 方案</small>"
-            : "")
+          "</small>"
         : "<small>待映射编码</small>";
     if (demandTab === "net") {
       heads = "客户与件号 类型 原始期间 有效数量 已冲抵 归属上级 净未转单 状态";
@@ -1086,7 +1097,10 @@ function listing(p, short = false) {
             [kinds[1], kinds[0], kinds[2], kinds[3]].indexOf(o.kind) + 1;
           rows.push([
             "demand:" + o.id,
-            esc(o.customer + " · " + o.part) + "<small>" + esc(o.id) + "</small>",
+            esc(o.customer + " · " + o.part) +
+              "<small>" +
+              esc(o.id) +
+              "</small>",
             tag(o.kind, o.kind === kinds[0] ? "purple" : "blue"),
             esc(o.rawPeriod),
             fmt(o.qty),
@@ -1121,7 +1135,9 @@ function listing(p, short = false) {
             esc(o.source) +
             "</small>",
           esc(o.customer) +
-            (o.customerSite ? "<small>" + esc(o.customerSite) + "</small>" : ""),
+            (o.customerSite
+              ? "<small>" + esc(o.customerSite) + "</small>"
+              : ""),
           esc(o.part) + mappingText(o),
           esc(o.rawPeriod) +
             (o.rawPeriod !== o.period
@@ -1232,56 +1248,14 @@ function listing(p, short = false) {
   return (
     (p === 5 ? inventoryStatus() : "") +
     '<section class="tone-card box table"><div class="between bar"><h2>' +
-    (p === 1 && !short
-      ? '<div class="tabs">' +
-        [
-          ["", "全部需求", orders.length],
-          ["net", "净需求与冲抵", null],
-          [
-            "conflict",
-            "待确认冲突",
-            orders.filter((o) => o.pendingChange).length,
-          ],
-        ]
-          .map(([k, label, count]) =>
-            btn(
-              label + (count !== null ? " <b>" + count + "</b>" : ""),
-              "demandTab:" + k,
-              demandTab === k ? "selected" : "",
-            ),
-          )
-          .join("") +
-        "</div>"
-      : "") +
     (short
       ? "交付跟进"
       : pages[p] + ' <small id="count" aria-live="polite"></small>') +
     "</h2>" +
-    (p === 1 && !short
-      ? '<div class="tabs">' +
-        [
-          ["", "全部需求", orders.length],
-          ["net", "净需求与冲抵", null],
-          [
-            "conflict",
-            "待确认冲突",
-            orders.filter((o) => o.pendingChange).length,
-          ],
-        ]
-          .map(([k, label, count]) =>
-            btn(
-              label + (count !== null ? " <b>" + count + "</b>" : ""),
-              "demandTab:" + k,
-              demandTab === k ? "selected" : "",
-            ),
-          )
-          .join("") +
-        "</div>"
-      : "") +
     (short
       ? btn("查看全部 " + icon(ArrowRight, 15), "go:2", "flat")
       : '<div class="row">' +
-        (focusLabel
+        (focusLabel && (p !== 1 || !demandTab)
           ? btn(
               focusLabel + (filter ? icon(X, 14) : ""),
               "toggle",
@@ -1353,8 +1327,7 @@ function listing(p, short = false) {
     rows
       .map((row) => {
         const [a, ...restCells] = row;
-        const rowClass =
-          p === 1 && demandTab === "net" ? restCells.pop() : "";
+        const rowClass = p === 1 && demandTab === "net" ? restCells.pop() : "";
         return (
           "<tr " +
           (rowClass ? 'class="' + rowClass + '" ' : "") +
@@ -1373,33 +1346,14 @@ function listing(p, short = false) {
       })
       .join("") +
     "</tbody></table>" +
-    (p === 1 && !short
-      ? '<div class="tabs">' +
-        [
-          ["", "全部需求", orders.length],
-          ["net", "净需求与冲抵", null],
-          [
-            "conflict",
-            "待确认冲突",
-            orders.filter((o) => o.pendingChange).length,
-          ],
-        ]
-          .map(([k, label, count]) =>
-            btn(
-              label + (count !== null ? " <b>" + count + "</b>" : ""),
-              "demandTab:" + k,
-              demandTab === k ? "selected" : "",
-            ),
-          )
-          .join("") +
-        "</div>"
-      : "") +
     (short
       ? rows.length
         ? ""
         : '<div class="empty">当前分类暂无批次</div>'
-      : '<div id="noResults" class="empty">暂无匹配记录' +
-        btn("重置筛选", "reset", "flat") +
+      : '<div id="noResults" class="empty">' +
+        (rows.length || filter || periodMode || demandKind
+          ? "暂无匹配记录" + btn("重置筛选", "reset", "flat")
+          : "当前暂无数据") +
         "</div>") +
     "</div></section>"
   );
@@ -1475,7 +1429,8 @@ function setupItemFilter() {
     $("#matchCount").textContent = matches.length + " 项";
   };
   input.onkeydown = (event) => {
-    if (event.isComposing || !["ArrowDown", "Enter"].includes(event.key)) return;
+    if (event.isComposing || !["ArrowDown", "Enter"].includes(event.key))
+      return;
     event.preventDefault();
     picker.focus();
     picker.showPicker?.();
@@ -1485,7 +1440,11 @@ const choose = (mappings = [], selectedIdx = -1) => {
   const rank = new Map();
   mappings.forEach((m, index) => rank.set(key(m.site, m.sku), { m, index }));
   const sorted = s.items
-    .map((item, idx) => ({ item, idx, match: rank.get(key(item.site, item.sku)) }))
+    .map((item, idx) => ({
+      item,
+      idx,
+      match: rank.get(key(item.site, item.sku)),
+    }))
     .sort((a, b) => {
       if (Boolean(a.match) !== Boolean(b.match)) return a.match ? -1 : 1;
       if (a.match && b.match) return a.match.index - b.match.index;
@@ -1626,9 +1585,17 @@ function command(type, id) {
                   ? "（" + o.period + " ~ " + o.periodEnd + "）"
                   : ""),
             ],
-            ["有效数量 / 净未转单", fmt(o.qty) + " / " + fmt(o.netQty) + " " + o.unit],
+            [
+              "有效数量 / 净未转单",
+              fmt(o.qty) + " / " + fmt(o.netQty) + " " + o.unit,
+            ],
             ...(o.kind === kinds[0]
-              ? [["已分批 / 剩余可分", fmt(o.allocated) + " / " + fmt(o.balance) + " " + o.unit]]
+              ? [
+                  [
+                    "已分批 / 剩余可分",
+                    fmt(o.allocated) + " / " + fmt(o.balance) + " " + o.unit,
+                  ],
+                ]
               : []),
             ...(o.dest ? [["默认收货点", o.dest]] : []),
             ["负责人", o.owner],
@@ -1787,7 +1754,9 @@ function command(type, id) {
       return edit(
         notice(
           "下级需求：" +
-            esc(o.id + " · " + o.kind + " · 剩余未绑定 " + fmt(maxChild) + " 件"),
+            esc(
+              o.id + " · " + o.kind + " · 剩余未绑定 " + fmt(maxChild) + " 件",
+            ),
         ) +
           idField("冲抵编号", "OF") +
           select(
@@ -1820,24 +1789,61 @@ function command(type, id) {
       return edit(
         idField("映射编号", "PM").replace(
           'value="' + esc("PM-" + Date.now().toString().slice(-7)) + '"',
-          'value="' + esc(editing?.id || "PM-" + Date.now().toString().slice(-7)) + '"',
+          'value="' +
+            esc(editing?.id || "PM-" + Date.now().toString().slice(-7)) +
+            '"',
         ) +
           pair(
-            field("客户（* 表示通用）", "customer", "text", editing?.customer || ""),
-            optField("客户基地（可选）", "customerSite", "text", editing?.customerSite || ""),
+            field(
+              "客户（* 表示通用）",
+              "customer",
+              "text",
+              editing?.customer || "",
+            ),
+            optField(
+              "客户基地（可选）",
+              "customerSite",
+              "text",
+              editing?.customerSite || "",
+            ),
           ) +
           pair(
             field("客户件号", "part", "text", editing?.part || ""),
-            field("工程方案/版本", "scheme", "text", editing?.scheme || "量产主方案 V1"),
+            field(
+              "工程方案/版本",
+              "scheme",
+              "text",
+              editing?.scheme || "量产主方案 V1",
+            ),
           ) +
           choose([], selectedIdx) +
           pair(
-            number("推荐优先级（1 最高）", "priority", editing?.priority ?? 1, 1),
-            optField("批准依据 / ECN 单号", "approvalRef", "text", editing?.approvalRef || ""),
+            number(
+              "推荐优先级（1 最高）",
+              "priority",
+              editing?.priority ?? 1,
+              1,
+            ),
+            optField(
+              "批准依据 / ECN 单号",
+              "approvalRef",
+              "text",
+              editing?.approvalRef || "",
+            ),
           ) +
           pair(
-            optField("生效起始日", "effectiveFrom", "date", editing?.effectiveFrom || ""),
-            optField("生效截止日（空为长期）", "effectiveTo", "date", editing?.effectiveTo || ""),
+            optField(
+              "生效起始日",
+              "effectiveFrom",
+              "date",
+              editing?.effectiveFrom || "",
+            ),
+            optField(
+              "生效截止日（空为长期）",
+              "effectiveTo",
+              "date",
+              editing?.effectiveTo || "",
+            ),
           ) +
           '<label class="check"><input type="checkbox" name="canDeliver" ' +
           ((editing ? editing.canDeliver : true) ? "checked" : "") +
@@ -2349,7 +2355,11 @@ function openDemandImport() {
       '<div id="scopeFields" hidden>' +
       pair(
         optField("覆盖客户（全量必填）", "scopeCustomer"),
-        select("覆盖需求类型", "scopeKind", kinds.map((k) => opt(k, k)).join("")),
+        select(
+          "覆盖需求类型",
+          "scopeKind",
+          kinds.map((k) => opt(k, k)).join(""),
+        ),
       ) +
       pair(
         optField("覆盖起日", "scopeFrom", "date", day(-30)),
@@ -2393,7 +2403,12 @@ function openDemandImport() {
       show(
         "核对需求版本差异",
         detail(
-          ["来源 / 模式", preview.source + " · " + (preview.mode === "full_snapshot" ? "全量覆盖" : "增量变更")],
+          [
+            "来源 / 模式",
+            preview.source +
+              " · " +
+              (preview.mode === "full_snapshot" ? "全量覆盖" : "增量变更"),
+          ],
           [
             "新增 / 增量 / 减量 / 清零 / 取消",
             [
@@ -2404,7 +2419,10 @@ function openDemandImport() {
               summary.cancelled,
             ].join(" / "),
           ],
-          ["不变 / 冲突待确认", summary.unchanged + " / " + summary.pendingConfirm],
+          [
+            "不变 / 冲突待确认",
+            summary.unchanged + " / " + summary.pendingConfirm,
+          ],
         ) +
           (impactedPlans || impactedLongLead
             ? '<div class="notice warn">关联下游提醒：涉及 ' +
@@ -2439,7 +2457,9 @@ function openDemandImport() {
                 "</td><td>" +
                 esc(
                   l.conflicts.join("；") ||
-                    (l.missingFromSnapshot ? "全量未覆盖，将转入待确认取消" : "—"),
+                    (l.missingFromSnapshot
+                      ? "全量未覆盖，将转入待确认取消"
+                      : "—"),
                 ) +
                 "</td></tr>",
             )
@@ -2534,7 +2554,9 @@ function openMappings() {
               (m) =>
                 "<tr><td>" +
                 esc(m.customer + " · " + m.part) +
-                (m.customerSite ? "<small>" + esc(m.customerSite) + "</small>" : "") +
+                (m.customerSite
+                  ? "<small>" + esc(m.customerSite) + "</small>"
+                  : "") +
                 "</td><td>" +
                 esc(m.site + " / " + m.sku) +
                 "</td><td>" +
@@ -2737,7 +2759,11 @@ document.addEventListener("click", (e) => {
     case "unlinkOffset":
       show(
         "解除需求冲抵",
-        notice("确认解除冲抵关系 " + esc(id) + "？解除后上下级将各自保留原始未冲抵数量。"),
+        notice(
+          "确认解除冲抵关系 " +
+            esc(id) +
+            "？解除后上下级将各自保留原始未冲抵数量。",
+        ),
         () => sync({ type: "offsetDemand", op: "unlink", id }),
         "确认解除",
       );
@@ -2750,7 +2776,13 @@ document.addEventListener("click", (e) => {
           t === "confirmApply"
             ? "确认后将以新版数量和期间替换当前有效需求。"
             : "驳回后将保留当前有效需求，清除待确认记录。",
-        ) + optField("处理说明", "note", "text", t === "confirmApply" ? "跟单确认" : "保留原版"),
+        ) +
+          optField(
+            "处理说明",
+            "note",
+            "text",
+            t === "confirmApply" ? "跟单确认" : "保留原版",
+          ),
         (a) =>
           sync({
             type: "confirmDemand",
