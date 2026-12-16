@@ -1,4 +1,21 @@
 import { importInstant } from "./instant.mjs";
+import {
+  kinds,
+  demandSources,
+  ensureDemandCollections,
+  analyzeDemands,
+  applyDemandAction,
+  matchMappings,
+  parsePeriod,
+  previewDemandImport,
+} from "./demand.mjs";
+export {
+  kinds,
+  demandSources,
+  parsePeriod,
+  previewDemandImport,
+  matchMappings,
+};
 export const day = (n = 0) =>
   new Date(Date.now() + 28800000 + n * 86400000).toISOString().slice(0, 10);
 export const blank = () => ({
@@ -8,18 +25,28 @@ export const blank = () => ({
   batches: [],
   plans: [],
   logs: [],
+  demandRevisions: [],
+  partMappings: [],
+  demandOffsets: [],
 });
 export const rights = {
   仓库: ["instant", "importStock", "inventory", "count", "ship", "finish"],
-  技术: ["importStock", "item", "bom"],
+  技术: ["importStock", "item", "bom", "partMapping"],
   物料计划: ["lead"],
-  交付计划: ["order", "batch", "receive"],
+  交付计划: [
+    "order",
+    "importDemand",
+    "confirmDemand",
+    "offsetDemand",
+    "batch",
+    "reviseBatch",
+    "receive",
+  ],
   生产计划: ["plan", "revise"],
   只读: [],
 };
 export const can = (role, type) =>
   role === "管理员" || rights[role]?.includes(type);
-export const kinds = ["正式订单", "月度预测", "周滚动计划", "每日要货"];
 export const key = (site, sku) => JSON.stringify([site, sku]);
 export function sample() {
   const s = blank();
@@ -109,11 +136,156 @@ export function sample() {
   s.orders.push({
     id: "FC-101",
     customer: customers[0],
+    customerSite: customers[0] + "基地",
     part: "OEM-60201",
     qty: 4800,
     kind: kinds[1],
+    granularity: "month",
+    rawPeriod: day(30).slice(0, 7),
     period: day(30),
+    periodEnd: day(59),
     owner: "林晓",
+    source: "SRM",
+    rev: 1,
+    status: "生效中",
+  });
+  s.orders.push({
+    id: "WK-101",
+    customer: customers[0],
+    customerSite: customers[0] + "基地",
+    part: "OEM-60201",
+    qty: 1200,
+    kind: kinds[2],
+    granularity: "week",
+    rawPeriod: day(7),
+    period: day(7),
+    periodEnd: day(13),
+    owner: "林晓",
+    source: "SRM",
+    rev: 1,
+    status: "生效中",
+  });
+  s.orders.push({
+    id: "DY-101",
+    customer: customers[0],
+    customerSite: customers[0] + "基地",
+    part: "OEM-60201",
+    qty: 400,
+    kind: kinds[3],
+    granularity: "day",
+    rawPeriod: day(2),
+    period: day(2),
+    periodEnd: day(2),
+    owner: "林晓",
+    source: "微盘",
+    rev: 1,
+    status: "生效中",
+  });
+  customers.forEach((customer, idx) => {
+    for (let k = 0; k < 6; k++) {
+      const part = "OEM-" + (60201 + k);
+      const sku = code(k);
+      const primarySite = sites[k % 2];
+      s.partMappings.push({
+        id: `PM-${idx + 1}-${k + 1}`,
+        customer,
+        part,
+        customerSite: "",
+        site: primarySite,
+        sku,
+        scheme: "量产主方案 V2",
+        priority: 1,
+        canProduce: true,
+        canDeliver: true,
+        effectiveFrom: day(-30),
+        effectiveTo: "",
+        approvalRef: "ECN-2026-0" + (k + 1),
+        note: "默认交付主工厂方案",
+      });
+    }
+  });
+  s.partMappings.push({
+    id: "PM-ALT-01",
+    customer: customers[0],
+    part: "OEM-60201",
+    customerSite: "",
+    site: sites[2],
+    sku: code(0),
+    scheme: "三方仓备货消耗方案 V1",
+    priority: 2,
+    canProduce: false,
+    canDeliver: true,
+    effectiveFrom: day(-90),
+    effectiveTo: day(60),
+    approvalRef: "ECN-2026-00",
+    note: "仅消耗苏州三方仓已有库存，不可新增生产",
+  });
+  const firstPo = s.orders.find(
+    (o) =>
+      o.customer === customers[0] &&
+      o.part === "OEM-60201" &&
+      o.kind === kinds[0],
+  );
+  if (firstPo) {
+    s.demandOffsets.push({
+      id: "OF-101",
+      parentId: "FC-101",
+      childId: firstPo.id,
+      qty: Math.min(firstPo.qty, 4800),
+      confirmedBy: "林晓",
+      confirmedAt: new Date().toISOString(),
+      note: "月度预测转正式 PO 冲抵",
+    });
+  }
+  s.demandRevisions.push({
+    id: "DR-DEMO-001",
+    time: new Date().toISOString(),
+    user: "林晓",
+    source: "SRM",
+    ref: "SRM 月度滚动需求发布",
+    mode: "incremental",
+    scope: null,
+    state: "已生效",
+    summary: {
+      added: 3,
+      increased: 0,
+      decreased: 0,
+      adjusted: 0,
+      zeroed: 0,
+      cancelled: 0,
+      unchanged: 0,
+      conflicts: 0,
+      pendingConfirm: 0,
+    },
+    lines: [
+      {
+        orderId: "FC-101",
+        part: "OEM-60201",
+        rawPeriod: day(30).slice(0, 7),
+        prevQty: null,
+        nextQty: 4800,
+        action: "新增",
+        applied: true,
+      },
+      {
+        orderId: "WK-101",
+        part: "OEM-60201",
+        rawPeriod: day(7),
+        prevQty: null,
+        nextQty: 1200,
+        action: "新增",
+        applied: true,
+      },
+      {
+        orderId: "DY-101",
+        part: "OEM-60201",
+        rawPeriod: day(2),
+        prevQty: null,
+        nextQty: 400,
+        action: "新增",
+        applied: true,
+      },
+    ],
   });
   return s;
 }
@@ -145,6 +317,7 @@ function date(v) {
   return v;
 }
 export function analyze(s) {
+  ensureDemandCollections(s);
   const available = new Map(s.items.map((i) => [key(i.site, i.sku), i.stock]));
   const items = new Map(s.items.map((i) => [key(i.site, i.sku), i]));
   const allocate = (site, sku, qty) => {
@@ -153,17 +326,24 @@ export function analyze(s) {
     available.set(k, available.get(k) - amount);
     return amount;
   };
+  const orders = analyzeDemands(s);
+  const orderMap = new Map(orders.map((o) => [o.id, o]));
   // Actual stock only. Incoming production cannot be shipped until posted.
   const batches = [...s.batches]
     .sort((a, b) => a.when.localeCompare(b.when))
     .map((b) => {
-      const o = s.orders.find((o) => o.id === b.po),
+      const o = orderMap.get(b.po),
         ready = allocate(b.site, b.sku, b.qty - b.sent);
+      const matchedMapping = o?.mappings?.find(
+        (m) => m.site === b.site && m.sku === b.sku,
+      );
       return {
         ...b,
         ready,
         gap: b.qty - b.sent - ready,
         order: o,
+        mappingValid:
+          !o?.mappings?.length || Boolean(matchedMapping?.deliverable),
         late:
           b.received < b.qty &&
           b.when < new Date(Date.now() + 28800000).toISOString().slice(0, 16),
@@ -185,12 +365,6 @@ export function analyze(s) {
       });
       return { ...p, item, left, ready, parts };
     });
-  const orders = s.orders.map((o) => ({
-    ...o,
-    balance:
-      o.qty -
-      s.batches.filter((b) => b.po === o.id).reduce((n, b) => n + b.qty, 0),
-  }));
   return { orders, plans, batches, available };
 }
 export function previewStock(s, { rows, updateExisting, ref }, role) {
@@ -380,30 +554,19 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
       i.stock = a.stock;
       break;
     }
-    case "order": {
-      ensure(
-        Array.isArray(a.rows) && a.rows.length && a.rows.length <= 500,
-        "每批支持 1–500 条需求",
-      );
-      for (const r of a.rows) {
-        ensure(kinds.includes(r.kind), "未知需求类型");
-        s.orders.unshift({
-          id: unique(s.orders, r.id),
-          kind: r.kind,
-          part: word(r.part),
-          customer: word(r.customer),
-          qty: num(r.qty),
-          period: date(r.period),
-          owner: word(r.owner),
-        });
-      }
-      note = a.rows.map((r) => r.id).join("、");
+    case "order":
+    case "importDemand":
+    case "confirmDemand":
+    case "partMapping":
+    case "offsetDemand":
+    case "reviseBatch":
+      note = applyDemandAction(s, a, user);
       break;
-    }
     case "batch": {
       const o = analyze(s).orders.find((o) => o.id === a.po);
+      ensure(o && o.status !== "已取消", "需求已取消或不存在");
       ensure(
-        o?.kind === kinds[0] && num(a.qty) <= o.balance,
+        o.kind === kinds[0] && num(a.qty) <= o.balance,
         "超过正式订单行剩余数量",
       );
       ensure(
@@ -412,6 +575,15 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
       );
       date(a.when.slice(0, 10));
       item(a.site, a.sku);
+      if (o.mappings?.length) {
+        const mapping = o.mappings.find(
+          (m) => m.site === a.site && m.sku === a.sku,
+        );
+        ensure(
+          !mapping || mapping.deliverable,
+          "该内部编码版本当前不可交付或已过有效期",
+        );
+      }
       s.batches.push({
         id: unique(s.batches, a.id),
         po: a.po,

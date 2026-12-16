@@ -882,6 +882,35 @@ input[type="file"] {
 .notice .between {
   padding: 5px 0;
 }
+.notice.warn {
+  border: 1px solid var(--tone-warning);
+  background: var(--tone-warning-soft);
+  color: var(--ink);
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+.tier-1 td:first-child {
+  padding-left: var(--pad);
+}
+.tier-2 td:first-child {
+  padding-left: calc(var(--pad) + 18px);
+}
+.tier-3 td:first-child {
+  padding-left: calc(var(--pad) + 34px);
+}
+.tier-4 td:first-child {
+  padding-left: calc(var(--pad) + 50px);
+}
 .notice b {
   font-weight: 550;
   text-align: right;
