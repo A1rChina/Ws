@@ -6,9 +6,9 @@ import {
   blank,
   can,
   day,
+  demandSources,
   monthKey,
   parsePeriod,
-  previewDemandImport,
   sample,
 } from "./domain.mjs";
 function fixture() {
@@ -148,9 +148,10 @@ test("三个计划岗位的写权限相互独立", () => {
     物料计划: ["lead"],
     交付计划: [
       "order",
-      "importDemand",
+      "reviseDemand",
       "confirmDemand",
       "offsetDemand",
+      "customerInfo",
       "batch",
       "reviseBatch",
       "receive",
@@ -686,7 +687,8 @@ test("原始期间粒度解析：支持日、ISO周、月并拒绝对错周次",
   assert.throws(() => parsePeriod("2027-W53"));
 });
 
-test("需求版本导入：区分增量与全量覆盖、零值清零与待确认取消", () => {
+test("人工录入与需求变更：仅限 SRM/邮件来源、增量/清零/取消与版本留痕", () => {
+  assert.deepEqual(demandSources, ["SRM", "邮件"]);
   const s = blank();
   const baseRow = {
     id: "FC-2027-01",
@@ -696,13 +698,21 @@ test("需求版本导入：区分增量与全量覆盖、零值清零与待确�
     part: "OEM-001",
     qty: 1000,
     rawPeriod: "2027-01",
+    source: "SRM",
     owner: "林晓",
   };
+  for (const badSource of ["手工", "CSV导入", "微盘", "金蝶"]) {
+    assert.throws(
+      () =>
+        apply(s, {
+          type: "order",
+          rows: [{ ...baseRow, source: badSource }],
+        }),
+      /来源/,
+    );
+  }
   apply(s, {
-    type: "importDemand",
-    mode: "incremental",
-    source: "SRM",
-    ref: "1月首版预测",
+    type: "order",
     rows: [
       baseRow,
       {
@@ -710,22 +720,28 @@ test("需求版本导入：区分增量与全量覆盖、零值清零与待确�
         id: "FC-2027-02",
         part: "OEM-002",
         qty: 600,
+        source: "邮件",
       },
     ],
   });
   assert.equal(s.orders.length, 2);
+  assert.equal(s.demandRevisions[0].mode, "manual");
   assert.equal(s.demandRevisions[0].summary.added, 2);
 
-  // 增量更新：不传 id 时按复合键匹配并增量更新 OEM-001、显式清零 OEM-002
+  // 人工变更：增量更新 OEM-001、显式清零 OEM-002、再取消 OEM-002
   apply(s, {
-    type: "importDemand",
-    mode: "incremental",
+    type: "reviseDemand",
+    id: "FC-2027-01",
+    qty: 1200,
     source: "SRM",
-    ref: "1月增量调整",
-    rows: [
-      { ...baseRow, id: "", qty: 1200 },
-      { ...baseRow, id: "", part: "OEM-002", qty: 0 },
-    ],
+    ref: "SRM 上调1月预测",
+  });
+  apply(s, {
+    type: "reviseDemand",
+    id: "FC-2027-02",
+    qty: 0,
+    source: "邮件",
+    ref: "客户邮件暂清零",
   });
   const o1 = s.orders.find((o) => o.id === "FC-2027-01");
   const o2 = s.orders.find((o) => o.id === "FC-2027-02");
@@ -733,28 +749,12 @@ test("需求版本导入：区分增量与全量覆盖、零值清零与待确�
   assert.equal(o1.rev, 2);
   assert.equal(o2.qty, 0);
 
-  // 全量覆盖：范围内缺失的行先进入待确认取消，不直接自动删除
   apply(s, {
-    type: "importDemand",
-    mode: "full_snapshot",
-    source: "SRM",
-    ref: "1月全量覆盖",
-    scope: {
-      customer: "星海汽车",
-      kind: "月度预测",
-      from: "2027-01-01",
-      to: "2027-01-31",
-    },
-    rows: [{ ...baseRow, id: "", qty: 1300 }],
-  });
-  const o2After = s.orders.find((o) => o.id === "FC-2027-02");
-  assert.equal(o2After.status, "待确认变更");
-  assert.equal(o2After.pendingChange.op, "取消");
-  apply(s, {
-    type: "confirmDemand",
+    type: "reviseDemand",
     id: "FC-2027-02",
-    decision: "apply",
-    note: "确认取消旧件号预测",
+    cancel: true,
+    source: "邮件",
+    ref: "客户邮件确认取消旧件号预测",
   });
   assert.equal(s.orders.find((o) => o.id === "FC-2027-02").status, "已取消");
 });
@@ -771,6 +771,7 @@ test("正式订单减量冲突阻断与调整批次后确认生效", () => {
         part: "OEM-A",
         qty: 100,
         rawPeriod: day(5),
+        source: "SRM",
         owner: "林晓",
       },
     ],
@@ -788,23 +789,13 @@ test("正式订单减量冲突阻断与调整批次后确认生效", () => {
   apply(s, { type: "finish", id: "A", qty: 30, ref: "完工" });
   apply(s, { type: "ship", id: "DL-1", qty: 30, ref: "发货" });
 
-  // 缩减至 60（低于已分批 80），暂存待确认，不能直接生效
+  // 人工缩减至 60（低于已分批 80），暂存待确认，不能直接生效
   apply(s, {
-    type: "importDemand",
-    mode: "incremental",
+    type: "reviseDemand",
+    id: "PO-100",
+    qty: 60,
     source: "邮件",
     ref: "客户减量通知",
-    rows: [
-      {
-        id: "PO-100",
-        kind: "正式订单",
-        customer: "星海汽车",
-        part: "OEM-A",
-        qty: 60,
-        rawPeriod: day(5),
-        owner: "林晓",
-      },
-    ],
   });
   const po = s.orders.find((o) => o.id === "PO-100");
   assert.equal(po.qty, 100);
@@ -1001,45 +992,19 @@ test("一件多码与版本管控：可交付状态校验与角色隔离", () =>
     when: day(3) + "T09:00",
     dest: "总装仓",
   });
-  const preview = previewDemandImport(s, {
-    mode: "incremental",
-    source: "CSV导入",
-    ref: "测试预览",
-    rows: [
-      {
-        id: "PO-MAP",
-        kind: "正式订单",
-        customer: "星海汽车",
-        part: "OEM-MAP",
-        qty: 5,
-        rawPeriod: day(3),
-        owner: "林晓",
-      },
-    ],
+  apply(s, {
+    type: "reviseDemand",
+    id: "PO-MAP",
+    qty: 5,
+    source: "邮件",
+    ref: "测试减量冲突",
   });
-  assert.equal(preview.summary.conflicts, 1);
-});
-
-import { demandTemplate, parseDemandCsv } from "./demand-csv.mjs";
-test("需求 CSV 解析同时兼容新版 11 列与旧版 7 列模板", () => {
-  const rows = parseDemandCsv(demandTemplate("2027-W03"));
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].rawPeriod, "2027-W03");
-  assert.equal(rows[0].qty, 200);
-  const legacyCsv =
-    "需求编号,类型,客户,客户件号,数量,日期,负责人\nPO-OLD-1,正式订单,旧客户,OEM-9,50,2027-02-01,张三\n";
-  const legacyRows = parseDemandCsv(legacyCsv);
-  assert.equal(legacyRows[0].id, "PO-OLD-1");
-  assert.equal(legacyRows[0].rawPeriod, "2027-02-01");
-  assert.throws(() => parseDemandCsv("错误表头\n1,2,3"));
+  assert.equal(s.orders.find((o) => o.id === "PO-MAP").status, "待确认变更");
 });
 
 test("当月正式订单与未来3月预测模式：期间校验、防重、待确认禁拆批及冲抵方向校验", () => {
   const s = fixture();
   const m1 = monthKey(1);
-  const m3 = monthKey(3);
-  const m1Span = parsePeriod(m1);
-  const m3Span = parsePeriod(m3);
 
   // 1. 期间粒度须匹配需求类型
   for (const bad of [
@@ -1059,6 +1024,7 @@ test("当月正式订单与未来3月预测模式：期间校验、防重、待�
               customer: "星海汽车",
               part: "OEM-001",
               qty: 100,
+              source: "SRM",
               owner: "林晓",
             },
           ],
@@ -1067,7 +1033,7 @@ test("当月正式订单与未来3月预测模式：期间校验、防重、待�
     );
   }
 
-  // 2. 防止同一客户+件号+月份的月度预测重复建档
+  // 2. 防止同一客户+件号+月份的月度预测重复建档（新增与改期均校验）
   apply(s, {
     type: "order",
     rows: [
@@ -1078,6 +1044,17 @@ test("当月正式订单与未来3月预测模式：期间校验、防重、待�
         part: "OEM-001",
         qty: 500,
         rawPeriod: m1,
+        source: "SRM",
+        owner: "林晓",
+      },
+      {
+        id: "FC-M2",
+        kind: "月度预测",
+        customer: "星海汽车",
+        part: "OEM-001",
+        qty: 600,
+        rawPeriod: monthKey(2),
+        source: "邮件",
         owner: "林晓",
       },
       {
@@ -1087,6 +1064,7 @@ test("当月正式订单与未来3月预测模式：期间校验、防重、待�
         part: "OEM-001",
         qty: 200,
         rawPeriod: day(),
+        source: "SRM",
         owner: "林晓",
       },
     ],
@@ -1103,6 +1081,7 @@ test("当月正式订单与未来3月预测模式：期间校验、防重、待�
             part: "OEM-001",
             qty: 300,
             rawPeriod: m1,
+            source: "SRM",
             owner: "林晓",
           },
         ],
@@ -1111,54 +1090,18 @@ test("当月正式订单与未来3月预测模式：期间校验、防重、待�
   );
   assert.throws(
     () =>
-      previewDemandImport(s, {
-        mode: "incremental",
-        source: "SRM",
-        ref: "冲突编号导入",
-        rows: [
-          {
-            id: "FC-M1-OTHER",
-            kind: "月度预测",
-            customer: "星海汽车",
-            part: "OEM-001",
-            qty: 600,
-            rawPeriod: m1,
-            owner: "林晓",
-          },
-        ],
+      apply(s, {
+        type: "reviseDemand",
+        id: "FC-M2",
+        qty: 600,
+        rawPeriod: m1,
+        source: "邮件",
+        ref: "尝试调整到已有预测月份",
       }),
     /已存在同客户/,
   );
 
-  // 3. 全量覆盖月度预测须按完整月份覆盖
-  assert.throws(
-    () =>
-      previewDemandImport(s, {
-        mode: "full_snapshot",
-        source: "SRM",
-        ref: "不完整月末范围",
-        scope: {
-          customer: "星海汽车",
-          kind: "月度预测",
-          from: m1Span.period,
-          to: m3Span.period,
-        },
-        rows: [
-          {
-            id: "",
-            kind: "月度预测",
-            customer: "星海汽车",
-            part: "OEM-001",
-            qty: 600,
-            rawPeriod: m3,
-            owner: "林晓",
-          },
-        ],
-      }),
-    /完整月份/,
-  );
-
-  // 4. 禁止反向冲抵（正式订单不能作为月度预测的上级）
+  // 3. 禁止反向冲抵（正式订单不能作为月度预测的上级）
   assert.throws(
     () =>
       apply(s, {
@@ -1171,7 +1114,7 @@ test("当月正式订单与未来3月预测模式：期间校验、防重、待�
     /冲抵方向/,
   );
 
-  // 5. 正式订单存在待确认变更时禁止分解至交付计划，确认/驳回后恢复拆批
+  // 4. 正式订单存在待确认变更时禁止分解至交付计划，确认/驳回后恢复拆批
   apply(s, {
     type: "batch",
     id: "DL-CUR-1",
@@ -1183,21 +1126,11 @@ test("当月正式订单与未来3月预测模式：期间校验、防重、待�
     dest: "总装仓",
   });
   apply(s, {
-    type: "importDemand",
-    mode: "incremental",
+    type: "reviseDemand",
+    id: "PO-CUR",
+    qty: 40,
     source: "邮件",
     ref: "客户减量待核",
-    rows: [
-      {
-        id: "PO-CUR",
-        kind: "正式订单",
-        customer: "星海汽车",
-        part: "OEM-001",
-        qty: 40,
-        rawPeriod: day(),
-        owner: "林晓",
-      },
-    ],
   });
   assert.throws(
     () =>
@@ -1230,12 +1163,65 @@ test("当月正式订单与未来3月预测模式：期间校验、防重、待�
     dest: "总装仓",
   });
 
-  // 6. 演示数据包含未来3个月预测且均符合格式分析
+  // 5. 演示数据包含未来3个月预测且所有需求来源均为 SRM 或邮件
   const demo = sample();
-  const forecasts = analyze(demo).orders.filter((x) => x.kind === "月度预测");
+  assert.ok(demo.customerInfos.length > 0);
+  const analyzed = analyze(demo).orders;
+  assert.ok(analyzed.every((x) => demandSources.includes(x.source)));
+  const forecasts = analyzed.filter((x) => x.kind === "月度预测");
   assert.equal(forecasts.length, 3);
   assert.deepEqual(
     forecasts.map((x) => x.rawPeriod),
     [monthKey(1), monthKey(2), monthKey(3)],
   );
+});
+
+test("客户信息集中维护，新增需求仅需确认件号、数量、类型与时间", () => {
+  const s = blank();
+  const ci = {
+    type: "customerInfo",
+    id: "CI-X1-01",
+    customer: "星海汽车",
+    project: "X11 平台",
+    customerSite: "上海基地",
+    part: "OEM-X11",
+    dest: "星海总装二仓",
+    defaultSource: "邮件",
+  };
+  assert.throws(() => apply(s, ci, { name: "计划", role: "生产计划" }), /权限/);
+  apply(s, ci, { name: "林晓", role: "交付计划" });
+  assert.throws(
+    () =>
+      apply(s, { ...ci, id: "CI-X1-DUP" }, { name: "林晓", role: "交付计划" }),
+    /已存在/,
+  );
+
+  // 仅传 customerInfoId + kind + qty + rawPeriod 即可带出客户、项目、基地、件号、收货点与默认来源
+  apply(
+    s,
+    {
+      type: "order",
+      rows: [
+        {
+          id: "PO-CI-1",
+          customerInfoId: "CI-X1-01",
+          kind: "正式订单",
+          qty: 320,
+          rawPeriod: day(3),
+          owner: "林晓",
+        },
+      ],
+    },
+    { name: "林晓", role: "交付计划" },
+  );
+  const created = s.orders.find((o) => o.id === "PO-CI-1");
+  assert.equal(created.customer, "星海汽车");
+  assert.equal(created.project, "X11 平台");
+  assert.equal(created.customerSite, "上海基地");
+  assert.equal(created.part, "OEM-X11");
+  assert.equal(created.dest, "星海总装二仓");
+  assert.equal(created.source, "邮件");
+
+  apply(s, { type: "customerInfo", op: "remove", id: "CI-X1-01" });
+  assert.equal(s.customerInfos.length, 0);
 });

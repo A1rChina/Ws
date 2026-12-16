@@ -1,5 +1,5 @@
 export const kinds = ["正式订单", "月度预测", "周滚动计划", "每日要货"];
-export const demandSources = ["手工", "CSV导入", "SRM", "邮件", "微盘", "金蝶"];
+export const demandSources = ["SRM", "邮件"];
 
 function ensure(ok, msg) {
   if (!ok) throw Error(msg);
@@ -123,6 +123,8 @@ export function normalizeOrder(o) {
   const parsed = parsePeriod(o.rawPeriod || o.period);
   return {
     ...o,
+    project: o.project || "",
+    customerInfoId: o.customerInfoId || "",
     customerSite: o.customerSite || "",
     dest: o.dest || "",
     poLine: o.poLine || (o.kind === kinds[0] ? o.id : ""),
@@ -131,7 +133,7 @@ export function normalizeOrder(o) {
     rawPeriod: o.rawPeriod || parsed.rawPeriod,
     period: o.period || parsed.period,
     periodEnd: o.periodEnd || parsed.periodEnd,
-    source: o.source || "手工",
+    source: o.source || "SRM",
     rev: Number.isInteger(o.rev) ? o.rev : 1,
     receivedAt: o.receivedAt || "",
     status: o.status || "生效中",
@@ -146,6 +148,7 @@ export function ensureDemandCollections(s) {
   s.demandRevisions ??= [];
   s.partMappings ??= [];
   s.demandOffsets ??= [];
+  s.customerInfos ??= [];
   return s;
 }
 
@@ -239,252 +242,18 @@ function assessDownstreamImpact(s, order, nextQty, isCancel) {
   };
 }
 
-export function previewDemandImport(
-  s,
-  {
-    rows,
-    mode = "incremental",
-    source = "CSV导入",
-    ref = "需求导入",
-    scope = null,
-  },
-) {
-  ensure(
-    Array.isArray(rows) && rows.length && rows.length <= 500,
-    "每批支持 1–500 条需求",
+function nextRevisionId(s, now) {
+  return (
+    "DR-" +
+    now.slice(2, 10).replaceAll("-", "") +
+    "-" +
+    String((s.demandRevisions || []).length + 1).padStart(3, "0")
   );
-  ensure(
-    mode === "incremental" || mode === "full_snapshot",
-    "请选择正确的导入模式",
-  );
-  ensure(demandSources.includes(source), "未知需求来源");
-  const cleanRef = word(ref, "变更依据");
+}
 
-  let normalizedScope = null;
-  if (mode === "full_snapshot") {
-    ensure(scope && typeof scope === "object", "全量覆盖必须指定覆盖范围");
-    const customer = word(scope.customer, "覆盖客户");
-    ensure(kinds.includes(scope.kind), "未知覆盖需求类型");
-    const from = isoDate(scope.from),
-      to = isoDate(scope.to);
-    ensure(from <= to, "覆盖结束日期不能早于开始日期");
-    normalizedScope = { customer, kind: scope.kind, from, to };
-  }
-
-  const normalizedOrders = (s.orders || []).map(normalizeOrder);
-  const byId = new Map(normalizedOrders.map((o) => [o.id, o]));
-  const byComposite = new Map();
-  for (const o of normalizedOrders) {
-    if (!isCompositeKind(o.kind)) continue;
-    const ck = compositeKey(
-      o.customer,
-      o.customerSite,
-      o.kind,
-      o.part,
-      o.rawPeriod,
-    );
-    if (!byComposite.has(ck)) byComposite.set(ck, o);
-    else byComposite.set(ck, null);
-  }
-
-  const seenIds = new Set();
-  const seenComposites = new Set();
-  const matchedExistingIds = new Set();
-  const lines = [];
-
-  rows.forEach((raw, index) => {
-    try {
-      ensure(raw && typeof raw === "object", "行数据格式错误");
-      ensure(kinds.includes(raw.kind), "未知需求类型");
-      const customer = word(raw.customer, "客户");
-      const customerSite = optWord(raw.customerSite);
-      const part = word(raw.part, "客户件号");
-      const owner = word(raw.owner, "负责人");
-      const dest = optWord(raw.dest);
-      const unit = optWord(raw.unit, 20) || "件";
-      const parsed = parsePeriod(raw.rawPeriod || raw.period);
-      validateKindPeriod(raw.kind, parsed);
-      const opRaw = optWord(raw.op, 20);
-      ensure(
-        ["", "新增", "更新", "修改", "取消"].includes(opRaw),
-        "未知操作标记：" + opRaw,
-      );
-      const isCancel = opRaw === "取消";
-
-      if (normalizedScope) {
-        ensure(
-          customer === normalizedScope.customer &&
-            raw.kind === normalizedScope.kind &&
-            parsed.period >= normalizedScope.from &&
-            parsed.periodEnd <= normalizedScope.to,
-          "行内容超出所选全量覆盖范围（月度预测请按完整月份起止日设置）",
-        );
-      }
-
-      let id = optWord(raw.id, 80);
-      let existing = id ? byId.get(id) : null;
-      if (!existing && isCompositeKind(raw.kind)) {
-        const ck = compositeKey(
-          customer,
-          customerSite,
-          raw.kind,
-          part,
-          parsed.rawPeriod,
-        );
-        const matched = byComposite.get(ck);
-        if (matched && !id) {
-          existing = matched;
-          id = matched.id;
-        } else if (matched && id === matched.id) {
-          existing = matched;
-        } else if (matched && matched.status !== "已取消") {
-          throw Error(
-            `已存在同客户、件号与期间的${raw.kind}（${matched.id}），请留空编号或沿用原编号`,
-          );
-        }
-      }
-      ensure(id, "需求编号不能为空");
-      ensure(!seenIds.has(id), "同批存在重复需求编号 " + id);
-      seenIds.add(id);
-
-      if (isCompositeKind(raw.kind)) {
-        const ck = compositeKey(
-          customer,
-          customerSite,
-          raw.kind,
-          part,
-          parsed.rawPeriod,
-        );
-        ensure(!seenComposites.has(ck), "同批存在重复周期预测 " + part);
-        seenComposites.add(ck);
-      }
-
-      const qty = isCancel ? 0 : num(raw.qty, existing ? 0 : 1);
-      if (existing) matchedExistingIds.add(existing.id);
-
-      let action = "新增";
-      if (existing) {
-        if (isCancel) action = existing.status === "已取消" ? "不变" : "取消";
-        else if (qty === 0 && existing.qty > 0) action = "清零";
-        else if (qty > existing.qty) action = "增量";
-        else if (qty < existing.qty) action = "减量";
-        else if (
-          existing.period !== parsed.period ||
-          existing.rawPeriod !== parsed.rawPeriod ||
-          existing.part !== part ||
-          existing.dest !== dest ||
-          existing.customerSite !== customerSite ||
-          existing.status === "已取消"
-        )
-          action = "调整";
-        else action = "不变";
-      }
-
-      const impact = existing
-        ? assessDownstreamImpact(s, existing, qty, isCancel)
-        : {
-            batchQty: 0,
-            sentQty: 0,
-            conflicts: [],
-            relatedPlanCount: 0,
-            longLeadCount: 0,
-          };
-
-      lines.push({
-        orderId: id,
-        kind: raw.kind,
-        customer,
-        customerSite,
-        part,
-        dest,
-        poLine: optWord(raw.poLine, 80) || (raw.kind === kinds[0] ? id : ""),
-        unit,
-        owner,
-        ...parsed,
-        prevQty: existing ? existing.qty : null,
-        prevPeriod: existing ? existing.rawPeriod : null,
-        prevStatus: existing ? existing.status : null,
-        nextQty: qty,
-        action,
-        isCancel,
-        missingFromSnapshot: false,
-        conflicts: impact.conflicts,
-        batchQty: impact.batchQty,
-        sentQty: impact.sentQty,
-        relatedPlanCount: impact.relatedPlanCount,
-        longLeadCount: impact.longLeadCount,
-      });
-    } catch (e) {
-      throw Error("第 " + (index + 2) + " 行：" + e.message);
-    }
-  });
-
-  if (normalizedScope) {
-    for (const o of normalizedOrders) {
-      if (
-        o.customer === normalizedScope.customer &&
-        o.kind === normalizedScope.kind &&
-        o.period >= normalizedScope.from &&
-        o.periodEnd <= normalizedScope.to &&
-        o.status !== "已取消" &&
-        !matchedExistingIds.has(o.id)
-      ) {
-        const impact = assessDownstreamImpact(s, o, 0, true);
-        lines.push({
-          orderId: o.id,
-          kind: o.kind,
-          customer: o.customer,
-          customerSite: o.customerSite,
-          part: o.part,
-          dest: o.dest,
-          poLine: o.poLine,
-          unit: o.unit,
-          owner: o.owner,
-          granularity: o.granularity,
-          rawPeriod: o.rawPeriod,
-          period: o.period,
-          periodEnd: o.periodEnd,
-          prevQty: o.qty,
-          prevPeriod: o.rawPeriod,
-          prevStatus: o.status,
-          nextQty: 0,
-          action: "待确认取消",
-          isCancel: true,
-          missingFromSnapshot: true,
-          conflicts: impact.conflicts,
-          batchQty: impact.batchQty,
-          sentQty: impact.sentQty,
-          relatedPlanCount: impact.relatedPlanCount,
-          longLeadCount: impact.longLeadCount,
-        });
-      }
-    }
-  }
-
-  const summary = {
-    added: lines.filter((l) => l.action === "新增").length,
-    increased: lines.filter((l) => l.action === "增量").length,
-    decreased: lines.filter((l) => l.action === "减量").length,
-    adjusted: lines.filter((l) => l.action === "调整").length,
-    zeroed: lines.filter((l) => l.action === "清零").length,
-    cancelled: lines.filter(
-      (l) => l.action === "取消" || l.action === "待确认取消",
-    ).length,
-    unchanged: lines.filter((l) => l.action === "不变").length,
-    conflicts: lines.filter((l) => l.conflicts.length > 0).length,
-    pendingConfirm: lines.filter(
-      (l) => l.conflicts.length > 0 || l.missingFromSnapshot,
-    ).length,
-  };
-
-  return {
-    mode,
-    source,
-    ref: cleanRef,
-    scope: normalizedScope,
-    lines,
-    summary,
-  };
+function pushRevision(s, entry) {
+  s.demandRevisions.unshift(entry);
+  if (s.demandRevisions.length > 100) s.demandRevisions.length = 100;
 }
 
 export function applyDemandAction(s, a, user) {
@@ -497,15 +266,37 @@ export function applyDemandAction(s, a, user) {
         Array.isArray(a.rows) && a.rows.length && a.rows.length <= 500,
         "每批支持 1–500 条需求",
       );
+      const revLines = [];
       for (const r of a.rows) {
         ensure(kinds.includes(r.kind), "未知需求类型");
         const id = word(r.id, "需求编号");
         ensure(!s.orders.some((x) => x.id === id), "编号重复 " + id);
         const parsed = parsePeriod(r.rawPeriod || r.period);
         validateKindPeriod(r.kind, parsed);
-        const customer = word(r.customer, "客户");
-        const customerSite = optWord(r.customerSite);
-        const part = word(r.part, "客户件号");
+        let customer,
+          project,
+          customerSite,
+          part,
+          dest,
+          customerInfoId = "",
+          defaultSource = demandSources[0];
+        if (r.customerInfoId) {
+          const info = s.customerInfos.find((c) => c.id === r.customerInfoId);
+          ensure(info, "所选客户信息不存在，请先维护客户信息");
+          customer = info.customer;
+          project = info.project || "";
+          customerSite = info.customerSite || "";
+          part = info.part;
+          dest = optWord(r.dest) || info.dest || "";
+          customerInfoId = info.id;
+          defaultSource = info.defaultSource || demandSources[0];
+        } else {
+          customer = word(r.customer, "客户");
+          project = optWord(r.project, 80);
+          customerSite = optWord(r.customerSite);
+          part = word(r.part, "客户件号");
+          dest = optWord(r.dest);
+        }
         if (isCompositeKind(r.kind)) {
           const ck = compositeKey(
             customer,
@@ -529,21 +320,27 @@ export function applyDemandAction(s, a, user) {
             );
           ensure(
             !dup,
-            `已存在同客户、件号与期间的${r.kind}（${dup?.id}），请通过版本导入更新`,
+            `已存在同客户、件号与期间的${r.kind}（${dup?.id}），请在原记录中变更`,
           );
         }
-        const source = r.source || "手工";
-        ensure(demandSources.includes(source), "未知需求来源");
+        const source = r.source || defaultSource;
+        ensure(
+          demandSources.includes(source),
+          "未知需求来源（仅支持 SRM、邮件）",
+        );
+        const qty = num(r.qty);
         s.orders.unshift({
           id,
           kind: r.kind,
           part,
           customer,
+          project,
+          customerInfoId,
           customerSite,
-          dest: optWord(r.dest),
+          dest,
           poLine: optWord(r.poLine, 80) || (r.kind === kinds[0] ? id : ""),
           unit: optWord(r.unit, 20) || "件",
-          qty: num(r.qty),
+          qty,
           ...parsed,
           owner: word(r.owner, "负责人"),
           source,
@@ -553,173 +350,182 @@ export function applyDemandAction(s, a, user) {
           cancelReason: "",
           pendingChange: null,
         });
+        revLines.push({
+          orderId: id,
+          part,
+          rawPeriod: parsed.rawPeriod,
+          prevQty: null,
+          nextQty: qty,
+          action: "新增",
+          applied: true,
+        });
       }
-      return a.rows.map((r) => r.id).join("、");
-    }
-
-    case "importDemand": {
-      const preview = previewDemandImport(s, a);
-      const revId =
-        "DR-" +
-        now.slice(2, 10).replaceAll("-", "") +
-        "-" +
-        String(s.demandRevisions.length + 1).padStart(3, "0");
-      const skipConflicts = a.conflictMode === "skip";
-      const revLines = [];
-
-      for (const l of preview.lines) {
-        const mustStage = l.conflicts.length > 0 || l.missingFromSnapshot;
-        if (mustStage && skipConflicts) {
-          revLines.push({
-            orderId: l.orderId,
-            part: l.part,
-            rawPeriod: l.rawPeriod,
-            prevQty: l.prevQty,
-            nextQty: l.nextQty,
-            action: l.action,
-            conflict: l.conflicts.join("；") || "全量未覆盖，已跳过",
-            applied: false,
-          });
-          continue;
-        }
-        const idx = s.orders.findIndex((o) => o.id === l.orderId);
-        if (idx < 0) {
-          s.orders.unshift({
-            id: l.orderId,
-            kind: l.kind,
-            customer: l.customer,
-            customerSite: l.customerSite,
-            part: l.part,
-            dest: l.dest,
-            poLine: l.poLine,
-            unit: l.unit,
-            qty: l.nextQty,
-            granularity: l.granularity,
-            rawPeriod: l.rawPeriod,
-            period: l.period,
-            periodEnd: l.periodEnd,
-            owner: l.owner,
-            source: preview.source,
-            rev: 1,
-            receivedAt: now,
-            status: "生效中",
-            cancelReason: "",
-            pendingChange: null,
-          });
-          revLines.push({
-            orderId: l.orderId,
-            part: l.part,
-            rawPeriod: l.rawPeriod,
-            prevQty: null,
-            nextQty: l.nextQty,
-            action: "新增",
-            applied: true,
-          });
-          continue;
-        }
-
-        const current = normalizeOrder(s.orders[idx]);
-        if (l.action === "不变" && !current.pendingChange) {
-          revLines.push({
-            orderId: l.orderId,
-            part: l.part,
-            rawPeriod: l.rawPeriod,
-            prevQty: l.prevQty,
-            nextQty: l.nextQty,
-            action: "不变",
-            applied: true,
-          });
-          continue;
-        }
-
-        if (mustStage) {
-          current.status = "待确认变更";
-          current.receivedAt = now;
-          current.pendingChange = {
-            revId,
-            qty: l.nextQty,
-            period: l.period,
-            rawPeriod: l.rawPeriod,
-            periodEnd: l.periodEnd,
-            dest: l.dest,
-            customerSite: l.customerSite,
-            part: l.part,
-            owner: l.owner,
-            op: l.isCancel ? "取消" : l.nextQty === 0 ? "清零" : "修改",
-            conflicts: l.conflicts.length
-              ? l.conflicts
-              : ["全量覆盖未包含该行，待跟单确认是否取消"],
-          };
-          s.orders[idx] = current;
-          revLines.push({
-            orderId: l.orderId,
-            part: l.part,
-            rawPeriod: l.rawPeriod,
-            prevQty: l.prevQty,
-            nextQty: l.nextQty,
-            action: l.action,
-            conflict: current.pendingChange.conflicts.join("；"),
-            applied: false,
-          });
-        } else {
-          s.orders[idx] = {
-            ...current,
-            part: l.part,
-            customerSite: l.customerSite || current.customerSite,
-            dest: l.dest || current.dest,
-            poLine: l.poLine || current.poLine,
-            unit: l.unit || current.unit,
-            qty: l.nextQty,
-            granularity: l.granularity,
-            rawPeriod: l.rawPeriod,
-            period: l.period,
-            periodEnd: l.periodEnd,
-            owner: l.owner,
-            source: preview.source,
-            rev: current.rev + 1,
-            receivedAt: now,
-            status: l.isCancel ? "已取消" : "生效中",
-            cancelReason: l.isCancel ? preview.ref : "",
-            pendingChange: null,
-          };
-          revLines.push({
-            orderId: l.orderId,
-            part: l.part,
-            rawPeriod: l.rawPeriod,
-            prevQty: l.prevQty,
-            nextQty: l.nextQty,
-            action: l.action,
-            applied: true,
-          });
-        }
-      }
-
-      const pendingCount = revLines.filter((l) => !l.applied).length;
-      s.demandRevisions.unshift({
+      const revId = nextRevisionId(s, now);
+      pushRevision(s, {
         id: revId,
         time: now,
         user: user.name,
-        source: preview.source,
-        ref: preview.ref,
-        mode: preview.mode,
-        scope: preview.scope,
-        state: pendingCount ? "待确认" : "已生效",
-        summary: preview.summary,
+        source: a.rows[0]?.source || demandSources[0],
+        ref: optWord(a.ref) || "人工录入",
+        mode: "manual",
+        scope: null,
+        state: "已生效",
+        summary: { added: revLines.length },
         lines: revLines,
       });
-      if (s.demandRevisions.length > 100) s.demandRevisions.length = 100;
-      return (
-        revId +
-        " · 新增 " +
-        preview.summary.added +
-        " / 变更 " +
-        (preview.summary.increased +
-          preview.summary.decreased +
-          preview.summary.adjusted +
-          preview.summary.zeroed +
-          preview.summary.cancelled) +
-        (pendingCount ? "（待确认 " + pendingCount + "）" : "")
+      return a.rows.map((r) => r.id).join("、");
+    }
+
+    case "reviseDemand": {
+      const idx = s.orders.findIndex((o) => o.id === a.id);
+      ensure(idx >= 0, "需求不存在");
+      const current = normalizeOrder(s.orders[idx]);
+      ensure(!current.pendingChange, "该需求有待确认变更，请先确认或驳回");
+      const source =
+        a.source ||
+        (demandSources.includes(current.source)
+          ? current.source
+          : demandSources[0]);
+      ensure(
+        demandSources.includes(source),
+        "未知需求来源（仅支持 SRM、邮件）",
       );
+      const cleanRef = word(a.ref, "变更依据");
+      const isCancel = Boolean(a.cancel);
+      const nextQty = isCancel ? 0 : num(a.qty, 0);
+      const parsed = parsePeriod(a.rawPeriod || current.rawPeriod);
+      validateKindPeriod(current.kind, parsed);
+      const customerSite =
+        a.customerSite !== undefined
+          ? optWord(a.customerSite)
+          : current.customerSite;
+      const dest = a.dest !== undefined ? optWord(a.dest) : current.dest;
+
+      if (!isCancel && isCompositeKind(current.kind)) {
+        const ck = compositeKey(
+          current.customer,
+          customerSite,
+          current.kind,
+          current.part,
+          parsed.rawPeriod,
+        );
+        const dup = s.orders
+          .map(normalizeOrder)
+          .find(
+            (x) =>
+              x.id !== current.id &&
+              x.status !== "已取消" &&
+              compositeKey(
+                x.customer,
+                x.customerSite,
+                x.kind,
+                x.part,
+                x.rawPeriod,
+              ) === ck,
+          );
+        ensure(!dup, `已存在同客户、件号与期间的${current.kind}（${dup?.id}）`);
+      }
+
+      let action = "不变";
+      if (isCancel) action = current.status === "已取消" ? "不变" : "取消";
+      else if (nextQty === 0 && current.qty > 0) action = "清零";
+      else if (nextQty > current.qty) action = "增量";
+      else if (nextQty < current.qty) action = "减量";
+      else if (
+        current.period !== parsed.period ||
+        current.rawPeriod !== parsed.rawPeriod ||
+        current.dest !== dest ||
+        current.customerSite !== customerSite ||
+        current.status === "已取消"
+      )
+        action = "调整";
+
+      ensure(action !== "不变", "变更内容与当前有效需求一致");
+      const impact = assessDownstreamImpact(s, current, nextQty, isCancel);
+      const revId = nextRevisionId(s, now);
+
+      if (impact.conflicts.length > 0) {
+        current.status = "待确认变更";
+        current.receivedAt = now;
+        current.pendingChange = {
+          revId,
+          qty: nextQty,
+          period: parsed.period,
+          rawPeriod: parsed.rawPeriod,
+          periodEnd: parsed.periodEnd,
+          dest,
+          customerSite,
+          part: current.part,
+          owner: current.owner,
+          op: isCancel ? "取消" : nextQty === 0 ? "清零" : "修改",
+          conflicts: impact.conflicts,
+        };
+        s.orders[idx] = current;
+        pushRevision(s, {
+          id: revId,
+          time: now,
+          user: user.name,
+          source,
+          ref: cleanRef,
+          mode: "manual",
+          scope: null,
+          state: "待确认",
+          summary: { conflicts: 1 },
+          lines: [
+            {
+              orderId: current.id,
+              part: current.part,
+              rawPeriod: parsed.rawPeriod,
+              prevQty: current.qty,
+              nextQty,
+              action,
+              conflict: impact.conflicts.join("；"),
+              applied: false,
+            },
+          ],
+        });
+        return `${current.id} · 已暂存待确认变更（${impact.conflicts.join("；")}）`;
+      }
+
+      s.orders[idx] = {
+        ...current,
+        customerSite,
+        dest,
+        qty: nextQty,
+        granularity: parsed.granularity,
+        rawPeriod: parsed.rawPeriod,
+        period: parsed.period,
+        periodEnd: parsed.periodEnd,
+        source,
+        rev: current.rev + 1,
+        receivedAt: now,
+        status: isCancel ? "已取消" : "生效中",
+        cancelReason: isCancel ? cleanRef : "",
+        pendingChange: null,
+      };
+      pushRevision(s, {
+        id: revId,
+        time: now,
+        user: user.name,
+        source,
+        ref: cleanRef,
+        mode: "manual",
+        scope: null,
+        state: "已生效",
+        summary: { changed: 1 },
+        lines: [
+          {
+            orderId: current.id,
+            part: current.part,
+            rawPeriod: parsed.rawPeriod,
+            prevQty: current.qty,
+            nextQty,
+            action,
+            applied: true,
+          },
+        ],
+      });
+      return `${current.id} · ${action}（${cleanRef}）`;
     }
 
     case "confirmDemand": {
@@ -780,6 +586,50 @@ export function applyDemandAction(s, a, user) {
           rev.state = rev.lines.some((l) => l.applied) ? "已生效" : "已驳回";
       }
       return `${o.id} · ${decision === "apply" ? "确认变更生效" : "已驳回新版"}（${reason}）`;
+    }
+
+    case "customerInfo": {
+      const op = a.op || "save";
+      if (op === "remove") {
+        const idx = s.customerInfos.findIndex((c) => c.id === a.id);
+        ensure(idx >= 0, "客户信息不存在");
+        const [removed] = s.customerInfos.splice(idx, 1);
+        return `移除客户信息 ${removed.customer} · ${removed.part}`;
+      }
+      const id = word(a.id, "客户信息编号");
+      const customer = word(a.customer, "客户名称");
+      const project = optWord(a.project, 80);
+      const customerSite = optWord(a.customerSite);
+      const part = word(a.part, "客户件号");
+      const dest = optWord(a.dest);
+      const defaultSource = a.defaultSource || demandSources[0];
+      ensure(
+        demandSources.includes(defaultSource),
+        "未知需求来源（仅支持 SRM、邮件）",
+      );
+      const dup = s.customerInfos.find(
+        (c) =>
+          c.id !== id &&
+          c.customer === customer &&
+          (c.project || "") === project &&
+          (c.customerSite || "") === customerSite &&
+          c.part === part,
+      );
+      ensure(!dup, `已存在相同的客户件号档案（${dup?.id}）`);
+      const record = {
+        id,
+        customer,
+        project,
+        customerSite,
+        part,
+        dest,
+        defaultSource,
+        note: optWord(a.note, 160),
+      };
+      const idx = s.customerInfos.findIndex((c) => c.id === id);
+      if (idx >= 0) s.customerInfos[idx] = record;
+      else s.customerInfos.unshift(record);
+      return `${customer}${project ? " · " + project : ""} · ${part}`;
     }
 
     case "partMapping": {

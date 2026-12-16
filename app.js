@@ -18,6 +18,7 @@ import {
   Factory,
   Boxes,
   Warehouse,
+  Building2,
   History,
   Bell,
   ChevronRight,
@@ -38,21 +39,18 @@ import {
 } from "lucide";
 import Papa from "papaparse";
 import { parseStock, stockTemplate } from "./stock-csv.mjs";
-import { parseDemandCsv, demandTemplate } from "./demand-csv.mjs";
 import {
   inventoryPreview,
   previewStock,
   analyze,
   day,
   monthKey,
-  parsePeriod,
   isoWeekPeriod,
   demandTier,
   sample,
   apply,
   kinds,
   demandSources,
-  previewDemandImport,
   can,
   key,
 } from "./domain.mjs";
@@ -91,7 +89,7 @@ const btn = (t, a, c = "", i) => {
       "urgent",
       "selected",
     ].includes(c) ||
-    /^(go|range|riskGroup|queue|demandTab|export):?/.test(a);
+    /^(go|range|riskGroup|queue|demandTab|demandView|export):?/.test(a);
   const variant = c === "primary" ? "primary" : ghost ? "ghost" : "secondary";
   return `<button type="button" data-a="${esc(a)}" class="tone-btn ${c}" data-variant="${variant}">${i ? icon(i, 17) : ""}${t}</button>`;
 };
@@ -162,9 +160,10 @@ const icons = [
 ];
 const types = {
   order: "新增需求",
-  importDemand: "导入需求版本",
+  reviseDemand: "变更需求",
   confirmDemand: "确认需求变更",
   offsetDemand: "需求冲抵",
+  customerInfo: "维护客户信息",
   partMapping: "维护件号映射",
   batch: "拆分交付",
   reviseBatch: "调整交付批次",
@@ -182,11 +181,13 @@ const types = {
   bom: "维护 BOM",
 };
 const offline = OFFLINE_DEMO,
-  storageKey = "ways-demo-v2";
+  storageKey = "ways-demo-v3";
 let periodMode = "",
   periodDay = day(),
   demandTab = "",
+  demandView = "board",
   demandKind = "",
+  demandProject = "",
   s,
   d,
   page = 0,
@@ -425,6 +426,7 @@ const go = (p, f = "") => {
   periodMode = "";
   demandTab = "";
   demandKind = "";
+  demandProject = "";
   q = "";
   modal.close();
   render();
@@ -464,7 +466,9 @@ function calculate() {
   orders = d.orders.filter(
     (o) =>
       page !== 1 ||
-      (within(o.period, o.periodEnd) && (!demandKind || o.kind === demandKind)),
+      (within(o.period, o.periodEnd) &&
+        (!demandKind || o.kind === demandKind) &&
+        (!demandProject || o.project === demandProject)),
   );
   parts = plans.flatMap((p) =>
     p.parts.filter((m) => m.need).map((m) => ({ ...m, p })),
@@ -660,7 +664,7 @@ function render() {
         " 批，另有 " +
         batches.filter((b) => b.late && !b.when.startsWith(day())).length +
         " 批往期交付逾期",
-      "按「当期正式订单 + 未来 3 月月度预测」管理；仅确认冲抵后扣减，仅正式订单可分解至交付计划",
+      "仅支持人工录入（来源：SRM / 邮件）；当月正式订单可分解至交付计划，未来 3 月预测按时间轴滚动对比",
       "按主机厂要求到货时间排序 · 北京时间",
       "按完工日期优先分配物料，支持半成品与备货计划",
       "按单层 BOM 汇总，按同仓剩余库存计算齐套数量",
@@ -681,8 +685,8 @@ function render() {
     (page === 5 ? warehousePicker() : "") +
     (page === 1
       ? btn("版本记录", "revisions", "", History) +
+        btn("客户信息", "customers", "", Building2) +
         btn("件号映射", "mappings", "", Boxes) +
-        (allow("importDemand") ? btn("导入需求", "import", "", Upload) : "") +
         act("order", "", "primary", "新增需求", Plus)
       : page === 3
         ? act("plan", "", "primary", "新增计划", Plus)
@@ -726,6 +730,12 @@ function render() {
       }
     };
   }
+  if ($("#demandProject"))
+    $("#demandProject").onchange = (e) => {
+      demandProject = e.target.value;
+      render();
+      $("#demandProject")?.focus({ preventScroll: true });
+    };
   if ($("#demandKind"))
     $("#demandKind").onchange = (e) => {
       demandKind = e.target.value;
@@ -748,11 +758,16 @@ function render() {
 function search() {
   if (!$("#search")) return;
   let count = 0;
-  for (const tr of document.querySelectorAll("article tbody tr")) {
-    tr.hidden = !tr.textContent.toLowerCase().includes(q.trim().toLowerCase());
-    if (!tr.hidden) count++;
+  const selector =
+    page === 1 && !demandTab && demandView === "board"
+      ? "article [data-filter-item]"
+      : "article tbody tr";
+  for (const el of document.querySelectorAll(selector)) {
+    const haystack = (el.dataset.search || el.textContent).toLowerCase();
+    el.hidden = !haystack.includes(q.trim().toLowerCase());
+    if (!el.hidden) count++;
   }
-  $("#count").textContent = "共 " + count + " 条";
+  $("#count").textContent = "共 " + count + " 项";
   $("#noResults").hidden = count > 0;
 }
 function lookup() {
@@ -762,6 +777,7 @@ function lookup() {
       "需求",
       o.id,
       o.customer,
+      o.project,
       o.part,
       o.owner,
     ]),
@@ -1050,55 +1066,402 @@ const status = (b) =>
           ? tag("库存不足", "orange")
           : tag("待发货");
 const when = (b) => esc(b.when.replace("T", " "));
-const monthSpan = (offset) => parsePeriod(monthKey(offset));
-function demandSummary() {
-  const active = d.orders.filter((o) => o.status !== "已取消");
-  const pendingOrders = active.filter(
-    (o) => o.kind === kinds[0] && o.balance > 0,
-  );
-  const pendingQty = pendingOrders.reduce((n, o) => n + o.balance, 0);
+function demandBadge(o) {
+  return o.pendingChange
+    ? tag("待确认", "orange")
+    : o.status === "已取消"
+      ? tag("已取消", "red")
+      : tag("生效中", "green");
+}
+function demandVisualHeader() {
+  const scopedOrders = demandProject
+    ? d.orders.filter((o) => o.project === demandProject)
+    : d.orders;
+  const active = scopedOrders.filter((o) => o.status !== "已取消");
+  const curMonth = monthKey(0);
   const futureMonths = [monthKey(1), monthKey(2), monthKey(3)];
-  const futureForecasts = active.filter(
-    (o) => o.kind === kinds[1] && futureMonths.includes(o.rawPeriod),
-  );
-  const forecastNet = futureForecasts.reduce((n, o) => n + o.netQty, 0);
-  const conflicts = d.orders.filter((o) => o.pendingChange).length;
+  const formalActive = active.filter((o) => o.kind === kinds[0]);
+  const formalQty = formalActive.reduce((n, o) => n + o.qty, 0);
+  const formalAllocated = formalActive.reduce((n, o) => n + o.allocated, 0);
+  const formalBalance = formalActive.reduce((n, o) => n + o.balance, 0);
+  const formalPendingCount = formalActive.filter((o) => o.balance > 0).length;
+  const formalPct = formalQty
+    ? Math.min(100, Math.round((100 * formalAllocated) / formalQty))
+    : 0;
+
+  const buckets = [
+    {
+      label: "当月正式订单",
+      sub: curMonth,
+      action: "demandFocus:order",
+      total: formalQty,
+      done: formalAllocated,
+      left: formalBalance,
+      kind: "order",
+    },
+    ...futureMonths.map((ym, idx) => {
+      const list = active.filter(
+        (o) => o.kind === kinds[1] && o.rawPeriod === ym,
+      );
+      return {
+        label: `M+${idx + 1} 预测`,
+        sub: ym,
+        action: "demandMonth:" + ym,
+        total: list.reduce((n, o) => n + o.qty, 0),
+        done: list.reduce((n, o) => n + o.offsetOut, 0),
+        left: list.reduce((n, o) => n + o.netQty, 0),
+        kind: "forecast",
+      };
+    }),
+  ];
+  const peak = Math.max(1, ...buckets.map((b) => b.total));
+
+  const srmList = active.filter((o) => o.source === "SRM");
+  const mailList = active.filter((o) => o.source === "邮件");
+  const srmQty = srmList.reduce((n, o) => n + o.qty, 0);
+  const mailQty = mailList.reduce((n, o) => n + o.qty, 0);
+  const sourceTotal = Math.max(1, srmQty + mailQty);
+  const srmPct = Math.round((100 * srmQty) / sourceTotal);
+  const conflicts = scopedOrders.filter((o) => o.pendingChange).length;
   const unmapped = active.filter((o) => !o.deliverableMappings.length).length;
+
   return (
-    '<section class="tone-card box erp"><div class="between"><div class="row"><h2>作业模式 · 当月正式订单 + 未来 3 月预测</h2>' +
-    (pendingOrders.length
-      ? tag("待拆批 " + pendingOrders.length + " 笔", "purple")
-      : tag("当期订单已全部分批", "green")) +
-    '</div><div class="row">' +
+    '<div class="middle">' +
+    '<section class="tone-card box"><div class="between"><h2>当月正式订单与未来 3 月预测分布</h2>' +
+    '<div class="row">' +
     btn(
-      "待拆批正式订单",
+      "待拆批订单",
       "demandFocus:order",
       demandKind === kinds[0] && filter ? "mini selected" : "mini",
     ) +
     btn(
-      "未来 3 月预测",
+      "月度预测",
       "demandFocus:forecast",
       demandKind === kinds[1] && !filter ? "mini selected" : "mini",
     ) +
+    '</div></div><div class="demandBars">' +
+    buckets
+      .map((b) => {
+        const h = b.total
+          ? Math.max(12, Math.round((100 * b.total) / peak))
+          : 4;
+        const doneH = b.total ? Math.round((100 * b.done) / b.total) : 0;
+        return (
+          '<button type="button" class="demandCol" data-a="' +
+          esc(b.action) +
+          '"><div class="demandColTrack"><div class="demandColFill ' +
+          b.kind +
+          '" style="height:' +
+          h +
+          '%">' +
+          (doneH > 0
+            ? '<div class="demandColDone" style="height:' + doneH + '%"></div>'
+            : "") +
+          "</div></div><b>" +
+          fmt(b.total) +
+          "</b><span>" +
+          esc(b.label) +
+          "</span><small>" +
+          esc(b.sub) +
+          "<br>" +
+          (b.kind === "order" ? "待拆 " : "净量 ") +
+          fmt(b.left) +
+          "</small></button>"
+        );
+      })
+      .join("") +
+    "</div></section>" +
+    '<section class="tone-card box"><div class="between"><h2>分解进度与来源结构</h2>' +
     (conflicts
       ? btn("处理冲突 (" + conflicts + ")", "demandTab:conflict", "mini")
+      : tag("当期无冲突", "green")) +
+    '</div><div class="demandProgress" style="margin-top:14px">' +
+    '<div class="between"><span>当期正式订单拆批进度</span><b>' +
+    formalPct +
+    "%</b></div>" +
+    '<progress max="100" value="' +
+    formalPct +
+    '"></progress>' +
+    "<small>已分解至交付 " +
+    fmt(formalAllocated) +
+    " / 总量 " +
+    fmt(formalQty) +
+    " 件（待拆 " +
+    formalPendingCount +
+    " 笔 · " +
+    fmt(formalBalance) +
+    " 件）</small></div>" +
+    '<div style="margin-top:14px"><div class="between"><small>来源占比（人工录入）</small><small>SRM ' +
+    srmList.length +
+    " 笔 · 邮件 " +
+    mailList.length +
+    ' 笔</small></div><div class="sourceBar"><i style="width:' +
+    srmPct +
+    '%"></i><i style="width:' +
+    (100 - srmPct) +
+    '%"></i></div><div class="between"><small>SRM：' +
+    fmt(srmQty) +
+    " 件</small><small>邮件：" +
+    fmt(mailQty) +
+    " 件</small></div></div>" +
+    (unmapped
+      ? '<div class="notice warn" style="margin-top:12px">有 ' +
+        unmapped +
+        " 项生效中需求未映射可交付编码，请在「件号映射」核对。</div>"
       : "") +
-    "</div></div><p>" +
-    "当期正式订单待分解至交付计划：" +
-    pendingOrders.length +
-    " 笔（剩余 " +
-    fmt(pendingQty) +
-    " 件） · 未来 3 月预测（" +
-    futureMonths[0] +
-    " ~ " +
-    futureMonths[2] +
-    "）：" +
-    futureForecasts.length +
-    " 项（净未转单 " +
-    fmt(forecastNet) +
-    " 件）" +
-    (unmapped ? " · 未映射可交付编码 " + unmapped + " 项" : "") +
-    "</p></section>"
+    "</section></div>"
+  );
+}
+function demandBoardHtml(filtered) {
+  const formalOrders = filtered.filter(
+    (o) =>
+      o.kind === kinds[0] &&
+      (!filter || (o.status !== "已取消" && o.balance > 0)),
+  );
+  const nonFormalOrders = filtered.filter((o) => o.kind !== kinds[0]);
+  const futureMonths = [monthKey(1), monthKey(2), monthKey(3)];
+
+  const formalSection =
+    !demandKind || demandKind === kinds[0]
+      ? '<div><div class="demandSectionHead"><h3>' +
+        icon(ClipboardList, 18) +
+        "正式订单 · 当期拆批卡片" +
+        tag(formalOrders.length + " 笔", "purple") +
+        "</h3><small>点击卡片查看详情或直接分解至交付计划</small></div>" +
+        (formalOrders.length
+          ? '<div class="demandGrid">' +
+            formalOrders
+              .map((o) => {
+                const pct = o.qty
+                  ? Math.min(100, Math.round((100 * o.allocated) / o.qty))
+                  : 0;
+                const mapInfo = o.deliverableMappings.length
+                  ? tag(
+                      esc(
+                        o.deliverableMappings[0].sku +
+                          " · " +
+                          o.deliverableMappings[0].site,
+                      ),
+                      "blue",
+                    )
+                  : tag("待映射编码", "orange");
+                const searchStr = [
+                  o.id,
+                  o.customer,
+                  o.project,
+                  o.customerSite,
+                  o.part,
+                  o.dest,
+                  o.rawPeriod,
+                  o.source,
+                  o.owner,
+                  o.deliverableMappings[0]?.sku || "",
+                ].join(" ");
+                return (
+                  '<article class="tone-card demandCard" data-filter-item data-search="' +
+                  esc(searchStr) +
+                  '" data-a="demand:' +
+                  esc(o.id) +
+                  '"><div class="demandCardHead"><b>' +
+                  esc(o.id) +
+                  '</b><div class="row">' +
+                  tag(esc(o.source), "blue") +
+                  demandBadge(o) +
+                  "</div></div><div><div><b>" +
+                  esc(o.customer) +
+                  (o.project ? " · " + esc(o.project) : "") +
+                  (o.customerSite ? " · " + esc(o.customerSite) : "") +
+                  "</b></div><small>客户件号 " +
+                  esc(o.part) +
+                  " · 交期 " +
+                  esc(o.rawPeriod) +
+                  (o.dest ? " · " + esc(o.dest) : "") +
+                  '</small></div><div class="row">' +
+                  mapInfo +
+                  '</div><div class="demandProgress"><div class="between"><small>已分解 ' +
+                  fmt(o.allocated) +
+                  " / " +
+                  fmt(o.qty) +
+                  " " +
+                  esc(o.unit) +
+                  "</small><b>剩 " +
+                  fmt(o.balance) +
+                  '</b></div><progress max="100" value="' +
+                  pct +
+                  '"></progress></div><div class="demandCardFoot">' +
+                  btn("详情", "demand:" + o.id, "flat") +
+                  '<div class="row">' +
+                  (o.status !== "已取消" &&
+                  !o.pendingChange &&
+                  allow("reviseDemand")
+                    ? btn("变更", "reviseDemand:" + o.id, "flat")
+                    : "") +
+                  (o.status !== "已取消" &&
+                  !o.pendingChange &&
+                  o.balance > 0 &&
+                  allow("batch")
+                    ? act("batch", o.id, "mini", "拆批至交付")
+                    : "") +
+                  "</div></div></article>"
+                );
+              })
+              .join("") +
+            "</div>"
+          : '<div class="notice">当前筛选下暂无正式订单</div>') +
+        "</div>"
+      : "";
+
+  const grouped = new Map();
+  for (const o of nonFormalOrders) {
+    const gk = JSON.stringify([o.customer, o.part]);
+    if (!grouped.has(gk)) grouped.set(gk, []);
+    grouped.get(gk).push(o);
+  }
+  const forecastSection =
+    !filter && (!demandKind || demandKind !== kinds[0])
+      ? '<div><div class="demandSectionHead"><h3>' +
+        icon(CalendarDays, 18) +
+        "预测与滚动需求 · 未来 3 月时间轴" +
+        tag(grouped.size + " 组件号", "blue") +
+        "</h3><small>按客户与客户件号对照当期订单及 M+1 ~ M+3 预测</small></div>" +
+        (grouped.size
+          ? '<div class="forecastList">' +
+            [...grouped.values()]
+              .map((list) => {
+                const { customer, part } = list[0];
+                const siblingPos = d.orders.filter(
+                  (x) =>
+                    x.customer === customer &&
+                    x.part === part &&
+                    (!demandProject || x.project === demandProject) &&
+                    x.kind === kinds[0] &&
+                    x.status !== "已取消",
+                );
+                const poTotal = siblingPos.reduce((n, x) => n + x.qty, 0);
+                const poAlloc = siblingPos.reduce((n, x) => n + x.allocated, 0);
+                const poPct = poTotal
+                  ? Math.min(100, Math.round((100 * poAlloc) / poTotal))
+                  : 0;
+                const slotByMonth = new Map(
+                  list
+                    .filter((x) => x.kind === kinds[1])
+                    .map((x) => [x.rawPeriod, x]),
+                );
+                const extraItems = list.filter(
+                  (x) =>
+                    x.kind !== kinds[1] || !futureMonths.includes(x.rawPeriod),
+                );
+                const mapSample = list.find(
+                  (x) => x.deliverableMappings?.length,
+                )?.deliverableMappings[0];
+                const searchStr = [
+                  customer,
+                  list[0].project || "",
+                  part,
+                  mapSample?.sku || "",
+                  ...list.map((x) => x.id + " " + x.rawPeriod + " " + x.source),
+                ].join(" ");
+                return (
+                  '<div class="tone-card forecastCard" data-filter-item data-search="' +
+                  esc(searchStr) +
+                  '"><div class="between"><div><b>' +
+                  esc(
+                    customer +
+                      (list[0].project ? " · " + list[0].project : "") +
+                      " · " +
+                      part,
+                  ) +
+                  "</b><small style='margin-left:8px'>" +
+                  (mapSample
+                    ? esc(mapSample.sku + " · " + mapSample.site)
+                    : "待映射编码") +
+                  "</small></div>" +
+                  tag("当期正式订单 " + siblingPos.length + " 笔", "purple") +
+                  '</div><div class="forecastCols">' +
+                  '<div class="forecastSlot"><div class="between"><small>当期订单汇总</small>' +
+                  tag(monthKey(0), "purple") +
+                  '</div><div class="slotQty">' +
+                  fmt(poTotal) +
+                  ' <small>件</small></div><progress max="100" value="' +
+                  poPct +
+                  '"></progress><small>已分批 ' +
+                  fmt(poAlloc) +
+                  " · 剩余 " +
+                  fmt(Math.max(0, poTotal - poAlloc)) +
+                  "</small></div>" +
+                  futureMonths
+                    .map((ym, idx) => {
+                      const fc = slotByMonth.get(ym);
+                      if (!fc)
+                        return (
+                          '<div class="forecastSlot emptySlot"><small>M+' +
+                          (idx + 1) +
+                          " · " +
+                          esc(ym) +
+                          "</small><span>暂无该月预测</span></div>"
+                        );
+                      const offPct = fc.qty
+                        ? Math.min(
+                            100,
+                            Math.round((100 * fc.offsetOut) / fc.qty),
+                          )
+                        : 0;
+                      return (
+                        '<button type="button" class="forecastSlot" data-a="demand:' +
+                        esc(fc.id) +
+                        '"><div class="between"><small>M+' +
+                        (idx + 1) +
+                        " · " +
+                        esc(ym) +
+                        '</small><div class="row">' +
+                        tag(esc(fc.source), "blue") +
+                        demandBadge(fc) +
+                        '</div></div><div class="slotQty">' +
+                        fmt(fc.qty) +
+                        ' <small>件</small></div><progress max="100" value="' +
+                        offPct +
+                        '"></progress><small>已冲抵 ' +
+                        fmt(fc.offsetOut) +
+                        " · 净需求 " +
+                        fmt(fc.netQty) +
+                        "</small></button>"
+                      );
+                    })
+                    .join("") +
+                  "</div>" +
+                  (extraItems.length
+                    ? '<div class="demandChips">' +
+                      extraItems
+                        .map((x) =>
+                          btn(
+                            esc(
+                              x.kind +
+                                " " +
+                                x.rawPeriod +
+                                " · " +
+                                fmt(x.qty) +
+                                "件 (" +
+                                x.source +
+                                ")",
+                            ),
+                            "demand:" + x.id,
+                            "mini",
+                          ),
+                        )
+                        .join("") +
+                      "</div>"
+                    : "") +
+                  "</div>"
+                );
+              })
+              .join("") +
+            "</div>"
+          : '<div class="notice">当前筛选下暂无预测或滚动需求</div>') +
+        "</div>"
+      : "";
+
+  return (
+    '<div class="demandBoard">' + formalSection + forecastSection + "</div>"
   );
 }
 function deliveryGuide() {
@@ -1134,12 +1497,6 @@ function listing(p, short = false) {
     "仅缺料",
   ][p];
   if (p === 1) {
-    const demandBadge = (o) =>
-      o.pendingChange
-        ? tag("待确认", "orange")
-        : o.status === "已取消"
-          ? tag("已取消", "red")
-          : tag("生效中", "green");
     const mappingText = (o) =>
       o.deliverableMappings.length
         ? "<small>" +
@@ -1195,7 +1552,7 @@ function listing(p, short = false) {
       }
     } else {
       heads =
-        "需求编号 类型与版本 客户与基地 件号与映射 原始期间 有效数量 未分批/净需求 状态 负责人";
+        "需求编号 类型与版本 客户与项目 件号与映射 原始期间 有效数量 未分批/净需求 状态 负责人";
       rows = orders
         .filter((o) =>
           demandTab === "conflict"
@@ -1213,8 +1570,10 @@ function listing(p, short = false) {
             esc(o.source) +
             "</small>",
           esc(o.customer) +
-            (o.customerSite
-              ? "<small>" + esc(o.customerSite) + "</small>"
+            (o.project || o.customerSite
+              ? "<small>" +
+                esc([o.project, o.customerSite].filter(Boolean).join(" · ")) +
+                "</small>"
               : ""),
           esc(o.part) + mappingText(o),
           esc(o.rawPeriod) +
@@ -1324,7 +1683,7 @@ function listing(p, short = false) {
     ]);
   }
   return (
-    (p === 1 && !short ? demandSummary() : "") +
+    (p === 1 && !short ? demandVisualHeader() : "") +
     (p === 2 && !short ? deliveryGuide() : "") +
     (p === 5 ? inventoryStatus() : "") +
     '<section class="tone-card box table"><div class="between bar"><h2>' +
@@ -1335,6 +1694,20 @@ function listing(p, short = false) {
     (short
       ? btn("查看全部 " + icon(ArrowRight, 15), "go:2", "flat")
       : '<div class="row">' +
+        (p === 1 && !demandTab
+          ? '<div class="switch">' +
+            btn(
+              "看板视图",
+              "demandView:board",
+              demandView === "board" ? "selected" : "",
+            ) +
+            btn(
+              "明细表格",
+              "demandView:table",
+              demandView === "table" ? "selected" : "",
+            ) +
+            "</div>"
+          : "") +
         (focusLabel && (p !== 1 || !demandTab)
           ? btn(
               focusLabel + (filter ? icon(X, 14) : ""),
@@ -1343,7 +1716,20 @@ function listing(p, short = false) {
             )
           : "") +
         (p === 1
-          ? '<select class="tone-input" id="demandKind" aria-label="需求类型">' +
+          ? '<select class="tone-input" id="demandProject" aria-label="项目名称">' +
+            opt("", "全部项目", demandProject) +
+            [
+              ...new Set(
+                [
+                  ...(s.customerInfos || []).map((c) => c.project),
+                  ...d.orders.map((o) => o.project),
+                ].filter(Boolean),
+              ),
+            ]
+              .map((v) => opt(v, v, demandProject))
+              .join("") +
+            "</select>" +
+            '<select class="tone-input" id="demandKind" aria-label="需求类型">' +
             opt("", "全部类型", demandKind) +
             kinds.map((k) => opt(k, k, demandKind)).join("") +
             "</select>"
@@ -1398,44 +1784,57 @@ function listing(p, short = false) {
           .join("") +
         "</div>"
       : "") +
-    '<div class="scroll"><table><thead><tr>' +
-    heads
-      .split(" ")
-      .map((h) => "<th>" + h + "</th>")
-      .join("") +
-    "<th></th></tr></thead><tbody>" +
-    rows
-      .map((row) => {
-        const [a, ...restCells] = row;
-        const rowClass = p === 1 && demandTab === "net" ? restCells.pop() : "";
-        return (
-          "<tr " +
-          (rowClass ? 'class="' + rowClass + '" ' : "") +
-          (a ? 'tabindex="0" data-a="' + esc(a) + '"' : "") +
-          ">" +
-          restCells
-            .map(
-              (v, i) =>
-                '<td data-label="' + heads.split(" ")[i] + '">' + v + "</td>",
-            )
-            .join("") +
-          "<td>" +
-          (a && p !== 2 ? icon(ChevronRight, 15) : "") +
-          "</td></tr>"
-        );
-      })
-      .join("") +
-    "</tbody></table>" +
-    (short
-      ? rows.length
-        ? ""
-        : '<div class="empty">当前分类暂无批次</div>'
-      : '<div id="noResults" class="empty">' +
-        (rows.length || filter || periodMode || demandKind
+    (p === 1 && !short && !demandTab && demandView === "board"
+      ? demandBoardHtml(orders) +
+        '<div id="noResults" class="empty">' +
+        (orders.length || filter || periodMode || demandKind || demandProject
           ? "暂无匹配记录" + btn("重置筛选", "reset", "flat")
           : "当前暂无数据") +
+        "</div>"
+      : '<div class="scroll"><table><thead><tr>' +
+        heads
+          .split(" ")
+          .map((h) => "<th>" + h + "</th>")
+          .join("") +
+        "<th></th></tr></thead><tbody>" +
+        rows
+          .map((row) => {
+            const [a, ...restCells] = row;
+            const rowClass =
+              p === 1 && demandTab === "net" ? restCells.pop() : "";
+            return (
+              "<tr " +
+              (rowClass ? 'class="' + rowClass + '" ' : "") +
+              (a ? 'tabindex="0" data-a="' + esc(a) + '"' : "") +
+              ">" +
+              restCells
+                .map(
+                  (v, i) =>
+                    '<td data-label="' +
+                    heads.split(" ")[i] +
+                    '">' +
+                    v +
+                    "</td>",
+                )
+                .join("") +
+              "<td>" +
+              (a && p !== 2 ? icon(ChevronRight, 15) : "") +
+              "</td></tr>"
+            );
+          })
+          .join("") +
+        "</tbody></table>" +
+        (short
+          ? rows.length
+            ? ""
+            : '<div class="empty">当前分类暂无批次</div>'
+          : '<div id="noResults" class="empty">' +
+            (rows.length || filter || periodMode || demandKind || demandProject
+              ? "暂无匹配记录" + btn("重置筛选", "reset", "flat")
+              : "当前暂无数据") +
+            "</div>") +
         "</div>") +
-    "</div></section>"
+    "</section>"
   );
 }
 const field = (t, n, type = "text", v = "", extra = "") =>
@@ -1582,6 +1981,8 @@ function command(type, id) {
         receive: "确认签收",
         finish: "确认完工",
         order: "保存需求",
+        reviseDemand: "保存变更",
+        customerInfo: "保存客户信息",
         plan: "保存计划",
         reviseBatch: "保存批次调整",
         offsetDemand: "确认冲抵",
@@ -1590,39 +1991,126 @@ function command(type, id) {
     );
   switch (type) {
     case "order": {
+      const profiles = s.customerInfos || [];
+      if (!profiles.length) {
+        return show(
+          "请先维护客户信息",
+          notice(
+            "尚未维护客户信息（客户名称、项目、客户基地、客户件号、收货点）。请先建档后再新增需求。",
+          ) +
+            (allow("customerInfo")
+              ? btn("维护客户信息", "customers", "primary", Building2)
+              : ""),
+        );
+      }
+      const makeDemandId = (k) => {
+        const prefix =
+          k === kinds[0]
+            ? "PO"
+            : k === kinds[1]
+              ? "FC"
+              : k === kinds[2]
+                ? "WK"
+                : "DY";
+        return prefix + "-" + Date.now().toString().slice(-7);
+      };
+      const firstInfo = profiles[0];
+      let autoId = makeDemandId(kinds[0]);
       edit(
-        '<div class="notice" id="orderPeriodHint">当期正式订单，保存并映射编码后可分解至交付计划（支持 YYYY-MM-DD 或 YYYY-MM）</div>' +
+        '<div class="notice" id="orderPeriodHint">新增需求只需确认客户件号、需求数量、需求类型与时间；客户名称、项目、基地、收货点将自动带出。</div>' +
+          (profiles.length > 8
+            ? '<label class="tone-field"><span class="between">筛选客户件号<small id="ciMatchCount" role="status">' +
+              profiles.length +
+              ' 项</small></span><input class="tone-input" type="search" id="ciFilter" placeholder="客户名称、项目、基地或件号" autocomplete="off"></label>'
+            : "") +
+          select(
+            "客户件号（自动带出客户与项目信息）",
+            "customerInfoId",
+            profiles
+              .map((c) =>
+                opt(
+                  c.id,
+                  c.part +
+                    " · " +
+                    c.customer +
+                    (c.project ? " / " + c.project : "") +
+                    (c.customerSite ? " / " + c.customerSite : "") +
+                    (c.dest ? " → " + c.dest : ""),
+                ),
+              )
+              .join(""),
+          ) +
+          '<div class="notice" id="customerInfoPreview"></div>' +
           pair(
             select("需求类型", "kind", kinds.map((k) => opt(k, k)).join("")),
-            field("唯一编号（含订单行）", "id"),
-          ) +
-          pair(
-            field("客户", "customer"),
-            optField("客户基地（可选）", "customerSite"),
-          ) +
-          pair(field("客户件号", "part"), optField("收货点（可选）", "dest")) +
-          pair(
             number("需求数量（件）", "qty"),
+          ) +
+          pair(
             field(
-              "原始期间（YYYY-MM-DD / YYYY-MM / YYYY-Www）",
+              "时间（YYYY-MM-DD / YYYY-MM / YYYY-Www）",
               "rawPeriod",
               "text",
               day(),
             ),
-          ) +
-          pair(
             select(
-              "需求来源",
+              "需求来源（已默认）",
               "source",
-              demandSources.map((v) => opt(v, v, "手工")).join(""),
+              demandSources
+                .map((v) =>
+                  opt(v, v, firstInfo.defaultSource || demandSources[0]),
+                )
+                .join(""),
             ),
-            owner(),
-          ),
-        (a) => ({ rows: [a] }),
+          ) +
+          field("需求编号（自动生成，可改）", "id", "text", autoId),
+        (a) => ({ rows: [{ ...a, owner: s.user.name }] }),
       );
+      const infoSelect = modal.querySelector("[name=customerInfoId]");
+      const previewEl = $("#customerInfoPreview");
       const kindSelect = modal.querySelector("[name=kind]");
       const periodInput = modal.querySelector("[name=rawPeriod]");
+      const sourceSelect = modal.querySelector("[name=source]");
+      const idInput = modal.querySelector("[name=id]");
       const hintEl = $("#orderPeriodHint");
+      const renderInfoPreview = () => {
+        const info = profiles.find((c) => c.id === infoSelect.value);
+        if (!info) {
+          previewEl.textContent = "请选择已维护的客户件号";
+          return;
+        }
+        previewEl.innerHTML =
+          "<b>已匹配客户信息</b><br>" +
+          esc(
+            "客户：" +
+              info.customer +
+              " · 项目：" +
+              (info.project || "—") +
+              " · 基地：" +
+              (info.customerSite || "—") +
+              " · 收货点：" +
+              (info.dest || "—"),
+          );
+        if (info.defaultSource && demandSources.includes(info.defaultSource))
+          sourceSelect.value = info.defaultSource;
+      };
+      infoSelect.onchange = renderInfoPreview;
+      renderInfoPreview();
+      if ($("#ciFilter")) {
+        const ciInput = $("#ciFilter");
+        const allOptions = Array.from(infoSelect.options);
+        ciInput.oninput = () => {
+          const terms = ciInput.value.trim().toLowerCase().split(/\s+/);
+          const matches = allOptions.filter((item) =>
+            terms.every((term) => item.text.toLowerCase().includes(term)),
+          );
+          const cur = infoSelect.value;
+          infoSelect.replaceChildren(...matches);
+          if (matches.some((item) => item.value === cur))
+            infoSelect.value = cur;
+          $("#ciMatchCount").textContent = matches.length + " 项";
+          renderInfoPreview();
+        };
+      }
       const defaultsByKind = {
         [kinds[0]]: [
           day(),
@@ -1655,6 +2143,11 @@ function command(type, id) {
           periodInput.value = suggested;
         }
         lastAutoPeriod = suggested;
+        const nextId = makeDemandId(kindSelect.value);
+        if (!idInput.value || idInput.value === autoId) {
+          idInput.value = nextId;
+        }
+        autoId = nextId;
       };
       return;
     }
@@ -1692,10 +2185,8 @@ function command(type, id) {
           detail(
             ["类型 / 版本", o.kind + " · v" + o.rev + "（" + o.source + "）"],
             ["状态", o.status + (o.cancelReason ? " · " + o.cancelReason : "")],
-            [
-              "客户与基地",
-              o.customer + (o.customerSite ? " · " + o.customerSite : ""),
-            ],
+            ["客户与项目", o.customer + (o.project ? " · " + o.project : "")],
+            ...(o.customerSite ? [["客户基地", o.customerSite]] : []),
             ["客户件号", o.part],
             [
               "原始期间",
@@ -1764,6 +2255,9 @@ function command(type, id) {
             : "") +
           (o.status !== "已取消" && allow("offsetDemand")
             ? act("offsetDemand", id, "", "关联上级冲抵")
+            : "") +
+          (o.status !== "已取消" && !o.pendingChange && allow("reviseDemand")
+            ? act("reviseDemand", id, "", "变更 / 取消需求")
             : "") +
           linkedBatches
             .map(
@@ -1854,6 +2348,63 @@ function command(type, id) {
           ),
         skuData,
       );
+    case "reviseDemand": {
+      const defSource = demandSources.includes(o.source)
+        ? o.source
+        : demandSources[0];
+      edit(
+        notice(
+          esc(o.id + " · " + o.kind + " · " + o.customer + " · " + o.part) +
+            "<br>当前有效：" +
+            fmt(o.qty) +
+            " 件（" +
+            esc(o.rawPeriod) +
+            "）。若变更与已分批/已发数量冲突，将转入待确认冲突。",
+        ) +
+          pair(
+            select(
+              "需求来源",
+              "source",
+              demandSources.map((v) => opt(v, v, defSource)).join(""),
+            ),
+            select(
+              "变更类型",
+              "opType",
+              opt("update", "调整数量或期间", "update") +
+                opt("cancel", "取消该需求"),
+            ),
+          ) +
+          pair(
+            number("新数量（件）", "qty", o.qty, 0),
+            field("新期间", "rawPeriod", "text", o.rawPeriod),
+          ) +
+          optField("默认收货点（可选）", "dest", "text", o.dest || "") +
+          field(
+            "变更依据（SRM 单号或邮件主题）",
+            "ref",
+            "text",
+            defSource + " 通知变更",
+          ),
+        (a) => ({
+          id,
+          source: a.source,
+          cancel: a.opType === "cancel",
+          qty: a.opType === "cancel" ? 0 : a.qty,
+          rawPeriod: a.rawPeriod,
+          dest: a.dest,
+          ref: a.ref,
+        }),
+      );
+      const opSelect = modal.querySelector("[name=opType]");
+      const qtyInput = modal.querySelector("[name=qty]");
+      opSelect.onchange = () => {
+        const isCancel = opSelect.value === "cancel";
+        qtyInput.disabled = isCancel;
+        if (isCancel) qtyInput.value = 0;
+        else if (qtyInput.value === "0") qtyInput.value = o.qty;
+      };
+      return;
+    }
     case "reviseBatch":
       return edit(
         notice(
@@ -1916,6 +2467,48 @@ function command(type, id) {
           number("冲抵数量（件）", "qty", maxChild, 1) +
           optField("确认说明（可选）", "note"),
         (a) => ({ ...a, childId: id, op: "link" }),
+      );
+    }
+    case "customerInfo": {
+      const editing =
+        id && id !== "new"
+          ? (s.customerInfos || []).find((c) => c.id === id)
+          : null;
+      const defaultId = editing?.id || "CI-" + Date.now().toString().slice(-7);
+      return edit(
+        field("档案编号", "id", "text", defaultId) +
+          pair(
+            field("客户名称", "customer", "text", editing?.customer || ""),
+            optField(
+              "项目（车型/平台）",
+              "project",
+              "text",
+              editing?.project || "",
+            ),
+          ) +
+          pair(
+            optField(
+              "客户基地",
+              "customerSite",
+              "text",
+              editing?.customerSite || "",
+            ),
+            field("客户件号", "part", "text", editing?.part || ""),
+          ) +
+          pair(
+            optField("默认收货点", "dest", "text", editing?.dest || ""),
+            select(
+              "默认需求来源",
+              "defaultSource",
+              demandSources
+                .map((v) =>
+                  opt(v, v, editing?.defaultSource || demandSources[0]),
+                )
+                .join(""),
+            ),
+          ) +
+          optField("备注", "note", "text", editing?.note || ""),
+        (a) => ({ ...a, op: "save" }),
       );
     }
     case "partMapping": {
@@ -2474,175 +3067,6 @@ function stockImport() {
     "预览差异",
   );
 }
-function openDemandImport() {
-  const forecastFrom = monthSpan(1).period;
-  const forecastTo = monthSpan(3).periodEnd;
-  show(
-    "导入客户需求版本",
-    btn("下载 CSV 模板", "template", "", Download) +
-      notice(
-        "推荐做法：当月正式订单用「增量变更」导入；未来 3 个月月度预测按单客户用「全量覆盖」导入（范围自动对齐未来 3 个整月）。兼容新版 11 列与旧版 7 列 UTF-8 CSV。",
-      ) +
-      pair(
-        select(
-          "需求来源",
-          "source",
-          demandSources.map((v) => opt(v, v, "CSV导入")).join(""),
-        ),
-        select(
-          "导入模式",
-          "mode",
-          opt("incremental", "增量变更（未提及行保持不变）", "incremental") +
-            opt("full_snapshot", "全量覆盖（范围内缺失行标为待确认取消）"),
-        ),
-      ) +
-      '<div id="scopeFields" hidden>' +
-      pair(
-        optField("覆盖客户（全量必填）", "scopeCustomer"),
-        select(
-          "覆盖需求类型",
-          "scopeKind",
-          kinds.map((k) => opt(k, k, kinds[1])).join(""),
-        ),
-      ) +
-      pair(
-        optField("覆盖起日", "scopeFrom", "date", forecastFrom),
-        optField("覆盖止日", "scopeTo", "date", forecastTo),
-      ) +
-      "</div>" +
-      pair(
-        field("变更依据 / 版本说明", "ref", "text", "客户需求更新 " + day()),
-        select(
-          "冲突处理策略",
-          "conflictMode",
-          opt("stage", "暂存冲突行，由跟单逐条确认", "stage") +
-            opt("skip", "跳过冲突行，仅导入无冲突项"),
-        ),
-      ) +
-      field("选择 CSV 文件", "file", "file", "", 'accept=".csv"'),
-    async (a) => {
-      const rows = parseDemandCsv(await a.file.text());
-      const scope =
-        a.mode === "full_snapshot"
-          ? {
-              customer: a.scopeCustomer,
-              kind: a.scopeKind,
-              from: a.scopeFrom,
-              to: a.scopeTo,
-            }
-          : null;
-      const action = {
-        type: "importDemand",
-        mode: a.mode,
-        source: a.source,
-        ref: a.ref,
-        scope,
-        conflictMode: a.conflictMode,
-        rows,
-      };
-      const preview = previewDemandImport(s, action);
-      const { summary, lines } = preview;
-      const impactedPlans = lines.reduce((n, l) => n + l.relatedPlanCount, 0);
-      const impactedLongLead = lines.reduce((n, l) => n + l.longLeadCount, 0);
-      show(
-        "核对需求版本差异",
-        detail(
-          [
-            "来源 / 模式",
-            preview.source +
-              " · " +
-              (preview.mode === "full_snapshot" ? "全量覆盖" : "增量变更"),
-          ],
-          [
-            "新增 / 增量 / 减量 / 清零 / 取消",
-            [
-              summary.added,
-              summary.increased,
-              summary.decreased + summary.adjusted,
-              summary.zeroed,
-              summary.cancelled,
-            ].join(" / "),
-          ],
-          [
-            "不变 / 冲突待确认",
-            summary.unchanged + " / " + summary.pendingConfirm,
-          ],
-        ) +
-          (impactedPlans || impactedLongLead
-            ? '<div class="notice warn">关联下游提醒：涉及 ' +
-              impactedPlans +
-              " 项未完生产计划、" +
-              impactedLongLead +
-              " 项超 90 天采购周期物料。</div>"
-            : "") +
-          '<div class="scroll"><table><thead><tr><th>需求编号 / 件号</th><th>期间</th><th>原 → 新</th><th>变化</th><th>提示/冲突</th></tr></thead><tbody>' +
-          lines
-            .map(
-              (l) =>
-                "<tr><td>" +
-                esc(l.orderId) +
-                "<br><small>" +
-                esc(l.part) +
-                "</small></td><td>" +
-                esc(l.rawPeriod) +
-                "</td><td>" +
-                (l.prevQty == null ? "—" : fmt(l.prevQty)) +
-                " → " +
-                fmt(l.nextQty) +
-                "</td><td>" +
-                tag(
-                  l.action,
-                  l.conflicts.length || l.missingFromSnapshot
-                    ? "orange"
-                    : l.action === "新增"
-                      ? "green"
-                      : "purple",
-                ) +
-                "</td><td>" +
-                esc(
-                  l.conflicts.join("；") ||
-                    (l.missingFromSnapshot
-                      ? "全量未覆盖，将转入待确认取消"
-                      : "—"),
-                ) +
-                "</td></tr>",
-            )
-            .join("") +
-          "</tbody></table></div>",
-        () => sync(action),
-        "确认导入 " + lines.length + " 行",
-      );
-    },
-    "预览版本差异",
-  );
-  const modeSelect = modal.querySelector("[name=mode]");
-  const scopeKindSelect = modal.querySelector("[name=scopeKind]");
-  const scopeCustomerInput = modal.querySelector("[name=scopeCustomer]");
-  const scopeFromInput = modal.querySelector("[name=scopeFrom]");
-  const scopeToInput = modal.querySelector("[name=scopeTo]");
-  const scopeBox = $("#scopeFields");
-  const syncScopeFields = () => {
-    const isFull = modeSelect.value === "full_snapshot";
-    scopeBox.hidden = !isFull;
-    scopeCustomerInput.required = isFull;
-    scopeFromInput.required = isFull;
-    scopeToInput.required = isFull;
-  };
-  scopeKindSelect.onchange = () => {
-    if (scopeKindSelect.value === kinds[1]) {
-      scopeFromInput.value = forecastFrom;
-      scopeToInput.value = forecastTo;
-    } else if (scopeKindSelect.value === kinds[0]) {
-      scopeFromInput.value = monthSpan(0).period;
-      scopeToInput.value = monthSpan(0).periodEnd;
-    } else {
-      scopeFromInput.value = day();
-      scopeToInput.value = day(28);
-    }
-  };
-  modeSelect.onchange = syncScopeFields;
-  syncScopeFields();
-}
 function openRevisions() {
   const list = s.demandRevisions || [];
   show(
@@ -2665,7 +3089,7 @@ function openRevisions() {
             ),
           )
           .join("")
-      : '<div class="empty">暂无历史导入版本</div>',
+      : '<div class="empty">暂无需求版本记录</div>',
   );
 }
 function openRevisionDiff(revId) {
@@ -2676,7 +3100,14 @@ function openRevisionDiff(revId) {
     detail(
       ["接收时间", beijing(r.time)],
       ["来源 / 提交人", r.source + " · " + r.user],
-      ["模式", r.mode === "full_snapshot" ? "全量覆盖" : "增量变更"],
+      [
+        "方式",
+        r.mode === "full_snapshot"
+          ? "全量覆盖"
+          : r.mode === "incremental"
+            ? "增量变更"
+            : "人工录入/变更",
+      ],
       ["说明", r.ref],
       ["当前状态", r.state],
     ) +
@@ -2704,6 +3135,41 @@ function openRevisionDiff(revId) {
         )
         .join("") +
       "</tbody></table></div>",
+  );
+}
+function openCustomers() {
+  const list = s.customerInfos || [];
+  show(
+    "客户信息维护",
+    (allow("customerInfo")
+      ? act("customerInfo", "new", "primary", "新增客户信息", Plus)
+      : notice("仅交付计划或管理员可维护客户信息档案。")) +
+      (list.length
+        ? '<div class="scroll"><table><thead><tr><th>客户名称 / 项目</th><th>客户基地</th><th>客户件号</th><th>默认收货点</th><th>默认来源</th><th>操作</th></tr></thead><tbody>' +
+          list
+            .map(
+              (c) =>
+                "<tr><td>" +
+                esc(c.customer) +
+                (c.project ? "<small>" + esc(c.project) + "</small>" : "") +
+                "</td><td>" +
+                esc(c.customerSite || "—") +
+                "</td><td>" +
+                esc(c.part) +
+                "</td><td>" +
+                esc(c.dest || "—") +
+                "</td><td>" +
+                tag(esc(c.defaultSource || demandSources[0]), "blue") +
+                "</td><td>" +
+                (allow("customerInfo")
+                  ? btn("编辑", "customerInfo:" + c.id, "flat") +
+                    btn("删除", "removeCustomerInfo:" + c.id, "flat")
+                  : "—") +
+                "</td></tr>",
+            )
+            .join("") +
+          "</tbody></table></div>"
+        : '<div class="empty">暂未维护客户信息，请点击上方按钮建档</div>'),
   );
 }
 function openMappings() {
@@ -2905,6 +3371,19 @@ document.addEventListener("click", (e) => {
       demandTab = id;
       render();
       break;
+    case "demandView":
+      demandView = id;
+      render();
+      break;
+    case "demandMonth":
+      page = 1;
+      demandTab = "";
+      demandKind = id === monthKey(0) ? kinds[0] : kinds[1];
+      filter = "";
+      periodMode = "月";
+      periodDay = id + "-01";
+      render();
+      break;
     case "demandFocus":
       page = 1;
       demandTab = "";
@@ -2926,6 +3405,21 @@ document.addEventListener("click", (e) => {
       break;
     case "diff":
       openRevisionDiff(id);
+      break;
+    case "customers":
+      openCustomers();
+      break;
+    case "removeCustomerInfo":
+      show(
+        "删除客户信息",
+        notice(
+          "确认删除客户信息 " +
+            esc(id) +
+            "？已录入的历史需求不会受影响，但新增需求时将不再可选。",
+        ),
+        () => sync({ type: "customerInfo", op: "remove", id }),
+        "确认删除",
+      );
       break;
     case "mappings":
       openMappings();
@@ -2974,12 +3468,6 @@ document.addEventListener("click", (e) => {
           }),
         t === "confirmApply" ? "确认生效" : "确认驳回",
       );
-      break;
-    case "template":
-      download("需求模板.csv", demandTemplate(day()));
-      break;
-    case "import":
-      openDemandImport();
       break;
     default:
       command(t, id);

@@ -7,7 +7,6 @@ import {
   applyDemandAction,
   matchMappings,
   parsePeriod,
-  previewDemandImport,
   isoWeekPeriod,
   demandTier,
 } from "./demand.mjs";
@@ -15,7 +14,6 @@ export {
   kinds,
   demandSources,
   parsePeriod,
-  previewDemandImport,
   matchMappings,
   isoWeekPeriod,
   demandTier,
@@ -36,6 +34,7 @@ export const blank = () => ({
   demandRevisions: [],
   partMappings: [],
   demandOffsets: [],
+  customerInfos: [],
 });
 export const rights = {
   仓库: ["instant", "importStock", "inventory", "count", "ship", "finish"],
@@ -43,9 +42,10 @@ export const rights = {
   物料计划: ["lead"],
   交付计划: [
     "order",
-    "importDemand",
+    "reviseDemand",
     "confirmDemand",
     "offsetDemand",
+    "customerInfo",
     "batch",
     "reviseBatch",
     "receive",
@@ -98,6 +98,21 @@ export function sample() {
     "澜川汽车",
     "华越汽车",
   ];
+  const projects = ["X1 平台", "E3 车型", "T9 SUV", "L5 轿跑", "H7 纯电"];
+  customers.forEach((customer, idx) => {
+    for (let k = 0; k < 6; k++) {
+      s.customerInfos.push({
+        id: `CI-${idx + 1}-${k + 1}`,
+        customer,
+        project: projects[idx],
+        customerSite: customer + "基地",
+        part: "OEM-" + (60201 + k),
+        dest: customer + "总装仓",
+        defaultSource: (idx + k) % 3 === 0 ? "邮件" : "SRM",
+        note: "",
+      });
+    }
+  });
   const volumes = [
     1200, 860, 1600, 1100, 1850, 1450, 950, 1500, 900, 1300, 1850, 1400, 2100,
     1750,
@@ -107,14 +122,21 @@ export function sample() {
       site = sites[i % 2],
       due = day(i - 7),
       id = "PO-" + day().slice(2, 7).replace("-", "") + "-" + (1021 + i),
-      customer = customers[i % 5];
+      cIdx = i % 5,
+      customer = customers[cIdx],
+      part = "OEM-" + (60201 + (i % 6));
     s.orders.push({
       id,
       customer,
+      project: projects[cIdx],
+      customerInfoId: `CI-${cIdx + 1}-${(i % 6) + 1}`,
+      customerSite: customer + "基地",
+      dest: customer + "总装仓",
       kind: kinds[0],
-      part: "OEM-" + (60201 + (i % 6)),
+      part,
       qty: q + 200,
       period: due,
+      source: i % 3 === 0 ? "邮件" : "SRM",
       owner: ["林晓", "李明", "陈星"][i % 3],
     });
     const shipped =
@@ -146,7 +168,10 @@ export function sample() {
     s.orders.push({
       id: `FC-10${offset}`,
       customer: customers[0],
+      project: projects[0],
+      customerInfoId: "CI-1-1",
       customerSite: customers[0] + "基地",
+      dest: customers[0] + "总装仓",
       part: "OEM-60201",
       qty: [4800, 5200, 5000][idx],
       kind: kinds[1],
@@ -160,7 +185,10 @@ export function sample() {
   s.orders.push({
     id: "WK-101",
     customer: customers[0],
+    project: projects[0],
+    customerInfoId: "CI-1-1",
     customerSite: customers[0] + "基地",
+    dest: customers[0] + "总装仓",
     part: "OEM-60201",
     qty: 1200,
     kind: kinds[2],
@@ -173,7 +201,10 @@ export function sample() {
   s.orders.push({
     id: "DY-101",
     customer: customers[0],
+    project: projects[0],
+    customerInfoId: "CI-1-1",
     customerSite: customers[0] + "基地",
+    dest: customers[0] + "总装仓",
     part: "OEM-60201",
     qty: 400,
     kind: kinds[3],
@@ -182,7 +213,7 @@ export function sample() {
     period: day(2),
     periodEnd: day(2),
     owner: "林晓",
-    source: "微盘",
+    source: "邮件",
     rev: 1,
     status: "生效中",
   });
@@ -248,7 +279,7 @@ export function sample() {
     user: "林晓",
     source: "SRM",
     ref: "SRM 月度滚动需求发布",
-    mode: "incremental",
+    mode: "manual",
     scope: null,
     state: "已生效",
     summary: {
@@ -560,8 +591,9 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
       break;
     }
     case "order":
-    case "importDemand":
+    case "reviseDemand":
     case "confirmDemand":
+    case "customerInfo":
     case "partMapping":
     case "offsetDemand":
     case "reviseBatch":

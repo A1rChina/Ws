@@ -722,6 +722,209 @@ progress::-moz-progress-bar {
 .erp p {
   margin-top: 10px;
 }
+/* Demand visual overview, formal order cards & 3-month forecast timeline */
+.demandBars {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 16px;
+  align-items: end;
+}
+.demandCol {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  text-align: center;
+  padding: 10px 8px;
+  border-radius: var(--tone-radius-md);
+  border: 1px solid transparent;
+}
+.demandCol:hover {
+  background: var(--tone-bg-hover);
+  border-color: var(--hair);
+}
+.demandColTrack {
+  height: 112px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: var(--quiet);
+  border-radius: 8px;
+  padding: 6px 14px 0;
+  overflow: hidden;
+}
+.demandColFill {
+  width: 100%;
+  max-width: 44px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  border-radius: 6px 6px 0 0;
+  overflow: hidden;
+  min-height: 4px;
+  background: var(--tone-chart-2, #94a3b8);
+}
+.demandColFill.forecast {
+  background: var(--tone-chart-5);
+}
+.demandColDone {
+  width: 100%;
+  background: var(--ink);
+  opacity: 0.78;
+}
+.demandCol b {
+  font-size: 14px;
+  font-weight: 620;
+}
+.demandCol small {
+  font-size: 11px;
+  line-height: 1.35;
+}
+.sourceBar {
+  display: flex;
+  height: 8px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--quiet);
+  margin: 10px 0 8px;
+}
+.sourceBar > i:first-child {
+  background: var(--tone-chart-1);
+}
+.sourceBar > i:last-child {
+  background: var(--tone-chart-3);
+}
+.demandBoard {
+  padding: var(--pad);
+  display: grid;
+  gap: 22px;
+}
+.demandSectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.demandSectionHead h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.demandGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 14px;
+}
+.demandCard {
+  padding: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  cursor: pointer;
+  transition:
+    box-shadow var(--tone-dur-micro) var(--tone-ease-out),
+    transform var(--tone-dur-micro) var(--tone-ease-out);
+}
+.demandCard:hover {
+  box-shadow: var(--tone-shadow-md);
+  border-color: var(--tone-border-strong);
+  transform: translateY(-1px);
+}
+.demandCardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.demandCardHead b {
+  font-size: 14px;
+  font-family: var(--mono);
+}
+.demandProgress {
+  display: grid;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--quiet);
+}
+.demandProgress progress {
+  width: 100%;
+  height: 6px;
+}
+.demandCardFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px solid var(--tone-border-subtle);
+}
+.forecastList {
+  display: grid;
+  gap: 12px;
+}
+.forecastCard {
+  padding: 15px;
+  display: grid;
+  gap: 12px;
+}
+.forecastCols {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.forecastSlot {
+  min-width: 0;
+  overflow: hidden;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--hair);
+  background: var(--tone-bg);
+  text-align: left;
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+.forecastSlot .between {
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+.forecastSlot .row {
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.forecastSlot small {
+  overflow-wrap: anywhere;
+}
+button.forecastSlot:hover {
+  border-color: var(--tone-border-strong);
+  background: var(--tone-bg-hover);
+}
+.forecastSlot.emptySlot {
+  border-style: dashed;
+  background: transparent;
+  color: var(--muted);
+  place-content: center;
+  min-height: 86px;
+  text-align: center;
+}
+.forecastSlot .slotQty {
+  font: 600 18px/1.2 var(--tone-font-display);
+  letter-spacing: -0.02em;
+}
+.forecastSlot progress {
+  width: 100%;
+  height: 5px;
+}
+.demandChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .empty {
   text-align: center;
   color: var(--muted);
@@ -1262,6 +1465,13 @@ dialog th {
     min-height: 38px;
   }
   .pair {
+    grid-template-columns: 1fr;
+  }
+  .demandBars,
+  .forecastCols {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .demandGrid {
     grid-template-columns: 1fr;
   }
   dialog:not(.login, .finder) {
