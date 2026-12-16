@@ -6,6 +6,7 @@ import {
   blank,
   can,
   day,
+  monthKey,
   parsePeriod,
   previewDemandImport,
   sample,
@@ -103,7 +104,10 @@ test("预测不发运，PO分批不超量，发货与收货独立", () => {
     period: day(),
     owner: "林",
   };
-  apply(s, { type: "order", rows: [o, { ...o, id: "F", kind: "月度预测" }] });
+  apply(s, {
+    type: "order",
+    rows: [o, { ...o, id: "F", kind: "月度预测", period: monthKey(1) }],
+  });
   const b = {
     type: "batch",
     id: "D",
@@ -1028,4 +1032,210 @@ test("需求 CSV 解析同时兼容新版 11 列与旧版 7 列模板", () => {
   assert.equal(legacyRows[0].id, "PO-OLD-1");
   assert.equal(legacyRows[0].rawPeriod, "2027-02-01");
   assert.throws(() => parseDemandCsv("错误表头\n1,2,3"));
+});
+
+test("当月正式订单与未来3月预测模式：期间校验、防重、待确认禁拆批及冲抵方向校验", () => {
+  const s = fixture();
+  const m1 = monthKey(1);
+  const m3 = monthKey(3);
+  const m1Span = parsePeriod(m1);
+  const m3Span = parsePeriod(m3);
+
+  // 1. 期间粒度须匹配需求类型
+  for (const bad of [
+    { id: "BAD-FC-1", kind: "月度预测", rawPeriod: day() },
+    { id: "BAD-FC-2", kind: "月度预测", rawPeriod: "2027-W03" },
+    { id: "BAD-WK", kind: "周滚动计划", rawPeriod: m1 },
+    { id: "BAD-DY", kind: "每日要货", rawPeriod: m1 },
+    { id: "BAD-PO", kind: "正式订单", rawPeriod: "2027-W03" },
+  ]) {
+    assert.throws(
+      () =>
+        apply(s, {
+          type: "order",
+          rows: [
+            {
+              ...bad,
+              customer: "星海汽车",
+              part: "OEM-001",
+              qty: 100,
+              owner: "林晓",
+            },
+          ],
+        }),
+      /期间/,
+    );
+  }
+
+  // 2. 防止同一客户+件号+月份的月度预测重复建档
+  apply(s, {
+    type: "order",
+    rows: [
+      {
+        id: "FC-M1",
+        kind: "月度预测",
+        customer: "星海汽车",
+        part: "OEM-001",
+        qty: 500,
+        rawPeriod: m1,
+        owner: "林晓",
+      },
+      {
+        id: "PO-CUR",
+        kind: "正式订单",
+        customer: "星海汽车",
+        part: "OEM-001",
+        qty: 200,
+        rawPeriod: day(),
+        owner: "林晓",
+      },
+    ],
+  });
+  assert.throws(
+    () =>
+      apply(s, {
+        type: "order",
+        rows: [
+          {
+            id: "FC-M1-DUP",
+            kind: "月度预测",
+            customer: "星海汽车",
+            part: "OEM-001",
+            qty: 300,
+            rawPeriod: m1,
+            owner: "林晓",
+          },
+        ],
+      }),
+    /已存在同客户/,
+  );
+  assert.throws(
+    () =>
+      previewDemandImport(s, {
+        mode: "incremental",
+        source: "SRM",
+        ref: "冲突编号导入",
+        rows: [
+          {
+            id: "FC-M1-OTHER",
+            kind: "月度预测",
+            customer: "星海汽车",
+            part: "OEM-001",
+            qty: 600,
+            rawPeriod: m1,
+            owner: "林晓",
+          },
+        ],
+      }),
+    /已存在同客户/,
+  );
+
+  // 3. 全量覆盖月度预测须按完整月份覆盖
+  assert.throws(
+    () =>
+      previewDemandImport(s, {
+        mode: "full_snapshot",
+        source: "SRM",
+        ref: "不完整月末范围",
+        scope: {
+          customer: "星海汽车",
+          kind: "月度预测",
+          from: m1Span.period,
+          to: m3Span.period,
+        },
+        rows: [
+          {
+            id: "",
+            kind: "月度预测",
+            customer: "星海汽车",
+            part: "OEM-001",
+            qty: 600,
+            rawPeriod: m3,
+            owner: "林晓",
+          },
+        ],
+      }),
+    /完整月份/,
+  );
+
+  // 4. 禁止反向冲抵（正式订单不能作为月度预测的上级）
+  assert.throws(
+    () =>
+      apply(s, {
+        type: "offsetDemand",
+        id: "OF-REV",
+        parentId: "PO-CUR",
+        childId: "FC-M1",
+        qty: 100,
+      }),
+    /冲抵方向/,
+  );
+
+  // 5. 正式订单存在待确认变更时禁止分解至交付计划，确认/驳回后恢复拆批
+  apply(s, {
+    type: "batch",
+    id: "DL-CUR-1",
+    po: "PO-CUR",
+    site: "一厂",
+    sku: "A",
+    qty: 50,
+    when: day(2) + "T09:00",
+    dest: "总装仓",
+  });
+  apply(s, {
+    type: "importDemand",
+    mode: "incremental",
+    source: "邮件",
+    ref: "客户减量待核",
+    rows: [
+      {
+        id: "PO-CUR",
+        kind: "正式订单",
+        customer: "星海汽车",
+        part: "OEM-001",
+        qty: 40,
+        rawPeriod: day(),
+        owner: "林晓",
+      },
+    ],
+  });
+  assert.throws(
+    () =>
+      apply(s, {
+        type: "batch",
+        id: "DL-CUR-2",
+        po: "PO-CUR",
+        site: "一厂",
+        sku: "A",
+        qty: 10,
+        when: day(3) + "T09:00",
+        dest: "总装仓",
+      }),
+    /待确认变更/,
+  );
+  apply(s, {
+    type: "confirmDemand",
+    id: "PO-CUR",
+    decision: "reject",
+    note: "核对后按原单 200 件执行",
+  });
+  apply(s, {
+    type: "batch",
+    id: "DL-CUR-2",
+    po: "PO-CUR",
+    site: "一厂",
+    sku: "A",
+    qty: 10,
+    when: day(3) + "T09:00",
+    dest: "总装仓",
+  });
+
+  // 6. 演示数据包含未来3个月预测且均符合格式分析
+  const demo = sample();
+  const forecasts = analyze(demo).orders.filter((x) => x.kind === "月度预测");
+  assert.equal(forecasts.length, 3);
+  assert.deepEqual(
+    forecasts.map((x) => x.rawPeriod),
+    [monthKey(1), monthKey(2), monthKey(3)],
+  );
 });

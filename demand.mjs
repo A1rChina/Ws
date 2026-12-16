@@ -50,6 +50,35 @@ function isoWeekInfo(ms) {
   return { year, week };
 }
 
+export function isoWeekPeriod(ms) {
+  const { year, week } = isoWeekInfo(ms);
+  return `${year}-W${String(week).padStart(2, "0")}`;
+}
+
+export function demandTier(kind) {
+  return [kinds[1], kinds[0], kinds[2], kinds[3]].indexOf(kind);
+}
+
+export function validateKindPeriod(kind, parsed) {
+  if (kind === kinds[1])
+    ensure(parsed.granularity === "month", "月度预测期间须为 YYYY-MM 月份格式");
+  else if (kind === kinds[2])
+    ensure(
+      parsed.granularity === "week",
+      "周滚动计划期间须为 YYYY-Www 周次格式",
+    );
+  else if (kind === kinds[3])
+    ensure(
+      parsed.granularity === "day",
+      "每日要货期间须为 YYYY-MM-DD 日期格式",
+    );
+  else
+    ensure(
+      parsed.granularity === "day" || parsed.granularity === "month",
+      "正式订单期间应为 YYYY-MM-DD 或 YYYY-MM",
+    );
+}
+
 export function parsePeriod(raw) {
   const v = word(String(raw ?? ""), "期间");
   if (/^\d{4}-\d\d-\d\d$/.test(v)) {
@@ -274,6 +303,7 @@ export function previewDemandImport(
       const dest = optWord(raw.dest);
       const unit = optWord(raw.unit, 20) || "件";
       const parsed = parsePeriod(raw.rawPeriod || raw.period);
+      validateKindPeriod(raw.kind, parsed);
       const opRaw = optWord(raw.op, 20);
       ensure(
         ["", "新增", "更新", "修改", "取消"].includes(opRaw),
@@ -286,8 +316,8 @@ export function previewDemandImport(
           customer === normalizedScope.customer &&
             raw.kind === normalizedScope.kind &&
             parsed.period >= normalizedScope.from &&
-            parsed.period <= normalizedScope.to,
-          "行内容超出所选全量覆盖范围",
+            parsed.periodEnd <= normalizedScope.to,
+          "行内容超出所选全量覆盖范围（月度预测请按完整月份起止日设置）",
         );
       }
 
@@ -307,6 +337,10 @@ export function previewDemandImport(
           id = matched.id;
         } else if (matched && id === matched.id) {
           existing = matched;
+        } else if (matched && matched.status !== "已取消") {
+          throw Error(
+            `已存在同客户、件号与期间的${raw.kind}（${matched.id}），请留空编号或沿用原编号`,
+          );
         }
       }
       ensure(id, "需求编号不能为空");
@@ -391,7 +425,7 @@ export function previewDemandImport(
         o.customer === normalizedScope.customer &&
         o.kind === normalizedScope.kind &&
         o.period >= normalizedScope.from &&
-        o.period <= normalizedScope.to &&
+        o.periodEnd <= normalizedScope.to &&
         o.status !== "已取消" &&
         !matchedExistingIds.has(o.id)
       ) {
@@ -468,14 +502,44 @@ export function applyDemandAction(s, a, user) {
         const id = word(r.id, "需求编号");
         ensure(!s.orders.some((x) => x.id === id), "编号重复 " + id);
         const parsed = parsePeriod(r.rawPeriod || r.period);
+        validateKindPeriod(r.kind, parsed);
+        const customer = word(r.customer, "客户");
+        const customerSite = optWord(r.customerSite);
+        const part = word(r.part, "客户件号");
+        if (isCompositeKind(r.kind)) {
+          const ck = compositeKey(
+            customer,
+            customerSite,
+            r.kind,
+            part,
+            parsed.rawPeriod,
+          );
+          const dup = s.orders
+            .map(normalizeOrder)
+            .find(
+              (x) =>
+                x.status !== "已取消" &&
+                compositeKey(
+                  x.customer,
+                  x.customerSite,
+                  x.kind,
+                  x.part,
+                  x.rawPeriod,
+                ) === ck,
+            );
+          ensure(
+            !dup,
+            `已存在同客户、件号与期间的${r.kind}（${dup?.id}），请通过版本导入更新`,
+          );
+        }
         const source = r.source || "手工";
         ensure(demandSources.includes(source), "未知需求来源");
         s.orders.unshift({
           id,
           kind: r.kind,
-          part: word(r.part, "客户件号"),
-          customer: word(r.customer, "客户"),
-          customerSite: optWord(r.customerSite),
+          part,
+          customer,
+          customerSite,
           dest: optWord(r.dest),
           poLine: optWord(r.poLine, 80) || (r.kind === kinds[0] ? id : ""),
           unit: optWord(r.unit, 20) || "件",
@@ -784,6 +848,10 @@ export function applyDemandAction(s, a, user) {
       ensure(
         parent.customer === child.customer && parent.part === child.part,
         "仅同客户且同客户件号的需求允许建立冲抵",
+      );
+      ensure(
+        demandTier(parent.kind) <= demandTier(child.kind),
+        "冲抵方向有误：仅允许上级需求（如月度预测）冲抵同级或下级需求（如正式订单）",
       );
       const id = word(a.id, "冲抵编号");
       ensure(!s.demandOffsets.some((x) => x.id === id), "冲抵编号重复 " + id);

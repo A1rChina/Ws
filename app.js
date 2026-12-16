@@ -44,6 +44,10 @@ import {
   previewStock,
   analyze,
   day,
+  monthKey,
+  parsePeriod,
+  isoWeekPeriod,
+  demandTier,
   sample,
   apply,
   kinds,
@@ -656,7 +660,7 @@ function render() {
         " 批，另有 " +
         batches.filter((b) => b.late && !b.when.startsWith(day())).length +
         " 批往期交付逾期",
-      "各类需求保留原始期间与版本，仅确认冲抵后才扣减，仅正式订单参与分批交付",
+      "按「当期正式订单 + 未来 3 月月度预测」管理；仅确认冲抵后扣减，仅正式订单可分解至交付计划",
       "按主机厂要求到货时间排序 · 北京时间",
       "按完工日期优先分配物料，支持半成品与备货计划",
       "按单层 BOM 汇总，按同仓剩余库存计算齐套数量",
@@ -1046,6 +1050,80 @@ const status = (b) =>
           ? tag("库存不足", "orange")
           : tag("待发货");
 const when = (b) => esc(b.when.replace("T", " "));
+const monthSpan = (offset) => parsePeriod(monthKey(offset));
+function demandSummary() {
+  const active = d.orders.filter((o) => o.status !== "已取消");
+  const pendingOrders = active.filter(
+    (o) => o.kind === kinds[0] && o.balance > 0,
+  );
+  const pendingQty = pendingOrders.reduce((n, o) => n + o.balance, 0);
+  const futureMonths = [monthKey(1), monthKey(2), monthKey(3)];
+  const futureForecasts = active.filter(
+    (o) => o.kind === kinds[1] && futureMonths.includes(o.rawPeriod),
+  );
+  const forecastNet = futureForecasts.reduce((n, o) => n + o.netQty, 0);
+  const conflicts = d.orders.filter((o) => o.pendingChange).length;
+  const unmapped = active.filter((o) => !o.deliverableMappings.length).length;
+  return (
+    '<section class="tone-card box erp"><div class="between"><div class="row"><h2>作业模式 · 当月正式订单 + 未来 3 月预测</h2>' +
+    (pendingOrders.length
+      ? tag("待拆批 " + pendingOrders.length + " 笔", "purple")
+      : tag("当期订单已全部分批", "green")) +
+    '</div><div class="row">' +
+    btn(
+      "待拆批正式订单",
+      "demandFocus:order",
+      demandKind === kinds[0] && filter ? "mini selected" : "mini",
+    ) +
+    btn(
+      "未来 3 月预测",
+      "demandFocus:forecast",
+      demandKind === kinds[1] && !filter ? "mini selected" : "mini",
+    ) +
+    (conflicts
+      ? btn("处理冲突 (" + conflicts + ")", "demandTab:conflict", "mini")
+      : "") +
+    "</div></div><p>" +
+    "当期正式订单待分解至交付计划：" +
+    pendingOrders.length +
+    " 笔（剩余 " +
+    fmt(pendingQty) +
+    " 件） · 未来 3 月预测（" +
+    futureMonths[0] +
+    " ~ " +
+    futureMonths[2] +
+    "）：" +
+    futureForecasts.length +
+    " 项（净未转单 " +
+    fmt(forecastNet) +
+    " 件）" +
+    (unmapped ? " · 未映射可交付编码 " + unmapped + " 项" : "") +
+    "</p></section>"
+  );
+}
+function deliveryGuide() {
+  const readyOrders = d.orders.filter(
+    (o) =>
+      o.status !== "已取消" &&
+      o.kind === kinds[0] &&
+      o.balance > 0 &&
+      !o.pendingChange,
+  );
+  if (!readyOrders.length) return "";
+  const qty = readyOrders.reduce((n, o) => n + o.balance, 0);
+  return (
+    '<section class="tone-card box erp"><div class="between"><div class="row"><h2>待分解客户需求</h2>' +
+    tag(readyOrders.length + " 笔 · " + fmt(qty) + " 件", "purple") +
+    "</div>" +
+    btn(
+      "去客户需求拆批",
+      "focus:1",
+      allow("batch") ? "mini" : "flat",
+      ArrowRight,
+    ) +
+    "</div><p>当期正式订单确认件号映射且无待确认冲突后，即可按到货时间与收货点分解至交付计划。</p></section>"
+  );
+}
 function listing(p, short = false) {
   let heads, rows;
   const focusLabel = [
@@ -1246,6 +1324,8 @@ function listing(p, short = false) {
     ]);
   }
   return (
+    (p === 1 && !short ? demandSummary() : "") +
+    (p === 2 && !short ? deliveryGuide() : "") +
     (p === 5 ? inventoryStatus() : "") +
     '<section class="tone-card box table"><div class="between bar"><h2>' +
     (short
@@ -1509,12 +1589,13 @@ function command(type, id) {
       }[type],
     );
   switch (type) {
-    case "order":
-      return edit(
-        pair(
-          select("需求类型", "kind", kinds.map((k) => opt(k, k)).join("")),
-          field("唯一编号（含订单行）", "id"),
-        ) +
+    case "order": {
+      edit(
+        '<div class="notice" id="orderPeriodHint">当期正式订单，保存并映射编码后可分解至交付计划（支持 YYYY-MM-DD 或 YYYY-MM）</div>' +
+          pair(
+            select("需求类型", "kind", kinds.map((k) => opt(k, k)).join("")),
+            field("唯一编号（含订单行）", "id"),
+          ) +
           pair(
             field("客户", "customer"),
             optField("客户基地（可选）", "customerSite"),
@@ -1539,6 +1620,44 @@ function command(type, id) {
           ),
         (a) => ({ rows: [a] }),
       );
+      const kindSelect = modal.querySelector("[name=kind]");
+      const periodInput = modal.querySelector("[name=rawPeriod]");
+      const hintEl = $("#orderPeriodHint");
+      const defaultsByKind = {
+        [kinds[0]]: [
+          day(),
+          "当期正式订单，保存并映射编码后可分解至交付计划（支持 YYYY-MM-DD 或 YYYY-MM）",
+        ],
+        [kinds[1]]: [
+          monthKey(1),
+          "未来 3 个月月度预测（必填 YYYY-MM，如 " +
+            monthKey(1) +
+            " ~ " +
+            monthKey(3) +
+            "）",
+        ],
+        [kinds[2]]: [
+          isoWeekPeriod(Date.now() + 28800000 + 7 * 86400000),
+          "周滚动计划须填写 ISO 周次（格式 YYYY-Www，如 " +
+            isoWeekPeriod(Date.now() + 28800000 + 7 * 86400000) +
+            "）",
+        ],
+        [kinds[3]]: [day(), "每日要货须填写具体日期（格式 YYYY-MM-DD）"],
+      };
+      let lastAutoPeriod = defaultsByKind[kinds[0]][0];
+      kindSelect.onchange = () => {
+        const [suggested, hint] = defaultsByKind[kindSelect.value] || [
+          day(),
+          "",
+        ];
+        hintEl.textContent = hint;
+        if (!periodInput.value || periodInput.value === lastAutoPeriod) {
+          periodInput.value = suggested;
+        }
+        lastAutoPeriod = suggested;
+      };
+      return;
+    }
     case "demand": {
       const parentOffsets = (s.demandOffsets || []).filter(
         (x) => x.parentId === id,
@@ -1666,7 +1785,16 @@ function command(type, id) {
             )
             .join("") +
           (o.kind === kinds[0] && o.status !== "已取消" && o.balance
-            ? act("batch", id, "primary", "分配剩余 " + o.balance + " 件")
+            ? o.pendingChange
+              ? notice(
+                  "当前有待确认变更，请先确认生效或驳回新版后，再分解至交付计划。",
+                )
+              : act(
+                  "batch",
+                  id,
+                  "primary",
+                  "分解至交付计划（剩余 " + fmt(o.balance) + " 件）",
+                )
             : ""),
       );
     }
@@ -1682,9 +1810,22 @@ function command(type, id) {
           : -1;
         return edit(
           notice(
-            esc(o.customer + " · " + o.part) +
-              "，剩余 " +
-              o.balance +
+            esc(
+              o.id +
+                " · " +
+                o.customer +
+                " · " +
+                o.part +
+                "（" +
+                o.rawPeriod +
+                "）",
+            ) +
+              "<br>有效总量 " +
+              fmt(o.qty) +
+              " 件，已分批 " +
+              fmt(o.allocated) +
+              " 件，剩余可分 " +
+              fmt(o.balance) +
               " 件。请确认适用内部编码版本可交付。",
           ) +
             idField("批次编号", "DL") +
@@ -1737,6 +1878,7 @@ function command(type, id) {
           x.status !== "已取消" &&
           x.customer === o.customer &&
           x.part === o.part &&
+          demandTier(x.kind) <= demandTier(o.kind) &&
           x.qty - x.offsetOut > 0,
       );
       if (!candidates.length)
@@ -2333,11 +2475,13 @@ function stockImport() {
   );
 }
 function openDemandImport() {
+  const forecastFrom = monthSpan(1).period;
+  const forecastTo = monthSpan(3).periodEnd;
   show(
     "导入客户需求版本",
     btn("下载 CSV 模板", "template", "", Download) +
       notice(
-        "UTF-8 编码，兼容新版 11 列（支持 YYYY-MM 月度、YYYY-Www 周次、YYYY-MM-DD 日期及取消操作）与旧版 7 列模板。导入前将展示两版差异预览。",
+        "推荐做法：当月正式订单用「增量变更」导入；未来 3 个月月度预测按单客户用「全量覆盖」导入（范围自动对齐未来 3 个整月）。兼容新版 11 列与旧版 7 列 UTF-8 CSV。",
       ) +
       pair(
         select(
@@ -2358,12 +2502,12 @@ function openDemandImport() {
         select(
           "覆盖需求类型",
           "scopeKind",
-          kinds.map((k) => opt(k, k)).join(""),
+          kinds.map((k) => opt(k, k, kinds[1])).join(""),
         ),
       ) +
       pair(
-        optField("覆盖起日", "scopeFrom", "date", day(-30)),
-        optField("覆盖止日", "scopeTo", "date", day(60)),
+        optField("覆盖起日", "scopeFrom", "date", forecastFrom),
+        optField("覆盖止日", "scopeTo", "date", forecastTo),
       ) +
       "</div>" +
       pair(
@@ -2472,10 +2616,32 @@ function openDemandImport() {
     "预览版本差异",
   );
   const modeSelect = modal.querySelector("[name=mode]");
+  const scopeKindSelect = modal.querySelector("[name=scopeKind]");
+  const scopeCustomerInput = modal.querySelector("[name=scopeCustomer]");
+  const scopeFromInput = modal.querySelector("[name=scopeFrom]");
+  const scopeToInput = modal.querySelector("[name=scopeTo]");
   const scopeBox = $("#scopeFields");
-  modeSelect.onchange = () => {
-    scopeBox.hidden = modeSelect.value !== "full_snapshot";
+  const syncScopeFields = () => {
+    const isFull = modeSelect.value === "full_snapshot";
+    scopeBox.hidden = !isFull;
+    scopeCustomerInput.required = isFull;
+    scopeFromInput.required = isFull;
+    scopeToInput.required = isFull;
   };
+  scopeKindSelect.onchange = () => {
+    if (scopeKindSelect.value === kinds[1]) {
+      scopeFromInput.value = forecastFrom;
+      scopeToInput.value = forecastTo;
+    } else if (scopeKindSelect.value === kinds[0]) {
+      scopeFromInput.value = monthSpan(0).period;
+      scopeToInput.value = monthSpan(0).periodEnd;
+    } else {
+      scopeFromInput.value = day();
+      scopeToInput.value = day(28);
+    }
+  };
+  modeSelect.onchange = syncScopeFields;
+  syncScopeFields();
 }
 function openRevisions() {
   const list = s.demandRevisions || [];
@@ -2737,6 +2903,22 @@ document.addEventListener("click", (e) => {
       break;
     case "demandTab":
       demandTab = id;
+      render();
+      break;
+    case "demandFocus":
+      page = 1;
+      demandTab = "";
+      periodMode = "";
+      if (id === "order") {
+        demandKind = kinds[0];
+        filter = "pending";
+      } else if (id === "forecast") {
+        demandKind = kinds[1];
+        filter = "";
+      } else {
+        demandKind = "";
+        filter = "";
+      }
       render();
       break;
     case "revisions":

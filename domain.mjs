@@ -8,6 +8,8 @@ import {
   matchMappings,
   parsePeriod,
   previewDemandImport,
+  isoWeekPeriod,
+  demandTier,
 } from "./demand.mjs";
 export {
   kinds,
@@ -15,9 +17,15 @@ export {
   parsePeriod,
   previewDemandImport,
   matchMappings,
+  isoWeekPeriod,
+  demandTier,
 };
 export const day = (n = 0) =>
   new Date(Date.now() + 28800000 + n * 86400000).toISOString().slice(0, 10);
+export const monthKey = (offset = 0) => {
+  const [y, m] = day().split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1 + offset, 1)).toISOString().slice(0, 7);
+};
 export const blank = () => ({
   version: 0,
   items: [],
@@ -133,21 +141,21 @@ export function sample() {
         owner: "王磊",
       });
   });
-  s.orders.push({
-    id: "FC-101",
-    customer: customers[0],
-    customerSite: customers[0] + "基地",
-    part: "OEM-60201",
-    qty: 4800,
-    kind: kinds[1],
-    granularity: "month",
-    rawPeriod: day(30).slice(0, 7),
-    period: day(30),
-    periodEnd: day(59),
-    owner: "林晓",
-    source: "SRM",
-    rev: 1,
-    status: "生效中",
+  [1, 2, 3].forEach((offset, idx) => {
+    const p = parsePeriod(monthKey(offset));
+    s.orders.push({
+      id: `FC-10${offset}`,
+      customer: customers[0],
+      customerSite: customers[0] + "基地",
+      part: "OEM-60201",
+      qty: [4800, 5200, 5000][idx],
+      kind: kinds[1],
+      ...p,
+      owner: "林晓",
+      source: "SRM",
+      rev: 1,
+      status: "生效中",
+    });
   });
   s.orders.push({
     id: "WK-101",
@@ -156,10 +164,7 @@ export function sample() {
     part: "OEM-60201",
     qty: 1200,
     kind: kinds[2],
-    granularity: "week",
-    rawPeriod: day(7),
-    period: day(7),
-    periodEnd: day(13),
+    ...parsePeriod(isoWeekPeriod(Date.now() + 28800000 + 7 * 86400000)),
     owner: "林晓",
     source: "SRM",
     rev: 1,
@@ -261,7 +266,7 @@ export function sample() {
       {
         orderId: "FC-101",
         part: "OEM-60201",
-        rawPeriod: day(30).slice(0, 7),
+        rawPeriod: monthKey(1),
         prevQty: null,
         nextQty: 4800,
         action: "新增",
@@ -270,7 +275,7 @@ export function sample() {
       {
         orderId: "WK-101",
         part: "OEM-60201",
-        rawPeriod: day(7),
+        rawPeriod: isoWeekPeriod(Date.now() + 28800000 + 7 * 86400000),
         prevQty: null,
         nextQty: 1200,
         action: "新增",
@@ -565,6 +570,10 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
     case "batch": {
       const o = analyze(s).orders.find((o) => o.id === a.po);
       ensure(o && o.status !== "已取消", "需求已取消或不存在");
+      ensure(
+        !o.pendingChange,
+        "该正式订单有待确认变更，请先确认或驳回后再拆批至交付计划",
+      );
       ensure(
         o.kind === kinds[0] && num(a.qty) <= o.balance,
         "超过正式订单行剩余数量",
