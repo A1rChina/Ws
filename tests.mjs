@@ -1225,3 +1225,122 @@ test("客户信息集中维护，新增需求仅需确认件号、数量、类�
   apply(s, { type: "customerInfo", op: "remove", id: "CI-X1-01" });
   assert.equal(s.customerInfos.length, 0);
 });
+
+test("月度正式订单分次下推、追加、调整和取消保留历史", () => {
+  const s = fixture();
+  apply(s, {
+    type: "order",
+    rows: [
+      {
+        id: "M",
+        customer: "客户",
+        part: "001",
+        qty: 100,
+        kind: "正式订单",
+        period: monthKey(),
+        owner: "林",
+      },
+    ],
+  });
+  const check = (allocated, extra, remaining, extraDelta) => {
+    const snapshot = s.logs[0].deliveryChanges[0];
+    assert.deepEqual(
+      [
+        snapshot.allocated,
+        snapshot.extra,
+        snapshot.remaining,
+        snapshot.extraDelta,
+      ],
+      [allocated, extra, remaining, extraDelta],
+    );
+    assert.equal(s.orders[0].qty, 100);
+  };
+  check(0, 0, 100, 0);
+  const batch = {
+    type: "batch",
+    po: "M",
+    site: "一厂",
+    sku: "A",
+    when: day() + "T10:00",
+    dest: "一号仓",
+  };
+  apply(s, { ...batch, id: "D1", qty: 70 });
+  check(70, 0, 30, 0);
+  apply(s, { ...batch, id: "D2", qty: 40 });
+  check(110, 10, 0, 10);
+  apply(s, { ...batch, id: "D3", qty: 5 });
+  check(115, 15, 0, 5);
+  apply(s, { type: "reviseBatch", id: "D2", qty: 50, ref: "增量" });
+  check(125, 25, 0, 10);
+  apply(s, { type: "reviseBatch", id: "D2", qty: 0, ref: "取消" });
+  check(75, 0, 25, -25);
+  assert.equal(s.logs[3].deliveryChanges[0].extra, 10);
+});
+
+import { parseGrid } from "./matrix.mjs";
+test("Excel 数量矩阵保留空格位置，拒绝越界和非法数量", () => {
+  assert.deepEqual(parseGrid("1\t\t2\r\n3\t4\t0\r\n", 3, 2), [
+    ["1", "", "2"],
+    ["3", "4", "0"],
+  ]);
+  for (const v of ["-2", "0.1", "abc", "1\t2", "1\n2"])
+    assert.throws(() => parseGrid(v, 1, 1));
+});
+test("项目批量下推整单校验并按需求记录差额", () => {
+  const s = fixture();
+  apply(s, {
+    type: "order",
+    rows: ["P", "Q"].map((id) => ({
+      id,
+      customer: "客户",
+      project: "A",
+      part: id,
+      qty: 30,
+      kind: "正式订单",
+      period: monthKey(),
+      owner: "林",
+    })),
+  });
+  const row = {
+    po: "P",
+    qty: 20,
+    site: "一厂",
+    sku: "A",
+    dest: "仓库",
+    when: day() + "T09:00",
+  };
+  const a = {
+    type: "batch",
+    project: "A",
+    month: monthKey(),
+    id: "DL",
+    rows: [row, { ...row, when: day(1) + "T09:00" }, { ...row, po: "Q" }],
+  };
+  const saved = structuredClone(s);
+  for (const bad of [
+    { ...a, project: "X" },
+    { ...a, rows: [row, row] },
+    { ...a, rows: [row, { ...row, po: "Q", qty: -1 }] },
+  ]) {
+    assert.throws(() => apply(s, bad));
+    assert.deepEqual(s, saved);
+  }
+  assert.throws(() => apply(s, a, { role: "只读" }));
+  apply(s, a, { role: "交付计划", name: "林" });
+  assert.equal(s.version, saved.version + 1);
+  assert.deepEqual(
+    s.batches.map((b) => b.id),
+    ["DL-1", "DL-2", "DL-3"],
+  );
+  assert.deepEqual(
+    s.logs[0].deliveryChanges
+      .slice()
+      .sort((a, b) => a.po.localeCompare(b.po))
+      .map((x) => [x.extra, x.remaining]),
+    [
+      [10, 0],
+      [0, 10],
+    ],
+  );
+  assert.throws(() => apply(s, a));
+});

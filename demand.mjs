@@ -760,11 +760,17 @@ export function applyDemandAction(s, a, user) {
         return `取消批次 ${b.id} · ${ref}`;
       }
       ensure(qty >= b.sent, `批次数量不能低于已发货数量（${b.sent}）`);
+      if (qty > b.qty)
+        ensure(
+          o.status !== "已取消" && !o.pendingChange,
+          "需求已取消或有待确认变更，不能增加批次数量",
+        );
       const otherBatchesQty = s.batches
         .filter((x) => x.po === b.po && x.id !== b.id)
         .reduce((n, x) => n + x.qty, 0);
       ensure(
-        otherBatchesQty + qty <= o.qty,
+        (o.kind === kinds[0] && normalizeOrder(o).granularity === "month") ||
+          otherBatchesQty + qty <= o.qty,
         `超过订单当前有效数量（最多 ${Math.max(0, o.qty - otherBatchesQty)} 件）`,
       );
       const prevQty = b.qty;
@@ -823,6 +829,12 @@ export function analyzeDemands(s) {
       sentQty: stats.sent,
       receivedQty: stats.received,
       balance,
+      extra:
+        o.kind === kinds[0] &&
+        o.granularity === "month" &&
+        o.status !== "已取消"
+          ? Math.max(0, allocated - o.qty)
+          : 0,
       overAllocated: o.status !== "已取消" && allocated > o.qty,
       offsetOut,
       offsetIn,

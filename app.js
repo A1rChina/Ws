@@ -1,3 +1,4 @@
+import { openMatrix } from "./matrix.mjs";
 import readXlsxFile, { readSheetNames } from "read-excel-file";
 import { instantPreview, exportTime } from "./instant.mjs";
 import {
@@ -761,7 +762,7 @@ function search() {
   const selector =
     page === 1 && !demandTab && demandView === "board"
       ? "article [data-filter-item]"
-      : "article tbody tr";
+      : "article .table tbody tr";
   for (const el of document.querySelectorAll(selector)) {
     const haystack = (el.dataset.search || el.textContent).toLowerCase();
     el.hidden = !haystack.includes(q.trim().toLowerCase());
@@ -1298,9 +1299,14 @@ function demandBoardHtml(filtered) {
                     : "") +
                   (o.status !== "已取消" &&
                   !o.pendingChange &&
-                  o.balance > 0 &&
+                  (o.balance > 0 || o.granularity === "month") &&
                   allow("batch")
-                    ? act("batch", o.id, "mini", "拆批至交付")
+                    ? act(
+                        "batch",
+                        o.id,
+                        "mini",
+                        o.balance ? "下推交付" : "追加交付",
+                      )
                     : "") +
                   "</div></div></article>"
                 );
@@ -1464,11 +1470,54 @@ function demandBoardHtml(filtered) {
     '<div class="demandBoard">' + formalSection + forecastSection + "</div>"
   );
 }
+function deliveryHistory(id) {
+  const rows = s.logs.flatMap((log) =>
+    (log.deliveryChanges || [])
+      .filter((x) => x.po === id)
+      .map(
+        (x) =>
+          `<tr><td>${beijing(log.time)}<small>${esc(log.user)}</small></td><td>${esc(types[log.type])}<small>${esc(log.ref)}</small></td>
+    <td>${esc(x.month)}<small>${esc(x.status)}</small></td><td>${fmt(x.demand)}</td><td>${fmt(x.allocated)}</td>
+    <td>${x.extraDelta > 0 ? "+" : ""}${fmt(x.extraDelta)}</td><td>${fmt(x.extra)}</td><td>${fmt(x.remaining)}</td></tr>`,
+      ),
+  );
+  return rows.length
+    ? `<details><summary>月度下推记录（${rows.length}）</summary><div class="scroll"><table>
+    <thead><tr><th>时间 / 经办人</th><th>操作 / 编号</th><th>月份</th><th>需求量</th><th>已下推</th><th>追加变动</th><th>当前追加</th><th>未下推</th></tr></thead>
+    <tbody>${rows.join("")}</tbody></table></div></details>`
+    : "";
+}
+function monthlyDelivery() {
+  const orders = d.orders
+    .filter(
+      (o) =>
+        o.kind === kinds[0] &&
+        o.granularity === "month" &&
+        o.status !== "已取消",
+    )
+    .sort((a, b) => b.rawPeriod.localeCompare(a.rawPeriod));
+  if (!orders.length) return "";
+  return `<section class="tone-card box erp"><div class="between"><h2>月度需求下推</h2>${allow("batch") ? btn("批量下推交付", "matrix", "primary") : ""}</div>
+  <p>按需求月份和订单行统计。超出需求量的部分自动追加，调整或取消批次后重新计算。下推数量包含尚未发货的批次。</p>
+  <div class="scroll"><table><thead><tr><th>需求月份</th><th>客户 / 件号</th><th>需求编号</th><th>需求量</th><th>已下推</th><th>追加</th><th>未下推</th><th>操作</th></tr></thead><tbody>
+  ${orders
+    .map(
+      (
+        o,
+      ) => `<tr><td>${esc(o.rawPeriod)}</td><td>${esc(o.customer)} / ${esc(o.part)}</td>
+  <td>${btn(esc(o.id), "demand:" + o.id, "flat")}</td><td>${fmt(o.qty)} ${esc(o.unit)}</td><td>${fmt(o.allocated)}</td>
+  <td>${o.extra ? tag(fmt(o.extra), "purple") : "0"}</td><td>${fmt(o.balance)}</td>
+  <td>${o.pendingChange ? "变更待确认" : allow("batch") ? act("batch", o.id, "mini", o.balance ? "下推交付" : "追加交付") : ""}</td></tr>`,
+    )
+    .join("")}
+  </tbody></table></div></section>`;
+}
 function deliveryGuide() {
   const readyOrders = d.orders.filter(
     (o) =>
       o.status !== "已取消" &&
       o.kind === kinds[0] &&
+      o.granularity !== "month" &&
       o.balance > 0 &&
       !o.pendingChange,
   );
@@ -1684,7 +1733,7 @@ function listing(p, short = false) {
   }
   return (
     (p === 1 && !short ? demandVisualHeader() : "") +
-    (p === 2 && !short ? deliveryGuide() : "") +
+    (p === 2 && !short ? monthlyDelivery() + deliveryGuide() : "") +
     (p === 5 ? inventoryStatus() : "") +
     '<section class="tone-card box table"><div class="between bar"><h2>' +
     (short
@@ -2050,7 +2099,7 @@ function command(type, id) {
               "时间（YYYY-MM-DD / YYYY-MM / YYYY-Www）",
               "rawPeriod",
               "text",
-              day(),
+              monthKey(),
             ),
             select(
               "需求来源（已默认）",
@@ -2113,7 +2162,7 @@ function command(type, id) {
       }
       const defaultsByKind = {
         [kinds[0]]: [
-          day(),
+          monthKey(),
           "当期正式订单，保存并映射编码后可分解至交付计划（支持 YYYY-MM-DD 或 YYYY-MM）",
         ],
         [kinds[1]]: [
@@ -2259,6 +2308,7 @@ function command(type, id) {
           (o.status !== "已取消" && !o.pendingChange && allow("reviseDemand")
             ? act("reviseDemand", id, "", "变更 / 取消需求")
             : "") +
+          deliveryHistory(id) +
           linkedBatches
             .map(
               (b) =>
@@ -2278,7 +2328,9 @@ function command(type, id) {
                 "</div>",
             )
             .join("") +
-          (o.kind === kinds[0] && o.status !== "已取消" && o.balance
+          (o.kind === kinds[0] &&
+          o.status !== "已取消" &&
+          (o.balance || o.granularity === "month")
             ? o.pendingChange
               ? notice(
                   "当前有待确认变更，请先确认生效或驳回新版后，再分解至交付计划。",
@@ -2287,7 +2339,9 @@ function command(type, id) {
                   "batch",
                   id,
                   "primary",
-                  "分解至交付计划（剩余 " + fmt(o.balance) + " 件）",
+                  o.balance
+                    ? "下推交付（剩余 " + fmt(o.balance) + " 件）"
+                    : "追加交付",
                 )
             : ""),
       );
@@ -2320,7 +2374,12 @@ function command(type, id) {
               fmt(o.allocated) +
               " 件，剩余可分 " +
               fmt(o.balance) +
-              " 件。请确认适用内部编码版本可交付。",
+              " 件。请确认适用内部编码版本可交付。" +
+              (o.granularity === "month"
+                ? "<br>当前追加 " +
+                  fmt(o.extra) +
+                  " 件。超出剩余量的部分自动记为追加，归入原需求月份。"
+                : ""),
           ) +
             idField("批次编号", "DL") +
             choose(o.mappings, preferredIdx) +
@@ -2329,9 +2388,9 @@ function command(type, id) {
               "要求到货时间（北京时间）",
               "when",
               "datetime-local",
-              o.period + "T09:00",
+              (o.rawPeriod === monthKey() ? day() : o.period) + "T09:00",
             ) +
-            number("分配数量", "qty", o.balance),
+            number("本次下推数量", "qty", o.balance || ""),
           (a) => ({ ...skuData(a), po: id }),
         );
       }
@@ -2414,6 +2473,9 @@ function command(type, id) {
             " 件，已发 " +
             fmt(b.sent) +
             " 件。" +
+            (b.order.granularity === "month"
+              ? "调整后按月度需求重新计算追加和未下推量。"
+              : "") +
             (b.sent === 0 ? "数量填 0 将取消该未发批次。" : ""),
         ) +
           number("新批次数量", "qty", b.qty, b.sent) +
@@ -3227,6 +3289,23 @@ document.addEventListener("click", (e) => {
   const [t, ...rest] = el.dataset.a.split(":"),
     id = rest.join(":");
   switch (t) {
+    case "matrix":
+      openMatrix({
+        orders: d.orders.filter(
+          (o) =>
+            o.kind === kinds[0] &&
+            o.granularity === "month" &&
+            o.status !== "已取消" &&
+            !o.pendingChange,
+        ),
+        items: s.items,
+        show,
+        sync,
+        esc,
+        opt,
+        fmt,
+      });
+      break;
     case "theme":
       setView("theme", root.dataset.theme === "dark" ? "light" : "dark");
       updateControls();

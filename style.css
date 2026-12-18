@@ -1606,3 +1606,58 @@ select.tone-input:required:invalid {
     }
   }
 }
+
+dialog:has(#matrix) {
+  width: min(1500px, 100%);
+}
+#matrix {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+#matrix .row {
+  flex-wrap: wrap;
+  align-items: end;
+}
+#matrix .row .tone-input {
+  width: auto;
+  max-width: 220px;
+}
+#matrix .scroll {
+  max-height: 54dvh;
+}
+#matrix th {
+  background: var(--paper);
+  z-index: 1;
+  white-space: nowrap;
+}
+#matrix td {
+  white-space: nowrap;
+}
+#matrix td select {
+  width: 200px;
+}
+#matrix input[type="checkbox"],
+#matrix input[type="radio"] {
+  width: 16px;
+  height: 16px;
+  vertical-align: middle;
+}
+#matrix input[type="date"] {
+  width: 140px;
+}
+#matrix .qty {
+  min-width: 100px;
+  text-align: right;
+}
+#matrix .dest {
+  width: 130px;
+}
+#matrix .excess td:last-child {
+  color: #953c00;
+  background: #ffebc7;
+  font-weight: 700;
+}
+#mxTotal {
+  font-weight: 600;
+}

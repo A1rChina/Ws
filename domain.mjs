@@ -496,6 +496,18 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
     ensure(!rows.some((r) => r.id === word(id)), "编号重复 " + id);
     return word(id);
   };
+  const track = [
+    "order",
+    "reviseDemand",
+    "confirmDemand",
+    "batch",
+    "reviseBatch",
+  ].includes(a.type);
+  const before = track
+    ? new Map(analyzeDemands(s).map((o) => [o.id, o]))
+    : null;
+  const batchPo =
+    a.type === "reviseBatch" ? s.batches.find((b) => b.id === a.id)?.po : a.po;
   let note = "";
   switch (a.type) {
     case "instant":
@@ -600,42 +612,76 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
       note = applyDemandAction(s, a, user);
       break;
     case "batch": {
-      const o = analyze(s).orders.find((o) => o.id === a.po);
-      ensure(o && o.status !== "已取消", "需求已取消或不存在");
+      const bulk = a.rows !== undefined;
+      const rows = bulk ? a.rows : [a];
       ensure(
-        !o.pendingChange,
-        "该正式订单有待确认变更，请先确认或驳回后再拆批至交付计划",
+        Array.isArray(rows) && rows.length && rows.length <= 500,
+        "每次请选择 1 至 500 个交付批次",
       );
-      ensure(
-        o.kind === kinds[0] && num(a.qty) <= o.balance,
-        "超过正式订单行剩余数量",
-      );
-      ensure(
-        /^\d{4}-\d\d-\d\dT([01]\d|2[0-3]):[0-5]\d$/.test(a.when),
-        "到货时间无效",
-      );
-      date(a.when.slice(0, 10));
-      item(a.site, a.sku);
-      if (o.mappings?.length) {
-        const mapping = o.mappings.find(
-          (m) => m.site === a.site && m.sku === a.sku,
+      const ids = new Set(s.batches.map((b) => b.id));
+      const seen = new Set();
+      const pending = rows.map((row, index) => {
+        const id = word(bulk ? word(a.id) + "-" + (index + 1) : row.id);
+        ensure(!ids.has(id), "编号重复 " + id);
+        ids.add(id);
+        const o = before.get(row.po);
+        ensure(o && o.status !== "已取消", "需求已取消或不存在");
+        if (bulk) {
+          ensure(
+            o.granularity === "month" &&
+              o.rawPeriod === a.month &&
+              o.project === a.project,
+            "请选择同一项目和月份的月度需求",
+          );
+          const cell = JSON.stringify([o.id, row.when?.slice(0, 10)]);
+          ensure(!seen.has(cell), "同一需求行的日期重复");
+          seen.add(cell);
+        }
+        ensure(
+          !o.pendingChange,
+          "该正式订单有待确认变更，请先确认或驳回后再拆批至交付计划",
         );
         ensure(
-          !mapping || mapping.deliverable,
-          "该内部编码版本当前不可交付或已过有效期",
+          o.kind === kinds[0] &&
+            (num(row.qty) <= o.balance || o.granularity === "month"),
+          "超过正式订单行剩余数量",
         );
-      }
-      s.batches.push({
-        id: unique(s.batches, a.id),
-        po: a.po,
-        sku: a.sku,
-        site: a.site,
-        qty: a.qty,
-        when: a.when,
-        dest: word(a.dest),
-        sent: 0,
-        received: 0,
+        ensure(
+          /^\d{4}-\d\d-\d\dT([01]\d|2[0-3]):[0-5]\d$/.test(row.when),
+          "到货时间无效",
+        );
+        date(row.when.slice(0, 10));
+        item(row.site, row.sku);
+        if (o.mappings?.length) {
+          const mapping = o.mappings.find(
+            (m) => m.site === row.site && m.sku === row.sku,
+          );
+          ensure(
+            !mapping || mapping.deliverable,
+            "该内部编码版本当前不可交付或已过有效期",
+          );
+        }
+        return {
+          id,
+          po: row.po,
+          sku: row.sku,
+          site: row.site,
+          qty: row.qty,
+          when: row.when,
+          dest: word(row.dest),
+          sent: 0,
+          received: 0,
+        };
       });
+      s.batches.push(...pending);
+      if (bulk)
+        note =
+          a.month +
+          " · 批量下推 " +
+          pending.length +
+          " 批，共 " +
+          pending.reduce((n, b) => n + b.qty, 0) +
+          " 件";
       break;
     }
     case "plan":
@@ -685,8 +731,36 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
     default:
       throw Error("未知操作");
   }
+  const deliveryChanges = [];
+  if (track)
+    for (const o of analyzeDemands(s)) {
+      if (o.kind !== kinds[0] || o.granularity !== "month") continue;
+      const old = before.get(o.id);
+      if (
+        old &&
+        old.qty === o.qty &&
+        old.status === o.status &&
+        old.allocated === o.allocated &&
+        batchPo !== o.id
+      )
+        continue;
+      const extraDelta = o.extra - (old?.extra || 0);
+      deliveryChanges.push({
+        po: o.id,
+        month: o.rawPeriod,
+        demand: o.qty,
+        allocated: o.allocated,
+        extra: o.extra,
+        extraDelta,
+        remaining: o.balance,
+        status: o.status,
+      });
+      if (batchPo === o.id)
+        note += ` · ${o.id} ${o.rawPeriod} · 本次追加变动 ${extraDelta} · 当前追加 ${o.extra} · 未下推 ${o.balance}`;
+    }
   s.version++;
   s.logs.unshift({
+    ...(deliveryChanges.length ? { deliveryChanges } : {}),
     time: new Date().toISOString(),
     user: user.name,
     type: a.type,
