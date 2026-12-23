@@ -73,6 +73,8 @@ public class MainActivity extends Activity {
     private EditText scanInput;
     private Button kbdBtn;
     private TextView lockCard;
+    private TextView pickTitle;
+    private LinearLayout pickList;
     private LinearLayout resultList;
     private LinearLayout docList;
 
@@ -233,6 +235,19 @@ public class MainActivity extends Activity {
         actionCard.addView(clearBtn, clLp);
 
         root.addView(actionCard);
+        root.addView(space(12));
+
+        // Pending picking tasks section
+        pickTitle = new TextView(this);
+        pickTitle.setText("待拣备料任务（0）");
+        pickTitle.setTypeface(null, Typeface.BOLD);
+        pickTitle.setTextColor(Color.parseColor("#B45309"));
+        root.addView(pickTitle);
+        root.addView(space(6));
+
+        pickList = new LinearLayout(this);
+        pickList.setOrientation(LinearLayout.VERTICAL);
+        root.addView(pickList);
         root.addView(space(12));
 
         // Matched bins / items section
@@ -402,6 +417,7 @@ public class MainActivity extends Activity {
     }
 
     private void renderSelection() {
+        renderPicks();
         resultList.removeAllViews();
         if (state == null) return;
 
@@ -455,6 +471,111 @@ public class MainActivity extends Activity {
             empty.setTextColor(Color.parseColor("#64748B"));
             resultList.addView(empty);
         }
+    }
+
+    private void renderPicks() {
+        pickList.removeAllViews();
+        if (state == null) return;
+        JSONArray tasks = state.optJSONArray("whPickTasks");
+        int pendingCount = 0;
+        if (tasks != null) {
+            for (int i = 0; i < tasks.length(); i++) {
+                JSONObject task = tasks.optJSONObject(i);
+                if (task == null) continue;
+                String st = task.optString("status");
+                if ("已完成".equals(st) || "已取消".equals(st)) continue;
+                JSONArray lines = task.optJSONArray("items");
+                if (lines == null) continue;
+                for (int j = 0; j < lines.length(); j++) {
+                    JSONObject line = lines.optJSONObject(j);
+                    if (line == null || line.optBoolean("done", false)) continue;
+                    String sku = line.optString("sku");
+                    if (!selectedSku.isEmpty() && !sku.equalsIgnoreCase(selectedSku)) continue;
+
+                    pendingCount++;
+                    int rem = line.optInt("needQty") - line.optInt("pickedQty");
+                    LinearLayout card = makeCard();
+                    TextView tv = new TextView(this);
+                    tv.setText(task.optString("id") + " · " + task.optString("title")
+                        + "\n" + task.optString("site") + " · 推荐库位 " + line.optString("locCode", "待指定")
+                        + "\n物料：" + sku + " " + line.optString("name") + "   |   待拣：" + rem);
+                    tv.setTextSize(14);
+                    tv.setTextColor(Color.parseColor("#0F172A"));
+                    card.addView(tv);
+                    card.addView(space(6));
+
+                    Button pickBtn = makeBtn("完成此项拣料（消单）", "#D97706", "#FFFFFF", v -> openPickConfirmDialog(task, line));
+                    card.addView(pickBtn);
+                    pickList.addView(card);
+                    pickList.addView(space(8));
+                }
+            }
+        }
+        pickTitle.setText("待拣备料任务（" + pendingCount + "）");
+        if (pendingCount == 0) {
+            TextView empty = new TextView(this);
+            empty.setText(selectedSku.isEmpty() ? "当前无待拣备料任务" : "当前物料无待拣任务（清除锁定可看全部）");
+            empty.setTextColor(Color.parseColor("#64748B"));
+            pickList.addView(empty);
+        }
+    }
+
+    private void openPickConfirmDialog(JSONObject task, JSONObject line) {
+        String site = task.optString("site");
+        String sku = line.optString("sku");
+        int rem = line.optInt("needQty") - line.optInt("pickedQty");
+
+        List<JSONObject> siteLocs = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        int selIdx = 0;
+        String preferLocId = !selectedLocId.isEmpty() ? selectedLocId : line.optString("locId");
+        for (JSONObject l : activeLocs()) {
+            if (!l.optString("site").equals(site)) continue;
+            int binQty = getBinQty(l.optString("id"), sku);
+            siteLocs.add(l);
+            labels.add(l.optString("code") + "（" + l.optString("zone") + " · 可用 " + binQty + "）");
+            if (l.optString("id").equals(preferLocId)) selIdx = siteLocs.size() - 1;
+        }
+        if (siteLocs.isEmpty()) {
+            toast("仓库 " + site + " 暂无可用库位");
+            return;
+        }
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int p = dp(16);
+        box.setPadding(p, p, p, dp(6));
+
+        Spinner locSp = makeSpinner(labels.toArray(new String[0]));
+        locSp.setSelection(selIdx);
+
+        EditText qtyIn = new EditText(this);
+        qtyIn.setInputType(InputType.TYPE_CLASS_NUMBER);
+        qtyIn.setText(String.valueOf(rem));
+
+        box.addView(label("取货库位（" + site + "）", locSp));
+        box.addView(label("本次拣料数量（待拣 " + rem + "）", qtyIn));
+        box.addView(quickQtyBar(qtyIn));
+
+        new AlertDialog.Builder(this)
+            .setTitle("拣料消单 · " + sku)
+            .setView(box)
+            .setPositiveButton("确认拣料并消单", (d, w) -> {
+                try {
+                    JSONObject loc = siteLocs.get(locSp.getSelectedItemPosition());
+                    JSONObject payload = new JSONObject();
+                    payload.put("type", "whPickDo");
+                    payload.put("taskId", task.optString("id"));
+                    payload.put("lineId", line.optString("lineId"));
+                    payload.put("locId", loc.optString("id"));
+                    payload.put("qty", Integer.parseInt(qtyIn.getText().toString().trim()));
+                    submitAction(payload, "拣料完成，任务已消除");
+                } catch (Exception e) {
+                    toast("输入有误：" + e.getMessage());
+                }
+            })
+            .setNegativeButton("取消", null)
+            .show();
     }
 
     private void renderDocs() {

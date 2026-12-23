@@ -55,6 +55,7 @@ export const blank = () => ({
   whLocations: [],
   whStocks: [],
   whDocs: [],
+  whPickTasks: [],
 });
 export const rights = {
   仓库: [
@@ -68,9 +69,12 @@ export const rights = {
     "whInbound",
     "whOutbound",
     "whMove",
+    "whPickCreate",
+    "whPickDo",
+    "whPickCancel",
   ],
   技术: ["importStock", "item", "bom", "partMapping"],
-  物料计划: ["lead"],
+  物料计划: ["lead", "whPickCreate"],
   交付计划: [
     "order",
     "reviseDemand",
@@ -81,7 +85,7 @@ export const rights = {
     "reviseBatch",
     "receive",
   ],
-  生产计划: ["plan", "revise"],
+  生产计划: ["plan", "revise", "whPickCreate", "whPickCancel"],
   只读: [],
 };
 export const can = (role, type) =>
@@ -427,6 +431,37 @@ export function sample() {
       note: "",
     },
   );
+  s.whPickTasks.push({
+    id: "PK-261223-001",
+    planId: s.plans[0]?.id || "",
+    site: sites[0],
+    title: "生产备料 · 一线总装领料",
+    status: "待拣料",
+    createdBy: "王磊",
+    createdAt: nowIso,
+    items: [
+      {
+        lineId: "L1",
+        sku: code(6),
+        name: products[6],
+        locId: "LOC-1B01",
+        locCode: "B-01-01",
+        needQty: 80,
+        pickedQty: 0,
+        done: false,
+      },
+      {
+        lineId: "L2",
+        sku: code(7),
+        name: products[7],
+        locId: "LOC-1B01",
+        locCode: "B-01-01",
+        needQty: 60,
+        pickedQty: 0,
+        done: false,
+      },
+    ],
+  });
   return s;
 }
 function ensure(ok, msg) {
@@ -837,6 +872,9 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
     case "whInbound":
     case "whOutbound":
     case "whMove":
+    case "whPickCreate":
+    case "whPickDo":
+    case "whPickCancel":
       note = applyWarehouseAction(s, a, user, { analyze, item, word, num });
       break;
     default:

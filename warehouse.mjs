@@ -21,6 +21,7 @@ export function ensureWarehouseCollections(s) {
   if (!Array.isArray(s.whLocations)) s.whLocations = [];
   if (!Array.isArray(s.whStocks)) s.whStocks = [];
   if (!Array.isArray(s.whDocs)) s.whDocs = [];
+  if (!Array.isArray(s.whPickTasks)) s.whPickTasks = [];
 }
 
 export function binStockTotal(s, site, sku) {
@@ -340,6 +341,165 @@ export function applyWarehouseAction(s, a, user, ctx) {
         note: optText(a.note),
       });
       return `移库 · ${from.code} → ${to.code} · ${qty}（${sku}）`;
+    }
+
+    case "whPickCreate": {
+      const dayTag = new Date(Date.now() + 28800000)
+        .toISOString()
+        .slice(2, 10)
+        .replaceAll("-", "");
+      const pickIds = new Set(s.whPickTasks.map((t) => t.id));
+      let seq = s.whPickTasks.length + 1;
+      while (pickIds.has(`PK-${dayTag}-${String(seq).padStart(3, "0")}`)) seq++;
+      const id = a.id ? word(a.id) : `PK-${dayTag}-${String(seq).padStart(3, "0")}`;
+      ensure(!pickIds.has(id), "领料单号重复 " + id);
+
+      const suggestLoc = (siteName, skuCode) => {
+        const bins = s.whStocks
+          .filter((w) => w.site === siteName && w.sku === skuCode && w.qty > 0)
+          .sort((x, y) => y.qty - x.qty);
+        const locId =
+          bins[0]?.locId ||
+          s.whLocations.find((l) => l.active && l.site === siteName)?.id ||
+          "";
+        const loc = s.whLocations.find((l) => l.id === locId);
+        return { locId, locCode: loc?.code || locId || "待指定" };
+      };
+
+      let site = "";
+      let planId = "";
+      let title = "";
+      let lines = [];
+
+      if (a.planId) {
+        const plan = analyze(s).plans.find((p) => p.id === a.planId);
+        ensure(plan && plan.left > 0, "生产计划不存在或已全部完工");
+        ensure(plan.parts.length > 0, "该生产计划尚未维护 BOM 子件");
+        site = plan.site;
+        planId = plan.id;
+        title = optText(a.title) || `生产领料 · ${plan.id}（${plan.sku}）`;
+        lines = plan.parts.map((m, idx) => {
+          const needQty = m.rate * plan.left;
+          const loc = suggestLoc(site, m.sku);
+          return {
+            lineId: "L" + (idx + 1),
+            sku: m.sku,
+            name: m.material?.name || m.sku,
+            locId: loc.locId,
+            locCode: loc.locCode,
+            needQty,
+            pickedQty: 0,
+            done: false,
+          };
+        });
+      } else {
+        site = word(a.site);
+        title = word(a.title || "生产领料单");
+        ensure(
+          Array.isArray(a.items) && a.items.length > 0 && a.items.length <= 50,
+          "领料单需包含 1–50 项物料",
+        );
+        lines = a.items.map((row, idx) => {
+          const sku = word(row.sku);
+          const it = item(site, sku);
+          const needQty = num(Number(row.qty), 1, 1e7);
+          let locId = optText(row.locId);
+          let locCode = "";
+          if (locId) {
+            const loc = s.whLocations.find((l) => l.id === locId && l.site === site);
+            ensure(loc, "指定的库位不属于该仓库：" + locId);
+            locCode = loc.code;
+          } else {
+            const sug = suggestLoc(site, sku);
+            locId = sug.locId;
+            locCode = sug.locCode;
+          }
+          return {
+            lineId: "L" + (idx + 1),
+            sku,
+            name: it.name,
+            locId,
+            locCode,
+            needQty,
+            pickedQty: 0,
+            done: false,
+          };
+        });
+      }
+
+      s.whPickTasks.unshift({
+        id,
+        planId,
+        site,
+        title,
+        status: "待拣料",
+        createdBy: user.name,
+        createdAt: now,
+        items: lines,
+      });
+      return `下发领料单 ${id} · ${site} · 共 ${lines.length} 项`;
+    }
+
+    case "whPickDo": {
+      const task = s.whPickTasks.find((t) => t.id === a.taskId);
+      ensure(task && task.status !== "已取消" && task.status !== "已完成", "领料单不存在或已结束");
+      const line = task.items.find((l) => l.lineId === a.lineId);
+      ensure(line && !line.done, "该领料项已完成或不存在");
+      const remaining = line.needQty - line.pickedQty;
+      const qty = num(Number(a.qty ?? remaining), 1, remaining);
+      const locId = optText(a.locId) || line.locId;
+      ensure(locId, "请先选择取货库位");
+      const loc = s.whLocations.find((l) => l.id === locId && l.site === task.site);
+      ensure(loc, "取货库位不存在或不属于仓库 " + task.site);
+      const it = item(task.site, line.sku);
+
+      const binRows = s.whStocks.filter(
+        (w) => w.site === task.site && w.locId === loc.id && w.sku === line.sku,
+      );
+      const binQty = binRows.reduce((n, w) => n + w.qty, 0);
+      ensure(qty <= binQty, `库位 ${loc.code} 可用库存不足（当前 ${binQty}）`);
+      ensure(qty <= it.stock, `超过库存台账数量（台账 ${it.stock}）`);
+
+      it.stock -= qty;
+      let left = qty;
+      for (const w of binRows) {
+        if (left <= 0) break;
+        const take = Math.min(w.qty, left);
+        w.qty -= take;
+        w.updatedAt = now;
+        left -= take;
+      }
+      s.whStocks = s.whStocks.filter((w) => w.qty > 0);
+
+      line.pickedQty += qty;
+      if (line.pickedQty >= line.needQty) line.done = true;
+      task.status = task.items.every((l) => l.done) ? "已完成" : "部分完成";
+
+      const docId = nextDocId(s, "OUT");
+      s.whDocs.unshift({
+        id: docId,
+        direction: "出库",
+        bizType: "领料单拣料",
+        site: task.site,
+        sku: line.sku,
+        locId: loc.id,
+        toLocId: "",
+        qty,
+        batchId: "",
+        planId: task.planId || "",
+        ref: `${task.id} · ${line.lineId}`,
+        operator: user.name,
+        time: now,
+        note: task.title,
+      });
+      return `领料拣料 · ${task.id} ${line.sku} -${qty}（${loc.code}）`;
+    }
+
+    case "whPickCancel": {
+      const task = s.whPickTasks.find((t) => t.id === a.taskId);
+      ensure(task && task.status !== "已完成" && task.status !== "已取消", "领料单已完成或已取消");
+      task.status = "已取消";
+      return `取消领料单 ${task.id}`;
     }
 
     default:

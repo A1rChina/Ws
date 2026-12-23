@@ -86,6 +86,37 @@ export function warehouseRows({ s, whTab, site, esc, fmt, tag }) {
     return { heads, rows };
   }
 
+  if (whTab === "picks") {
+    const heads = "领料单号 仓库 领料说明 关联计划 待拣/总项 状态 下发人 下发时间";
+    const rows = (s.whPickTasks || [])
+      .filter((t) => !site || t.site === site)
+      .map((t) => {
+        const leftCount = (t.items || []).filter((l) => !l.done).length;
+        const totalCount = (t.items || []).length;
+        return [
+          "whPick:" + t.id,
+          esc(t.id),
+          esc(t.site),
+          esc(t.title),
+          esc(t.planId || "—"),
+          `${leftCount} / ${totalCount}`,
+          tag(
+            t.status,
+            t.status === "已完成"
+              ? "green"
+              : t.status === "已取消"
+                ? "purple"
+                : "orange",
+          ),
+          esc(t.createdBy),
+          new Date(t.createdAt).toLocaleString("zh-CN", {
+            timeZone: "Asia/Shanghai",
+          }),
+        ];
+      });
+    return { heads, rows };
+  }
+
   if (whTab === "docs") {
     const heads = "单号 方向 业务类型 仓库 物料编码 源库位 目标库位 数量 关联单据 操作人 时间";
     const rows = s.whDocs
@@ -827,6 +858,164 @@ export function openWarehouseModal(t, id, ctx) {
           }
         };
       }
+      return true;
+    }
+
+    case "whPickCreate": {
+      const presetPlanId = id?.startsWith("plan:") ? id.slice(5) : "";
+      const openPlans = (d.plans || []).filter((p) => p.left > 0 && p.parts?.length);
+      if (!sites.length)
+        return show("请先在库存管理建档", notice("需先在「库存管理」建立仓库及物料档案。"));
+      show(
+        "下发领料单（推送至 PDA）",
+        notice("下发后，PDA 端「备料任务」列表将实时接收全部领料明细；每完成一项拣料，对应任务自动消除。") +
+          `<label>下发方式<select class="tone-input" name="mode" id="whPickMode">${
+            openPlans.length
+              ? opt("plan", "按生产计划 BOM 一键下发", presetPlanId ? "plan" : "manual")
+              : ""
+          }${opt("manual", "手工填写领料明细", presetPlanId ? "" : "manual")}</select></label>` +
+          (openPlans.length
+            ? `<label id="whPickPlanWrap">选择生产计划<select class="tone-input" name="planId" id="whPickPlan">${openPlans
+                .map((p) =>
+                  opt(
+                    p.id,
+                    `${p.id} · ${p.site} · ${p.sku}（剩余 ${fmt(p.left)} 件，${p.parts.length} 项子件）`,
+                    presetPlanId || openPlans[0].id,
+                  ),
+                )
+                .join("")}</select></label>`
+            : "") +
+          `<div id="whPickManualWrap" class="stack">` +
+          `<label>领料仓库<select class="tone-input" name="site">${sites
+            .map((v) => opt(v, v, site || sites[0]))
+            .join("")}</select></label>` +
+          `<label>领料明细（每行：物料编码,数量，如 MD-3107,80）<textarea class="tone-input" name="lines" rows="4" placeholder="MD-3107,80&#10;CN-3108,60"></textarea></label>` +
+          `</div>` +
+          optField("领料单说明 / 领料班组", "title", "text", "", "如：一线总装领料"),
+        (a) => {
+          if (a.mode === "plan" && a.planId) {
+            return sync({
+              type: "whPickCreate",
+              planId: a.planId,
+              title: a.title,
+            });
+          }
+          const items = String(a.lines || "")
+            .split(/\r?\n/)
+            .map((row) => row.trim())
+            .filter(Boolean)
+            .map((row) => {
+              const [sku, qty] = row.split(/[,，\s]+/).map((x) => x.trim());
+              return { sku, qty: Number(qty) };
+            });
+          return sync({
+            type: "whPickCreate",
+            site: a.site,
+            title: a.title || "手工领料单",
+            items,
+          });
+        },
+        "下发至 PDA",
+      );
+      const modeSel = modal.querySelector("#whPickMode");
+      const planWrap = modal.querySelector("#whPickPlanWrap");
+      const manualWrap = modal.querySelector("#whPickManualWrap");
+      const syncPickMode = () => {
+        const isPlan = modeSel?.value === "plan";
+        if (planWrap) planWrap.style.display = isPlan ? "" : "none";
+        if (manualWrap) manualWrap.style.display = isPlan ? "none" : "";
+      };
+      if (modeSel) {
+        modeSel.onchange = syncPickMode;
+        syncPickMode();
+      }
+      return true;
+    }
+
+    case "whPick": {
+      const task = (s.whPickTasks || []).find((t) => t.id === id);
+      if (!task) return true;
+      const doneCount = (task.items || []).filter((l) => l.done).length;
+      show(
+        `领料单 · ${esc(task.id)}`,
+        notice(
+          `<div class="between"><span>仓库</span><b>${esc(task.site)}</b></div>` +
+            `<div class="between"><span>说明</span><b>${esc(task.title)}</b></div>` +
+            `<div class="between"><span>状态 / 进度</span><b>${esc(task.status)}（${doneCount} / ${task.items.length} 项）</b></div>` +
+            (task.planId
+              ? `<div class="between"><span>关联生产计划</span><b>${esc(task.planId)}</b></div>`
+              : ""),
+        ) +
+          '<div class="stack">' +
+          task.items
+            .map(
+              (l) =>
+                `<div class="tone-card box whScanCard"><div class="between"><b>${esc(l.sku)} · ${esc(l.name || "")}</b>${tag(
+                  l.done ? "已消单" : `待拣 ${fmt(l.needQty - l.pickedQty)}`,
+                  l.done ? "green" : "orange",
+                )}</div><div class="between"><small>推荐库位：${esc(l.locCode || l.locId || "待指定")} · 需领 ${fmt(l.needQty)} / 已拣 ${fmt(l.pickedQty)}</small>${
+                  !l.done && task.status !== "已取消" && allow("whPickDo")
+                    ? btn("完成拣料", `whPickDo:${encodeURIComponent(task.id)}|${encodeURIComponent(l.lineId)}`, "primary")
+                    : ""
+                }</div></div>`,
+            )
+            .join("") +
+          "</div>" +
+          (task.status !== "已完成" && task.status !== "已取消" && allow("whPickCancel")
+            ? '<div class="row">' + btn("取消领料单", `whPickCancel:${task.id}`, "") + "</div>"
+            : ""),
+      );
+      return true;
+    }
+
+    case "whPickDo": {
+      const [taskId, lineId] = String(id || "").split("|").map(decodeURIComponent);
+      const task = (s.whPickTasks || []).find((t) => t.id === taskId);
+      const line = task?.items?.find((l) => l.lineId === lineId);
+      if (!task || !line) return true;
+      const remaining = line.needQty - line.pickedQty;
+      const siteLocs = s.whLocations.filter((l) => l.active && l.site === task.site);
+      show(
+        `完成拣料 · ${esc(line.sku)}`,
+        notice(
+          `<div class="between"><span>领料单</span><b>${esc(task.id)} · ${esc(line.lineId)}</b></div>` +
+            `<div class="between"><span>待拣数量</span><b>${fmt(remaining)}</b></div>`,
+        ) +
+          `<label>取货库位<select class="tone-input" name="locId">${siteLocs
+            .map((l) => {
+              const qtyInBin = s.whStocks
+                .filter((w) => w.locId === l.id && w.sku === line.sku)
+                .reduce((n, w) => n + w.qty, 0);
+              return opt(
+                l.id,
+                `${l.code}（${l.zone} · 可用 ${fmt(qtyInBin)}）`,
+                line.locId || siteLocs[0]?.id,
+              );
+            })
+            .join("")}</select></label>` +
+          number("本次拣料数量", "qty", 1, remaining),
+        (a) =>
+          sync({
+            type: "whPickDo",
+            taskId: task.id,
+            lineId: line.lineId,
+            locId: a.locId,
+            qty: +a.qty,
+          }),
+        "确认拣料出库",
+      );
+      return true;
+    }
+
+    case "whPickCancel": {
+      const task = (s.whPickTasks || []).find((t) => t.id === id);
+      if (!task) return true;
+      show(
+        "取消领料单",
+        notice(`确认取消领料单 ${esc(task.id)}？取消后将从 PDA 待办中移除。`),
+        () => sync({ type: "whPickCancel", taskId: task.id }),
+        "确认取消",
+      );
       return true;
     }
 

@@ -194,6 +194,9 @@ const types = {
   whInbound: "入库上架",
   whOutbound: "出库拣货",
   whMove: "库位移动",
+  whPickCreate: "下发领料单",
+  whPickDo: "领料拣料",
+  whPickCancel: "取消领料单",
 };
 const offline = OFFLINE_DEMO,
   storageKey = "ways-demo-v3";
@@ -712,6 +715,7 @@ function render() {
             act("item", "", "", "新增物料", Plus)
           : page === 6
             ? btn("扫码作业", "whScan", "primary", ScanLine) +
+              act("whPickCreate", "", "", "下发领料单", ClipboardList) +
               act("whOutbound", "", "", "登记出库", ArrowUpRight) +
               act("whInbound", "", "", "入库上架", Plus) +
               act("whLocation", "", "", "新增库位", MapPin)
@@ -1844,6 +1848,16 @@ function listing(p, short = false) {
             (s.whStocks || []).filter((w) => (!site || w.site === site) && w.qty > 0).length,
           ],
           [
+            "picks",
+            "领料任务",
+            (s.whPickTasks || []).filter(
+              (t) =>
+                (!site || t.site === site) &&
+                t.status !== "已完成" &&
+                t.status !== "已取消",
+            ).length,
+          ],
+          [
             "locations",
             "库位档案",
             (s.whLocations || []).filter((l) => !site || l.site === site).length,
@@ -2810,6 +2824,9 @@ function command(type, id) {
             )
             .join("") || notice("暂无 BOM，请由技术人员维护。")) +
           btn("查看产出物料", "stock:" + s.items.indexOf(p.item)) +
+          (p.left && p.parts.length
+            ? act("whPickCreate", "plan:" + p.id, "", "下发领料单")
+            : "") +
           (p.ready ? act("finish", id) : "") +
           (p.left ? act("revise", id, "") : ""),
       );

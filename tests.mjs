@@ -1544,3 +1544,137 @@ test("仓储模块：库位管理、入库上架、移库、出库联动交付�
   assert.equal(s.whLocations.length, 1);
 });
 
+test("领料单下发与 PDA 逐项拣料消单联动库存", () => {
+  const s = blank();
+  apply(s, {
+    type: "item",
+    site: "一厂 · 主仓",
+    sku: "MD-3107",
+    name: "发光模组",
+    lead: 5,
+    stock: 200,
+  });
+  apply(s, {
+    type: "item",
+    site: "一厂 · 主仓",
+    sku: "CN-3108",
+    name: "连接器",
+    lead: 10,
+    stock: 150,
+  });
+  apply(s, {
+    type: "item",
+    site: "一厂 · 主仓",
+    sku: "AF-3101",
+    name: "星环灯",
+    lead: 12,
+    stock: 0,
+  });
+  apply(s, {
+    type: "bom",
+    site: "一厂 · 主仓",
+    sku: "AF-3101",
+    bom: [
+      { sku: "MD-3107", rate: 1 },
+      { sku: "CN-3108", rate: 2 },
+    ],
+  });
+  apply(s, {
+    type: "whLocation",
+    site: "一厂 · 主仓",
+    zone: "B区",
+    code: "B-01-01",
+    locType: "原料位",
+    capacity: 1000,
+  });
+  apply(s, {
+    type: "whInbound",
+    bizType: "台账分配上架",
+    locId: "LOC-B-01-01",
+    sku: "MD-3107",
+    qty: 200,
+    ref: "上架1",
+  });
+  apply(s, {
+    type: "whInbound",
+    bizType: "台账分配上架",
+    locId: "LOC-B-01-01",
+    sku: "CN-3108",
+    qty: 150,
+    ref: "上架2",
+  });
+  apply(
+    s,
+    {
+      type: "plan",
+      id: "PP-PICK-1",
+      site: "一厂 · 主仓",
+      sku: "AF-3101",
+      qty: 30,
+      due: day(5),
+      owner: "王磊",
+    },
+    { role: "生产计划", name: "王磊" },
+  );
+
+  // 1. 生产计划直接下发领料单
+  apply(
+    s,
+    {
+      type: "whPickCreate",
+      id: "PK-TEST-1",
+      planId: "PP-PICK-1",
+    },
+    { role: "生产计划", name: "王磊" },
+  );
+  assert.equal(s.whPickTasks.length, 1);
+  assert.equal(s.whPickTasks[0].items.length, 2);
+  assert.equal(s.whPickTasks[0].items[1].needQty, 60);
+
+  // 2. 仓库完成第 1 项拣料，该项消单
+  apply(
+    s,
+    {
+      type: "whPickDo",
+      taskId: "PK-TEST-1",
+      lineId: "L1",
+      locId: "LOC-B-01-01",
+      qty: 30,
+    },
+    { role: "仓库", name: "仓管员" },
+  );
+  assert.equal(s.whPickTasks[0].items[0].done, true);
+  assert.equal(s.whPickTasks[0].items[1].done, false);
+  assert.equal(s.whPickTasks[0].status, "部分完成");
+  assert.equal(s.items.find((i) => i.sku === "MD-3107").stock, 170);
+
+  // 3. 完成第 2 项拣料，整单已完成
+  apply(
+    s,
+    {
+      type: "whPickDo",
+      taskId: "PK-TEST-1",
+      lineId: "L2",
+    },
+    { role: "仓库", name: "仓管员" },
+  );
+  assert.equal(s.whPickTasks[0].items[1].done, true);
+  assert.equal(s.whPickTasks[0].status, "已完成");
+  assert.equal(s.items.find((i) => i.sku === "CN-3108").stock, 90);
+
+  // 4. 手工下发并取消领料单
+  apply(s, {
+    type: "whPickCreate",
+    id: "PK-TEST-2",
+    site: "一厂 · 主仓",
+    title: "临时补料",
+    items: [{ sku: "MD-3107", qty: 10 }],
+  });
+  apply(s, { type: "whPickCancel", taskId: "PK-TEST-2" });
+  assert.equal(
+    s.whPickTasks.find((t) => t.id === "PK-TEST-2").status,
+    "已取消",
+  );
+});
+
+
