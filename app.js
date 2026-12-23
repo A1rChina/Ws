@@ -2,6 +2,11 @@ import { openMatrix } from "./matrix.mjs";
 import readXlsxFile, { readSheetNames } from "read-excel-file";
 import { instantPreview, exportTime } from "./instant.mjs";
 import {
+  warehouseStatus,
+  warehouseRows,
+  openWarehouseModal,
+} from "./warehouse-ui.mjs";
+import {
   Search,
   Moon,
   Sun,
@@ -37,6 +42,8 @@ import {
   ScanLine,
   ShieldAlert,
   ChartNoAxesCombined,
+  MapPin,
+  Printer,
 } from "lucide";
 import Papa from "papaparse";
 import { parseStock, stockTemplate } from "./stock-csv.mjs";
@@ -52,6 +59,7 @@ import {
   apply,
   kinds,
   demandSources,
+  ensureWarehouseCollections,
   can,
   key,
 } from "./domain.mjs";
@@ -90,7 +98,7 @@ const btn = (t, a, c = "", i) => {
       "urgent",
       "selected",
     ].includes(c) ||
-    /^(go|range|riskGroup|queue|demandTab|demandView|export):?/.test(a);
+    /^(go|range|riskGroup|queue|demandTab|demandView|whTab|export):?/.test(a);
   const variant = c === "primary" ? "primary" : ghost ? "ghost" : "secondary";
   return `<button type="button" data-a="${esc(a)}" class="tone-btn ${c}" data-variant="${variant}">${i ? icon(i, 17) : ""}${t}</button>`;
 };
@@ -146,6 +154,7 @@ const pages = [
   "生产计划",
   "物料齐套",
   "库存管理",
+  "仓储作业",
   "异常中心",
   "操作记录",
 ];
@@ -156,6 +165,7 @@ const icons = [
   Factory,
   Boxes,
   Warehouse,
+  MapPin,
   Bell,
   History,
 ];
@@ -180,6 +190,10 @@ const types = {
   receive: "客户收货",
   finish: "完工入库",
   bom: "维护 BOM",
+  whLocation: "维护库位",
+  whInbound: "入库上架",
+  whOutbound: "出库拣货",
+  whMove: "库位移动",
 };
 const offline = OFFLINE_DEMO,
   storageKey = "ways-demo-v3";
@@ -189,6 +203,7 @@ let periodMode = "",
   demandView = "board",
   demandKind = "",
   demandProject = "",
+  whTab = "",
   s,
   d,
   page = 0,
@@ -588,10 +603,10 @@ function render() {
         (({
           0: "<small>概览</small>",
           1: "<small>业务管理</small>",
-          6: "<small>监督与追溯</small>",
+          7: "<small>监督与追溯</small>",
         })[i] || "") +
         btn(
-          p + (i === 6 ? "<em>" + risks.length + "</em>" : ""),
+          p + (i === 7 ? "<em>" + risks.length + "</em>" : ""),
           "go:" + i,
           page === i ? "active" : "",
           icons[i],
@@ -638,7 +653,7 @@ function render() {
     btn("", "density", "flat density") +
     btn("", "theme", "flat") +
     btn(icon(RefreshCw, 17), "reload", "flat") +
-    btn(icon(Bell, 19), "go:6", "flat " + (risks.length ? "bell" : "")) +
+    btn(icon(Bell, 19), "go:7", "flat " + (risks.length ? "bell" : "")) +
     '<span class="avatar">' +
     esc(s.user.name[0]) +
     "</span><b>" +
@@ -670,6 +685,7 @@ function render() {
       "按完工日期优先分配物料，支持半成品与备货计划",
       "按单层 BOM 汇总，按同仓剩余库存计算齐套数量",
       "同仓台账数量直接参与交付分配和生产齐套计算",
+      "库位档案、货位库存、扫码快速出入库，并与库存管理台账实时联动",
       "按交付、生产、库存和订单逐项核查",
       "记录各岗位提交的业务变更",
     ][page] +
@@ -683,7 +699,7 @@ function render() {
           "chartToggle",
         )
       : "") +
-    (page === 5 ? warehousePicker() : "") +
+    (page === 5 || page === 6 ? warehousePicker() : "") +
     (page === 1
       ? btn("版本记录", "revisions", "", History) +
         btn("客户信息", "customers", "", Building2) +
@@ -694,21 +710,26 @@ function render() {
         : page === 5
           ? act("importStock", "", "primary", "导入库存", Upload) +
             act("item", "", "", "新增物料", Plus)
-          : page === 2
-            ? allow("batch")
-              ? btn("从订单分批", "focus:1", "primary", Plus)
-              : ""
-            : "") +
+          : page === 6
+            ? btn("扫码作业", "whScan", "primary", ScanLine) +
+              act("whOutbound", "", "", "登记出库", ArrowUpRight) +
+              act("whInbound", "", "", "入库上架", Plus) +
+              act("whLocation", "", "", "新增库位", MapPin)
+            : page === 2
+              ? allow("batch")
+                ? btn("从订单分批", "focus:1", "primary", Plus)
+                : ""
+              : "") +
     '</div></div><div id="body"></div>';
   $("#body").innerHTML =
-    page === 0 ? home() : page === 6 ? riskList() : listing(page);
+    page === 0 ? home() : page === 7 ? riskList() : listing(page);
   for (const button of document.querySelectorAll(".tabs button,.switch button"))
     button.setAttribute("aria-pressed", button.classList.contains("selected"));
   $(".chartToggle")?.setAttribute("aria-expanded", chartsVisible());
   for (const [action, label] of Object.entries({
     menu: "打开菜单",
     reload: "刷新数据",
-    "go:6": "异常中心",
+    "go:7": "异常中心",
     exit: "退出登录",
     lookup: "全局搜索",
   })) {
@@ -800,6 +821,14 @@ function lookup() {
       p.owner,
     ]),
     ...s.items.map((i, n) => ["stock:" + n, "库存", i.sku, i.name, i.site]),
+    ...(s.whLocations || []).map((l) => [
+      "whLoc:" + l.id,
+      "库位",
+      l.code,
+      l.id,
+      l.zone,
+      l.site,
+    ]),
   ];
   show(
     "全局搜索",
@@ -884,8 +913,8 @@ function riskBreakdown() {
     })
     .join("");
   const late = batches.filter((b) => b.late);
-  return `<section class="tone-card box summary"><div class="between"><h2>异常分布</h2>${btn("全部异常" + icon(ArrowRight, 15), "go:6", "flat")}</div>
- <div class="distribution"><button class="ring" data-a="go:6"><svg viewBox="0 0 100 100" fill="none" stroke-width="12"><circle cx="50" cy="50" r="42" stroke="var(--tone-bg-subtle)"/>${segments.join("")}</svg><b>${risks.length}</b><small>待处理</small></button><div>${links}</div></div>
+  return `<section class="tone-card box summary"><div class="between"><h2>异常分布</h2>${btn("全部异常" + icon(ArrowRight, 15), "go:7", "flat")}</div>
+ <div class="distribution"><button class="ring" data-a="go:7"><svg viewBox="0 0 100 100" fill="none" stroke-width="12"><circle cx="50" cy="50" r="42" stroke="var(--tone-bg-subtle)"/>${segments.join("")}</svg><b>${risks.length}</b><small>待处理</small></button><div>${links}</div></div>
  ${late.length ? btn(icon(Clock3, 17) + late.length + " 批收货逾期，优先跟进" + icon(ArrowRight, 16), "riskGroup:late", "urgent") : '<div class="clear">当前无逾期交付</div>'}</section>`;
 }
 function riskList() {
@@ -1719,6 +1748,8 @@ function listing(p, short = false) {
       i.lead + " 天",
       i.bom.length + " 项",
     ]);
+  } else if (p === 6) {
+    ({ heads, rows } = warehouseRows({ s, whTab, site, esc, fmt, tag }));
   } else {
     heads = "时间 操作人 操作 对象 数量 备注";
     rows = s.logs.map((l) => [
@@ -1735,6 +1766,7 @@ function listing(p, short = false) {
     (p === 1 && !short ? demandVisualHeader() : "") +
     (p === 2 && !short ? monthlyDelivery() + deliveryGuide() : "") +
     (p === 5 ? inventoryStatus() : "") +
+    (p === 6 ? warehouseStatus({ s, site, fmt }) : "") +
     '<section class="tone-card box table"><div class="between bar"><h2>' +
     (short
       ? "交付跟进"
@@ -1756,6 +1788,10 @@ function listing(p, short = false) {
               demandView === "table" ? "selected" : "",
             ) +
             "</div>"
+          : "") +
+        (p === 6
+          ? btn("打印库位标签", "whLabel:all", "", Printer) +
+            act("whMove", "", "", "库位移动")
           : "") +
         (focusLabel && (p !== 1 || !demandTab)
           ? btn(
@@ -1799,6 +1835,35 @@ function listing(p, short = false) {
         esc(q) +
         '"></div>') +
     "</div>" +
+    (p === 6
+      ? '<div class="tabs">' +
+        [
+          [
+            "",
+            "库位库存",
+            (s.whStocks || []).filter((w) => (!site || w.site === site) && w.qty > 0).length,
+          ],
+          [
+            "locations",
+            "库位档案",
+            (s.whLocations || []).filter((l) => !site || l.site === site).length,
+          ],
+          [
+            "docs",
+            "出入库流水",
+            (s.whDocs || []).filter((doc) => !site || doc.site === site).length,
+          ],
+        ]
+          .map(([k, label, count]) =>
+            btn(
+              label + " <b>" + count + "</b>",
+              "whTab:" + k,
+              whTab === k ? "selected" : "",
+            ),
+          )
+          .join("") +
+        "</div>"
+      : "") +
     (p === 1 && !short
       ? '<div class="tabs">' +
         [
@@ -3340,7 +3405,7 @@ document.addEventListener("click", (e) => {
       break;
     }
     case "riskGroup":
-      go(6, id);
+      go(7, id);
       break;
     case "queue": {
       queue = id;
@@ -3369,7 +3434,7 @@ document.addEventListener("click", (e) => {
       render();
       break;
     case "reset":
-      if (page === 5) site = "";
+      if (page === 5 || page === 6) site = "";
       go(page);
       break;
     case "lookup":
@@ -3548,7 +3613,33 @@ document.addEventListener("click", (e) => {
         t === "confirmApply" ? "确认生效" : "确认驳回",
       );
       break;
+    case "whTab":
+      whTab = id;
+      render();
+      break;
     default:
+      if (
+        openWarehouseModal(t, id, {
+          s,
+          d,
+          site,
+          show,
+          sync,
+          esc,
+          opt,
+          fmt,
+          btn,
+          tag,
+          notice,
+          field,
+          optField,
+          number,
+          allow,
+          modal,
+          toast,
+        })
+      )
+        break;
       command(t, id);
   }
 });

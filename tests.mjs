@@ -432,6 +432,7 @@ test("D1 登录、动态权限、会话撤销和过期", async (t) => {
             "worker.mjs",
             "domain.mjs",
             "demand.mjs",
+            "warehouse.mjs",
             "auth.mjs",
             "legacy.mjs",
             "instant.mjs",
@@ -1344,3 +1345,202 @@ test("项目批量下推整单校验并按需求记录差额", () => {
   );
   assert.throws(() => apply(s, a));
 });
+
+test("仓储模块：库位管理、入库上架、移库、出库联动交付批次与权限控制", async () => {
+  const { binStockTotal, findLocationByScan } = await import("./domain.mjs");
+  const s = blank();
+  apply(s, {
+    type: "item",
+    site: "一厂 · 主仓",
+    sku: "AF-3101",
+    name: "星环氛围灯",
+    lead: 10,
+    stock: 100,
+  });
+  apply(s, {
+    type: "order",
+    rows: [
+      {
+        id: "PO-WH-1",
+        customer: "星海汽车",
+        part: "OEM-1",
+        qty: 60,
+        kind: "正式订单",
+        rawPeriod: day(2),
+        source: "SRM",
+        owner: "林晓",
+      },
+    ],
+  });
+  apply(s, {
+    type: "batch",
+    id: "DL-WH-1",
+    po: "PO-WH-1",
+    site: "一厂 · 主仓",
+    sku: "AF-3101",
+    qty: 60,
+    when: day(2) + "T09:00",
+    dest: "星海总装仓",
+  });
+
+  // 1. 权限隔离：只读和交付计划不可操作仓储
+  assert.throws(
+    () =>
+      apply(
+        s,
+        {
+          type: "whLocation",
+          site: "一厂 · 主仓",
+          zone: "A区",
+          code: "A-01-01",
+          locType: "成品位",
+          capacity: 200,
+        },
+        { role: "只读", name: "访客" },
+      ),
+    /无操作权限/,
+  );
+
+  // 2. 仓库角色新增库位与扫码查找
+  apply(
+    s,
+    {
+      type: "whLocation",
+      site: "一厂 · 主仓",
+      zone: "A区",
+      code: "A-01-01",
+      locType: "成品位",
+      capacity: 200,
+    },
+    { role: "仓库", name: "仓管员" },
+  );
+  apply(
+    s,
+    {
+      type: "whLocation",
+      site: "一厂 · 主仓",
+      zone: "P区",
+      code: "P-01-01",
+      locType: "拣货位",
+      capacity: 80,
+    },
+    { role: "仓库", name: "仓管员" },
+  );
+  assert.equal(findLocationByScan(s, "a-01-01")?.id, "LOC-A-01-01");
+  assert.equal(findLocationByScan(s, "LOC-P-01-01")?.code, "P-01-01");
+
+  // 3. 台账分配上架：不重复增加总台账，超未上架拒绝
+  assert.throws(
+    () =>
+      apply(s, {
+        type: "whInbound",
+        bizType: "台账分配上架",
+        locId: "LOC-A-01-01",
+        sku: "AF-3101",
+        qty: 120,
+        ref: "超额上架",
+      }),
+    /未上架/,
+  );
+  apply(s, {
+    type: "whInbound",
+    bizType: "台账分配上架",
+    locId: "LOC-A-01-01",
+    sku: "AF-3101",
+    qty: 80,
+    ref: "期初上架",
+  });
+  assert.equal(s.items[0].stock, 100);
+  assert.equal(binStockTotal(s, "一厂 · 主仓", "AF-3101"), 80);
+
+  // 4. 采购入库：同步增加库位库存与总台账
+  apply(s, {
+    type: "whInbound",
+    bizType: "采购入库",
+    locId: "LOC-A-01-01",
+    sku: "AF-3101",
+    qty: 20,
+    ref: "CG-001",
+  });
+  assert.equal(s.items[0].stock, 120);
+  assert.equal(binStockTotal(s, "一厂 · 主仓", "AF-3101"), 100);
+
+  // 5. 库位移动：总量不变，检验容量上限
+  assert.throws(
+    () =>
+      apply(s, {
+        type: "whMove",
+        locId: "LOC-A-01-01",
+        toLocId: "LOC-P-01-01",
+        sku: "AF-3101",
+        qty: 90,
+        ref: "超容量移库",
+      }),
+    /容量上限/,
+  );
+  apply(s, {
+    type: "whMove",
+    locId: "LOC-A-01-01",
+    toLocId: "LOC-P-01-01",
+    sku: "AF-3101",
+    qty: 50,
+    ref: "补货至拣货位",
+  });
+  assert.equal(s.items[0].stock, 120);
+  assert.equal(
+    s.whStocks.find((w) => w.locId === "LOC-P-01-01")?.qty,
+    50,
+  );
+
+  // 6. 非空库位禁止删除
+  assert.throws(
+    () =>
+      apply(s, {
+        type: "whLocation",
+        op: "remove",
+        id: "LOC-P-01-01",
+      }),
+    /仍有库存/,
+  );
+
+  // 7. 交付拣货出库：扣减库位库存、扣减台账库存、同步增加交付批次已发量
+  apply(
+    s,
+    {
+      type: "whOutbound",
+      bizType: "交付拣货",
+      locId: "LOC-P-01-01",
+      sku: "AF-3101",
+      batchId: "DL-WH-1",
+      qty: 40,
+      ref: "JH-001",
+    },
+    { role: "仓库", name: "仓管员" },
+  );
+  assert.equal(s.items[0].stock, 80);
+  assert.equal(s.batches[0].sent, 40);
+  assert.equal(
+    s.whStocks.find((w) => w.locId === "LOC-P-01-01")?.qty,
+    10,
+  );
+
+  // 8. 其他出库：扣减库位与台账
+  apply(s, {
+    type: "whOutbound",
+    bizType: "其他出库",
+    locId: "LOC-P-01-01",
+    sku: "AF-3101",
+    qty: 10,
+    ref: "CK-002",
+  });
+  assert.equal(s.items[0].stock, 70);
+  assert.equal(
+    s.whStocks.find((w) => w.locId === "LOC-P-01-01"),
+    undefined,
+  );
+
+  // 9. 清空后可删除库位
+  apply(s, { type: "whLocation", op: "remove", id: "LOC-P-01-01" });
+  assert.equal(s.whLocations.length, 1);
+});
+

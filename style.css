@@ -1661,3 +1661,94 @@ dialog:has(#matrix) {
 #mxTotal {
   font-weight: 600;
 }
+/* Warehouse module: barcodes, labels & mobile scan */
+.whBarcode {
+  background: #fff;
+  color: #111;
+  border: 1px solid var(--hair);
+  border-radius: var(--tone-radius-md);
+  padding: 10px 12px;
+  text-align: center;
+}
+.whBarcodeText {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  margin-top: 2px;
+}
+.whBarcodeSub {
+  font-size: 12px;
+  color: #555;
+  margin-top: 2px;
+}
+.whLabelGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 12px;
+}
+.whLabelCard {
+  background: #fff;
+  color: #111;
+  border: 1px solid var(--hair);
+  border-radius: var(--tone-radius-md);
+  padding: 10px;
+  display: grid;
+  gap: 6px;
+}
+.whLabelCard b {
+  font-size: 15px;
+}
+.whLabelCard small {
+  color: #555;
+  font-size: 12px;
+}
+.whLabelCard .whBarcode {
+  border: none;
+  padding: 4px 0 0;
+}
+.whScanCard {
+  display: grid;
+  gap: 10px;
+}
+.whCamWrap {
+  display: grid;
+  gap: 8px;
+}
+.whCamWrap video {
+  width: 100%;
+  max-height: 240px;
+  border-radius: var(--tone-radius-md);
+  background: #000;
+  object-fit: cover;
+}
+@media print {
+  body > *:not(dialog) {
+    display: none !important;
+  }
+  dialog {
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    max-height: none !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  dialog .panelTop,
+  dialog .notice,
+  dialog .row {
+    display: none !important;
+  }
+  .whLabelGrid {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+  }
+  .whLabelCard {
+    break-inside: avoid;
+    border: 1px solid #999;
+  }
+}
+

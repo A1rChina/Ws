@@ -10,6 +10,16 @@ import {
   isoWeekPeriod,
   demandTier,
 } from "./demand.mjs";
+import {
+  locationTypes,
+  inboundTypes,
+  outboundTypes,
+  ensureWarehouseCollections,
+  binStockTotal,
+  locationUsed,
+  findLocationByScan,
+  applyWarehouseAction,
+} from "./warehouse.mjs";
 export {
   kinds,
   demandSources,
@@ -17,6 +27,13 @@ export {
   matchMappings,
   isoWeekPeriod,
   demandTier,
+  locationTypes,
+  inboundTypes,
+  outboundTypes,
+  ensureWarehouseCollections,
+  binStockTotal,
+  locationUsed,
+  findLocationByScan,
 };
 export const day = (n = 0) =>
   new Date(Date.now() + 28800000 + n * 86400000).toISOString().slice(0, 10);
@@ -35,9 +52,23 @@ export const blank = () => ({
   partMappings: [],
   demandOffsets: [],
   customerInfos: [],
+  whLocations: [],
+  whStocks: [],
+  whDocs: [],
 });
 export const rights = {
-  仓库: ["instant", "importStock", "inventory", "count", "ship", "finish"],
+  仓库: [
+    "instant",
+    "importStock",
+    "inventory",
+    "count",
+    "ship",
+    "finish",
+    "whLocation",
+    "whInbound",
+    "whOutbound",
+    "whMove",
+  ],
   技术: ["importStock", "item", "bom", "partMapping"],
   物料计划: ["lead"],
   交付计划: [
@@ -323,6 +354,79 @@ export function sample() {
       },
     ],
   });
+  const locSeed = [
+    ["LOC-1A01", sites[0], "A区 · 成品区", "A-01-01", "成品位", 2000],
+    ["LOC-1A02", sites[0], "A区 · 成品区", "A-01-02", "成品位", 2000],
+    ["LOC-1B01", sites[0], "B区 · 原料区", "B-01-01", "原料位", 5000],
+    ["LOC-1P01", sites[0], "P区 · 拣货区", "P-01-01", "拣货位", 1200],
+    ["LOC-2A01", sites[1], "A区 · 成品区", "A-01-01", "成品位", 2500],
+    ["LOC-2B01", sites[1], "B区 · 原料区", "B-01-01", "原料位", 5000],
+    ["LOC-3A01", sites[2], "三方 · 成品区", "C-01-01", "成品位", 3000],
+  ];
+  locSeed.forEach(([id, site, zone, code, type, capacity]) => {
+    s.whLocations.push({
+      id,
+      site,
+      zone,
+      code,
+      type,
+      capacity,
+      active: true,
+      note: "",
+    });
+  });
+  const nowIso = new Date().toISOString();
+  s.items.forEach((it, idx) => {
+    const siteLocs = s.whLocations.filter((l) => l.site === it.site);
+    if (!siteLocs.length || !it.stock) return;
+    const isMaterial = idx % 10 >= 6;
+    const targetLoc =
+      siteLocs.find((l) =>
+        isMaterial ? l.type === "原料位" : l.type === "成品位",
+      ) || siteLocs[0];
+    s.whStocks.push({
+      site: it.site,
+      locId: targetLoc.id,
+      sku: it.sku,
+      qty: it.stock,
+      batchNo: "LOT-" + day(-idx % 5).replaceAll("-", "").slice(2),
+      updatedAt: nowIso,
+    });
+  });
+  s.whDocs.push(
+    {
+      id: "IN-261223-001",
+      direction: "入库",
+      bizType: "台账分配上架",
+      site: sites[0],
+      sku: code(0),
+      locId: "LOC-1A01",
+      toLocId: "",
+      qty: 520,
+      batchId: "",
+      planId: "",
+      ref: "期初库位初始化",
+      operator: "演示管理员",
+      time: nowIso,
+      note: "",
+    },
+    {
+      id: "OUT-261223-001",
+      direction: "出库",
+      bizType: "交付拣货",
+      site: sites[0],
+      sku: code(0),
+      locId: "LOC-1A01",
+      toLocId: "",
+      qty: 120,
+      batchId: s.batches[0]?.id || "",
+      planId: "",
+      ref: "拣货单 JH-2601",
+      operator: "演示管理员",
+      time: nowIso,
+      note: "",
+    },
+  );
   return s;
 }
 function ensure(ok, msg) {
@@ -354,6 +458,7 @@ function date(v) {
 }
 export function analyze(s) {
   ensureDemandCollections(s);
+  ensureWarehouseCollections(s);
   const available = new Map(s.items.map((i) => [key(i.site, i.sku), i.stock]));
   const items = new Map(s.items.map((i) => [key(i.site, i.sku), i]));
   const allocate = (site, sku, qty) => {
@@ -728,6 +833,12 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
       note = word(a.ref);
       break;
     }
+    case "whLocation":
+    case "whInbound":
+    case "whOutbound":
+    case "whMove":
+      note = applyWarehouseAction(s, a, user, { analyze, item, word, num });
+      break;
     default:
       throw Error("未知操作");
   }
