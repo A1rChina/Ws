@@ -1,4 +1,8 @@
 import {
+  BrowserMultiFormatReader,
+  BrowserQRCodeSvgWriter,
+} from "@zxing/library";
+import {
   locationTypes,
   inboundTypes,
   outboundTypes,
@@ -10,30 +14,22 @@ import {
   key,
 } from "./domain.mjs";
 
+const qrWriter = new BrowserQRCodeSvgWriter();
+
 export function barcodeSvg(raw, label = "") {
   const text = String(raw || "").trim() || "0000";
-  const bars = [];
-  let x = 8;
-  // Deterministic Code-39-like crisp bar pattern for visual & scanner-friendly labels
-  const seed = [...text].map((c) => c.charCodeAt(0));
-  const addBar = (w, dark) => {
-    if (dark) bars.push(`<rect x="${x}" y="6" width="${w}" height="38" fill="currentColor"/>`);
-    x += w;
-  };
-  [2, 1, 1, 2, 1].forEach((w, idx) => addBar(w, idx % 2 === 0));
-  addBar(2, false);
-  for (const code of seed) {
-    for (let bit = 0; bit < 6; bit++) {
-      const w = ((code >> bit) & 1) ? 3 : 1.5;
-      addBar(w, bit % 2 === 0);
-    }
-    addBar(2, false);
+  let svgHtml = "";
+  try {
+    const svg = qrWriter.write(text, 128, 128);
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "二维码 " + text);
+    svgHtml = svg.outerHTML;
+  } catch {
+    svgHtml = `<div>${text}</div>`;
   }
-  [2, 1, 1, 2, 1].forEach((w, idx) => addBar(w, idx % 2 === 0));
-  const width = Math.max(140, x + 8);
   return (
     `<div class="whBarcode">` +
-    `<svg viewBox="0 0 ${width} 50" width="100%" height="50" role="img" aria-label="条码 ${text}">${bars.join("")}</svg>` +
+    svgHtml +
     `<div class="whBarcodeText">${text}</div>` +
     (label ? `<div class="whBarcodeSub">${label}</div>` : "") +
     `</div>`
@@ -586,23 +582,33 @@ export function openWarehouseModal(t, id, ctx) {
     case "whScan": {
       show(
         "扫码快速作业",
-        notice("支持手机摄像头扫码、PDA/蓝牙扫码枪直接扫入，或手动输入库位码 / 物料编码。") +
-          '<div class="row">' +
+        notice("支持手机实时摄像头扫码、拍照扫码、PDA/蓝牙扫码枪直接扫入，或手动输入库位码 / 物料编码。") +
+          '<div class="stack">' +
           '<input class="tone-input" id="whScanInput" type="search" placeholder="扫入或输入库位码（如 A-01-01）或物料编码（如 AF-3101）" autocomplete="off">' +
+          '<div class="row">' +
           '<button type="button" class="tone-btn" data-variant="secondary" id="whCamBtn">摄像头扫码</button>' +
+          '<label class="tone-btn" data-variant="secondary" for="whPhotoInput">拍照扫码</label>' +
+          '<input type="file" id="whPhotoInput" accept="image/*" capture="environment" hidden>' +
           "</div>" +
-          '<div id="whCamWrap" class="whCamWrap" hidden><video id="whCamVideo" playsinline muted></video><button type="button" class="tone-btn" data-variant="secondary" id="whCamStop">关闭摄像头</button></div>' +
+          "</div>" +
+          '<div id="whScanMsg" class="notice warn" hidden></div>' +
+          '<div id="whCamWrap" class="whCamWrap" hidden><video id="whCamVideo" playsinline autoplay muted></video><button type="button" class="tone-btn" data-variant="secondary" id="whCamStop">关闭摄像头</button></div>' +
           '<div id="whScanResult" class="stack"></div>',
       );
 
-      let stream = null;
-      let rafId = 0;
+      let reader = null;
+      const msgEl = modal.querySelector("#whScanMsg");
+      const showMsg = (text) => {
+        if (!msgEl) return;
+        msgEl.textContent = text;
+        msgEl.hidden = !text;
+      };
       const stopCam = () => {
-        if (rafId) cancelAnimationFrame(rafId);
-        rafId = 0;
-        if (stream) {
-          stream.getTracks().forEach((tr) => tr.stop());
-          stream = null;
+        if (reader) {
+          try {
+            reader.reset();
+          } catch {}
+          reader = null;
         }
         const wrap = modal.querySelector("#whCamWrap");
         if (wrap) wrap.hidden = true;
@@ -685,39 +691,77 @@ export function openWarehouseModal(t, id, ctx) {
 
       const camBtn = modal.querySelector("#whCamBtn");
       const stopBtn = modal.querySelector("#whCamStop");
+      const photoInput = modal.querySelector("#whPhotoInput");
       if (stopBtn) stopBtn.onclick = stopCam;
+
       if (camBtn) {
         camBtn.onclick = async () => {
-          if (!navigator.mediaDevices?.getUserMedia || !("BarcodeDetector" in window)) {
-            toast("当前浏览器不支持摄像头条码识别，请使用扫码枪或手动输入");
+          showMsg("");
+          if (!navigator.mediaDevices?.getUserMedia) {
+            showMsg(
+              window.isSecureContext
+                ? "当前浏览器不支持实时摄像头接口，请点击「拍照扫码」或使用扫码枪/手动输入。"
+                : "实时摄像头需要 HTTPS 或 localhost 安全连接；当前非安全连接，请点击「拍照扫码」直接调用手机相机识别。",
+            );
             return;
           }
           try {
-            stream = await navigator.mediaDevices.getUserMedia({
-              video: { facingMode: "environment" },
-            });
+            stopCam();
             const wrap = modal.querySelector("#whCamWrap");
             const video = modal.querySelector("#whCamVideo");
             wrap.hidden = false;
-            video.srcObject = stream;
-            await video.play();
-            const detector = new window.BarcodeDetector();
-            const tick = async () => {
-              if (!stream) return;
-              try {
-                const found = await detector.detect(video);
-                if (found.length && found[0].rawValue) {
-                  input.value = found[0].rawValue;
+            reader = new BrowserMultiFormatReader();
+            await reader.decodeFromConstraints(
+              {
+                audio: false,
+                video: { facingMode: { ideal: "environment" } },
+              },
+              video,
+              (result) => {
+                if (result?.getText?.()) {
+                  input.value = result.getText();
                   renderMatch(input.value);
                   stopCam();
-                  return;
+                  showMsg("");
                 }
-              } catch {}
-              rafId = requestAnimationFrame(tick);
-            };
-            rafId = requestAnimationFrame(tick);
+              },
+            );
+          } catch (err) {
+            stopCam();
+            const name = err?.name || "";
+            if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+              showMsg("摄像头权限被拒绝，请在浏览器地址栏允许相机权限，或使用「拍照扫码」。");
+            } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+              showMsg("未检测到可用摄像头，请使用扫码枪或手动输入。");
+            } else {
+              showMsg("无法开启实时摄像头（" + (err?.message || "请检查权限或使用 HTTPS") + "），可改用「拍照扫码」。");
+            }
+          }
+        };
+      }
+
+      if (photoInput) {
+        photoInput.onchange = async () => {
+          const file = photoInput.files?.[0];
+          if (!file) return;
+          showMsg("正在识别照片中的条码/二维码…");
+          const url = URL.createObjectURL(file);
+          try {
+            const imgReader = new BrowserMultiFormatReader();
+            const result = await imgReader.decodeFromImageUrl(url);
+            const text = result?.getText?.();
+            if (text) {
+              input.value = text;
+              renderMatch(text);
+              showMsg("");
+            } else {
+              showMsg("未在照片中识别到条码或二维码，请对焦清晰后重试。");
+            }
           } catch {
-            toast("无法开启摄像头，请检查权限或改用扫码枪输入");
+            showMsg("未识别到有效条码或二维码，请让条码居中清晰后重新拍照。");
+          } finally {
+            URL.revokeObjectURL(url);
+            photoInput.value = "";
           }
         };
       }
