@@ -5,3 +5,6 @@ dist/*
 .dev.vars*
 .env*
 Ways-SCM.html
+android-pda/build/
+!android-pda/dist/ways-pda.apk
+
