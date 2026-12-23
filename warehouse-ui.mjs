@@ -582,10 +582,11 @@ export function openWarehouseModal(t, id, ctx) {
     case "whScan": {
       show(
         "扫码快速作业",
-        notice("支持手机实时摄像头扫码、拍照扫码、PDA/蓝牙扫码枪直接扫入，或手动输入库位码 / 物料编码。") +
+        notice("支持安卓扫码手机侧键直扫（不弹软键盘）、实时摄像头扫码、拍照扫码或手动输入。可「先扫库位，再扫物料」连续定位。") +
           '<div class="stack">' +
-          '<input class="tone-input" id="whScanInput" type="search" placeholder="扫入或输入库位码（如 A-01-01）或物料编码（如 AF-3101）" autocomplete="off">' +
+          '<input class="tone-input" id="whScanInput" type="search" inputmode="none" placeholder="按扫码键扫入库位码或物料编码" autocomplete="off">' +
           '<div class="row">' +
+          '<button type="button" class="tone-btn" data-variant="secondary" id="whKbdBtn">手动键盘</button>' +
           '<button type="button" class="tone-btn" data-variant="secondary" id="whCamBtn">摄像头扫码</button>' +
           '<label class="tone-btn" data-variant="secondary" for="whPhotoInput">拍照扫码</label>' +
           '<input type="file" id="whPhotoInput" accept="image/*" capture="environment" hidden>' +
@@ -597,6 +598,7 @@ export function openWarehouseModal(t, id, ctx) {
       );
 
       let reader = null;
+      let scannedLoc = null;
       const msgEl = modal.querySelector("#whScanMsg");
       const showMsg = (text) => {
         if (!msgEl) return;
@@ -613,10 +615,39 @@ export function openWarehouseModal(t, id, ctx) {
         const wrap = modal.querySelector("#whCamWrap");
         if (wrap) wrap.hidden = true;
       };
-      modal.addEventListener("close", stopCam, { once: true });
 
       const input = modal.querySelector("#whScanInput");
+      const kbdBtn = modal.querySelector("#whKbdBtn");
       const resultEl = modal.querySelector("#whScanResult");
+      const onModalKey = (e) => {
+        if (!input || document.activeElement === input) return;
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        if (e.key.length === 1) {
+          input.focus();
+          input.value = e.key;
+          e.preventDefault();
+          renderMatch(input.value);
+        }
+      };
+      modal.addEventListener("keydown", onModalKey);
+      modal.addEventListener(
+        "close",
+        () => {
+          stopCam();
+          modal.removeEventListener("keydown", onModalKey);
+        },
+        { once: true },
+      );
+
+      if (kbdBtn && input) {
+        kbdBtn.onclick = () => {
+          const isNone = input.getAttribute("inputmode") === "none";
+          input.setAttribute("inputmode", isNone ? "text" : "none");
+          kbdBtn.textContent = isNone ? "PDA防弹键盘" : "手动键盘";
+          input.focus();
+        };
+      }
+
       const renderMatch = (raw) => {
         const code = String(raw || "").trim();
         if (!code) {
@@ -625,10 +656,11 @@ export function openWarehouseModal(t, id, ctx) {
         }
         const loc = findLocationByScan(s, code);
         if (loc) {
+          scannedLoc = loc;
           const bins = s.whStocks.filter((w) => w.locId === loc.id && w.qty > 0);
           resultEl.innerHTML =
             notice(
-              `<div class="between"><span>识别到库位</span><b>${esc(loc.site)} · ${esc(loc.code)}</b></div>` +
+              `<div class="between"><span>已锁定库位（可继续扫物料码）</span><b>${esc(loc.site)} · ${esc(loc.code)}</b></div>` +
                 `<div class="between"><span>库区 / 类型</span><b>${esc(loc.zone)} · ${esc(loc.type)}</b></div>` +
                 `<div class="between"><span>当前物料种类</span><b>${bins.length} 种</b></div>`,
             ) +
@@ -650,13 +682,42 @@ export function openWarehouseModal(t, id, ctx) {
           (i) => i.sku.toUpperCase() === code.toUpperCase(),
         );
         if (matchedItems.length) {
+          const sku = matchedItems[0].sku;
+          if (scannedLoc) {
+            const locBinQty = s.whStocks
+              .filter((w) => w.locId === scannedLoc.id && w.sku === sku && w.qty > 0)
+              .reduce((n, w) => n + w.qty, 0);
+            resultEl.innerHTML =
+              notice(
+                `<div class="between"><span>已组合定位</span><b>${esc(scannedLoc.code)} · ${esc(sku)}</b></div>` +
+                  `<div class="between"><span>物料名称</span><b>${esc(matchedItems[0].name)}</b></div>` +
+                  `<div class="between"><span>该库位可用数量</span><b>${fmt(locBinQty)}</b></div>`,
+              ) +
+              '<div class="row">' +
+              (locBinQty > 0
+                ? actButton(allow, btn, "whOutbound", `scan:${encodeURIComponent(scannedLoc.id)}|${encodeURIComponent(sku)}`, "primary", "扫码出库") +
+                  actButton(allow, btn, "whMove", `scan:${encodeURIComponent(scannedLoc.id)}|${encodeURIComponent(sku)}`, "", "移库")
+                : "") +
+              actButton(allow, btn, "whInbound", `scan:${encodeURIComponent(scannedLoc.id)}|${encodeURIComponent(sku)}`, locBinQty > 0 ? "" : "primary", "入库到此库位") +
+              '<button type="button" class="tone-btn" data-variant="ghost" id="whUnlockLoc">清除锁定库位</button>' +
+              "</div>";
+            const unlock = modal.querySelector("#whUnlockLoc");
+            if (unlock) {
+              unlock.onclick = () => {
+                scannedLoc = null;
+                renderMatch(sku);
+                input?.focus();
+              };
+            }
+            return;
+          }
           const bins = s.whStocks.filter(
             (w) => w.sku.toUpperCase() === code.toUpperCase() && w.qty > 0,
           );
           const locMap = new Map(s.whLocations.map((l) => [l.id, l]));
           resultEl.innerHTML =
             notice(
-              `<div class="between"><span>识别到物料</span><b>${esc(matchedItems[0].sku)} · ${esc(matchedItems[0].name)}</b></div>` +
+              `<div class="between"><span>识别到物料</span><b>${esc(sku)} · ${esc(matchedItems[0].name)}</b></div>` +
                 `<div class="between"><span>分布库位</span><b>${bins.length} 个</b></div>`,
             ) +
             (bins.length
@@ -672,7 +733,7 @@ export function openWarehouseModal(t, id, ctx) {
                   })
                   .join("")
               : notice("该物料暂未上架到任何库位")) +
-            actButton(allow, btn, "whInbound", `scan:|${encodeURIComponent(matchedItems[0].sku)}`, "", "入库上架");
+            actButton(allow, btn, "whInbound", `scan:|${encodeURIComponent(sku)}`, "", "入库上架");
           return;
         }
         resultEl.innerHTML = notice(`未匹配到库位或物料「${esc(code)}」，请核对编码。`);
@@ -684,6 +745,7 @@ export function openWarehouseModal(t, id, ctx) {
           if (e.key === "Enter") {
             e.preventDefault();
             renderMatch(input.value);
+            input.select();
           }
         };
         setTimeout(() => input.focus(), 30);
