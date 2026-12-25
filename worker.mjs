@@ -1,3 +1,4 @@
+import { columns as packagingColumns } from "./packaging.mjs";
 import { DurableObject } from "cloudflare:workers";
 import { enabled, pull } from "./kingdee.mjs";
 import { recordInventory, blank, sample, apply } from "./domain.mjs";
@@ -11,6 +12,31 @@ export class Ledger extends DurableObject {
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY, content TEXT)",
     );
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS packaging_lines (
+      source_row INTEGER PRIMARY KEY,
+      project TEXT, customer_code TEXT, sku TEXT, product_name TEXT,
+      package_code TEXT, package_name TEXT, category TEXT, spec TEXT,
+      capacity REAL CHECK(capacity > 0), usage REAL CHECK(usage >= 0)
+    )`);
+  }
+  replacePackaging(sheet) {
+    this.sql.exec("DELETE FROM packaging_lines");
+    // Keep duplicate and empty source rows so validation points back to Excel.
+    this.sql.exec(
+      `INSERT INTO packaging_lines
+      (source_row, project, customer_code, sku, product_name, package_code,
+       package_name, category, spec, capacity, usage)
+      SELECT key + 2, value ->> 0, value ->> 1, value ->> 2, value ->> 3,
+             value ->> 4, value ->> 5, value ->> 6, value ->> 7,
+             value ->> 8, value ->> 9 FROM json_each(?)`,
+      JSON.stringify(
+        sheet
+          .slice(1)
+          .map((row) =>
+            row.every((v) => v == null || v === "") ? [] : row.slice(0, 10),
+          ),
+      ),
+    );
   }
   readLedger() {
     const chunks = this.sql
@@ -21,6 +47,17 @@ export class Ledger extends DurableObject {
       : this.env.DEMO === "yes"
         ? sample()
         : blank();
+    // Move older inline catalogs once, atomically with the ledger rewrite.
+    if (s.packaging) this.save(s, true);
+    const rows = this.sql
+      .exec(
+        `SELECT project, customer_code, sku, product_name,
+      package_code, package_name, category, spec, capacity, usage
+      FROM packaging_lines ORDER BY source_row`,
+      )
+      .raw();
+    const sheet = [packagingColumns, ...rows];
+    if (sheet.length > 1) s.packaging = sheet;
     return { s, empty: !chunks.length };
   }
   load(user, a) {
@@ -34,7 +71,7 @@ export class Ledger extends DurableObject {
         return reply({ error: e.message }, 400);
       }
     }
-    if (a || empty) this.save(s);
+    if (a || empty) this.save(s, a?.type === "packaging");
     return reply({
       ...s,
       user,
@@ -71,10 +108,11 @@ export class Ledger extends DurableObject {
     s.lastPull = { time: Date.now(), error };
     this.save(s);
   }
-  save(s) {
+  save({ packaging, ...ledger }, updatePackaging = false) {
     this.ctx.storage.transactionSync(() => {
+      if (updatePackaging) this.replacePackaging(packaging);
       this.sql.exec("DELETE FROM ledger");
-      const raw = JSON.stringify(s);
+      const raw = JSON.stringify(ledger);
       for (let i = 0; i < raw.length;) {
         let end = Math.min(i + 200000, raw.length);
         if (/[\uD800-\uDBFF]/.test(raw[end - 1])) end--;

@@ -1752,3 +1752,22 @@ dialog:has(#matrix) {
   }
 }
 
+
+.pack-line {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(0, 3fr) minmax(130px, 1fr) auto;
+  align-items: end;
+  gap: 12px;
+}
+.pack-line input {
+  width: 100%;
+  min-width: 0;
+}
+@media (max-width: 840px) {
+  .pack-line {
+    grid-template-columns: 1fr auto;
+  }
+  .pack-line label:nth-child(-n+2) {
+    grid-column: 1 / -1;
+  }
+}

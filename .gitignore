@@ -8,3 +8,6 @@ Ways-SCM.html
 android-pda/build/
 !android-pda/dist/ways-pda.apk
 
+
+# Local user uploads
+attachments/

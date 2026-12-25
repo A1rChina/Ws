@@ -1,3 +1,4 @@
+import { mountPackaging } from "./packaging-view.mjs";
 import { openMatrix } from "./matrix.mjs";
 import readXlsxFile, { readSheetNames } from "read-excel-file";
 import { instantPreview, exportTime } from "./instant.mjs";
@@ -157,6 +158,7 @@ const pages = [
   "仓储作业",
   "异常中心",
   "操作记录",
+  "包装配料",
 ];
 const icons = [
   LayoutDashboard,
@@ -168,8 +170,10 @@ const icons = [
   MapPin,
   Bell,
   History,
+  PackageOpen,
 ];
 const types = {
+  packaging: "导入包装方案",
   order: "新增需求",
   reviseDemand: "变更需求",
   confirmDemand: "确认需求变更",
@@ -600,16 +604,17 @@ function render() {
   calculate();
   if (page === 2) batches = batches.filter((b) => within(b.when));
   if (page === 3) plans = plans.filter((p) => within(p.due));
-  $("nav").innerHTML = pages
+  const navigation = [0, 1, 2, 3, 4, 5, 6, 9, 7, 8];
+  $("nav").innerHTML = navigation
     .map(
-      (p, i) =>
+      (i) =>
         (({
           0: "<small>概览</small>",
           1: "<small>业务管理</small>",
           7: "<small>监督与追溯</small>",
         })[i] || "") +
         btn(
-          p + (i === 7 ? "<em>" + risks.length + "</em>" : ""),
+          pages[i] + (i === 7 ? "<em>" + risks.length + "</em>" : ""),
           "go:" + i,
           page === i ? "active" : "",
           icons[i],
@@ -629,7 +634,7 @@ function render() {
   $("#quick button").setAttribute("aria-label", "全局搜索");
   document
     .querySelectorAll("nav button")
-    .forEach((button, i) => (button.title = pages[i]));
+    .forEach((button, i) => (button.title = pages[navigation[i]]));
   $("#side").innerHTML =
     btn("导出当前数据", "export", "", Download) +
     '<div class="tone-card box"><div class="row">' +
@@ -691,6 +696,7 @@ function render() {
       "库位档案、货位库存、扫码快速出入库，并与库存管理台账实时联动",
       "按交付、生产、库存和订单逐项核查",
       "记录各岗位提交的业务变更",
+      "按原表用量试算 · 不含损耗，不扣库存和已发数量 · 本页计划不保存",
     ][page] +
     '</p></div><div class="row">' +
     (!page
@@ -725,6 +731,19 @@ function render() {
                 : ""
               : "") +
     '</div></div><div id="body"></div>';
+  if (page === 9)
+    return mountPackaging($("#body"), s.packaging, {
+      esc,
+      opt,
+      btn,
+      show,
+      field,
+      notice,
+      detail,
+      sync,
+      download,
+      canImport: allow("packaging"),
+    });
   $("#body").innerHTML =
     page === 0 ? home() : page === 7 ? riskList() : listing(page);
   for (const button of document.querySelectorAll(".tabs button,.switch button"))

@@ -436,6 +436,7 @@ test("D1 登录、动态权限、会话撤销和过期", async (t) => {
             "auth.mjs",
             "legacy.mjs",
             "instant.mjs",
+            "packaging.mjs",
             "kingdee.mjs",
           ].map((path) => ({
             type: "ESModule",
@@ -586,7 +587,19 @@ test("D1 登录、动态权限、会话撤销和过期", async (t) => {
     role: "管理员",
   });
   assert.match((await denied.json()).error, /权限/);
+  const upload = { type: "packaging", sheet: packSheet, version: 0 };
+  assert.equal((await request("", upload)).status, 400);
+  await db.prepare("UPDATE users SET role = '技术'").run();
+  assert.equal((await request("", upload)).status, 200);
+  assert.equal((await request("", upload)).status, 409);
+  assert.deepEqual((await (await request()).json()).packaging, packSheet);
+  const replacement = [packSheet[0], packSheet[2], packSheet[2]];
+  assert.equal(
+    (await request("", { ...upload, version: 1, sheet: replacement })).status,
+    200,
+  );
   await db.prepare("UPDATE users SET role = '物料计划'").run();
+  assert.deepEqual((await (await request()).json()).packaging, replacement);
   assert.equal((await (await request()).json()).user.role, "物料计划");
   await db.prepare("UPDATE users SET role = '仓库'").run();
   assert.equal((await (await request()).json()).user.role, "仓库");
@@ -1678,3 +1691,67 @@ test("领料单下发与 PDA 逐项拣料消单联动库存", () => {
 });
 
 
+import {
+  packagingCatalog,
+  calculatePackaging,
+  workbookPlans,
+  methods,
+} from "./packaging.mjs";
+
+const packSheet = [
+  "项目名称 客户编码 内部编码 产品名称 包装编码 包装名称 包装类别 包装规格 单箱包装数量 使用数量".split(
+    " ",
+  ),
+  ["甲", "A", "X", "左灯", "P", "隔板", "纸板", "大", 100, 8],
+  ["乙", "B", "Y", "左灯", "P", "隔板", "纸板", "大", 100, 8],
+  ["乙", "C", "Z", "左灯", "Q", "袋", "PE", "小", 1, 1],
+];
+test("包装按方案分别取整，同码合并，仅列有需求的项目", () => {
+  const c = packagingCatalog(packSheet);
+  const plans = workbookPlans(c, [
+    ...Array(8),
+    ["甲", null, "左灯", 101],
+    ["乙", null, "左灯 | B / Y", 1],
+  ]);
+  const result = calculatePackaging(c, plans, methods[0]);
+  assert.equal(result.totals.length, 1);
+  assert.equal(result.totals[0].need, 24);
+  assert.deepEqual([...result.totals[0].projects], ["甲", "乙"]);
+  assert.equal(result.details[0].boxes, 2);
+  assert.equal(result.details[0].theoretical, 8.08);
+  assert.equal(calculatePackaging(c, plans, methods[1]).totals[0].need, 10);
+  plans[1].qty = 0;
+  assert.deepEqual(
+    [...calculatePackaging(c, plans, methods[0]).totals[0].projects],
+    ["甲"],
+  );
+  assert.throws(
+    () => workbookPlans(c, [...Array(8), ["乙", null, "左灯", 1]]),
+    /唯一匹配/,
+  );
+});
+test("重复包装仅阻止受影响的产品，错误计划不出汇总", () => {
+  const c = packagingCatalog([...packSheet, packSheet[2]]);
+  const [a, b] = [...c.products.keys()].map((id) => ({ id, qty: 1 }));
+  const run = (plans) => calculatePackaging(c, plans, methods[0]);
+  assert.equal(run([a]).totals[0].need, 8);
+  assert.throws(() => run([a, b]), /第 3、5 行重复/);
+  assert.throws(() => run([a, a]), /合并计划/);
+  for (const qty of [null, -1, 0.5, NaN])
+    assert.throws(() => run([{ ...a, qty }]), /非负整数/);
+});
+test("导入包装方案校验角色、记录操作，不动库存，失败保留旧方案", () => {
+  const s = sample(),
+    items = structuredClone(s.items);
+  const action = { type: "packaging", sheet: packSheet };
+  assert.throws(() => apply(s, action, { role: "只读" }), /权限/);
+  apply(s, action, { role: "技术", name: "测试" });
+  assert.equal(s.logs[0].type, "packaging");
+  assert.deepEqual(s.items, items);
+  const version = s.version;
+  const invalid = structuredClone(action);
+  invalid.sheet[1][8] = 0;
+  assert.throws(() => apply(s, invalid), /第 2 行/);
+  assert.equal(s.version, version);
+  assert.deepEqual(s.packaging, packSheet);
+});

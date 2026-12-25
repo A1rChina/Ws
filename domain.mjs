@@ -1,3 +1,4 @@
+import { packagingCatalog } from "./packaging.mjs";
 import { importInstant } from "./instant.mjs";
 import {
   kinds,
@@ -73,7 +74,7 @@ export const rights = {
     "whPickDo",
     "whPickCancel",
   ],
-  技术: ["importStock", "item", "bom", "partMapping"],
+  技术: ["packaging", "importStock", "item", "bom", "partMapping"],
   物料计划: ["lead", "whPickCreate"],
   交付计划: [
     "order",
@@ -650,6 +651,12 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
     a.type === "reviseBatch" ? s.batches.find((b) => b.id === a.id)?.po : a.po;
   let note = "";
   switch (a.type) {
+    case "packaging": {
+      const catalog = packagingCatalog(a.sheet);
+      note = `包装方案 ${catalog.products.size} 项 · 包材 ${catalog.count} 种 · 重复记录 ${catalog.warnings.length} 行`;
+      s.packaging = a.sheet;
+      break;
+    }
     case "instant":
       return importInstant(s, a, user);
     case "importStock": {
