@@ -1755,19 +1755,58 @@ dialog:has(#matrix) {
 
 .pack-line {
   display: grid;
-  grid-template-columns: minmax(120px, 1fr) minmax(0, 3fr) minmax(130px, 1fr) auto;
+  grid-template-columns: minmax(140px, 1fr) minmax(0, 3fr) minmax(130px, 1fr) auto;
   align-items: end;
   gap: 12px;
 }
-.pack-line input {
+.pack-line input,
+.pack-line select {
   width: 100%;
   min-width: 0;
+}
+.pack-tabs {
+  margin-bottom: 0;
+}
+.pack-filters {
+  display: grid;
+  grid-template-columns: minmax(220px, 2fr) minmax(140px, 1fr) minmax(140px, 1fr);
+  gap: 10px;
+}
+.pack-filters input,
+.pack-filters select {
+  width: 100%;
+  min-width: 0;
+}
+.pack-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.pack-form-grid input {
+  width: 100%;
+  min-width: 0;
+}
+.pack-textarea {
+  width: 100%;
+  min-height: 150px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  resize: vertical;
+}
+.wrap {
+  flex-wrap: wrap;
+}
+.nowrap {
+  white-space: nowrap;
 }
 @media (max-width: 840px) {
   .pack-line {
     grid-template-columns: 1fr auto;
   }
-  .pack-line label:nth-child(-n+2) {
+  .pack-line label:nth-child(-n + 2) {
     grid-column: 1 / -1;
+  }
+  .pack-filters,
+  .pack-form-grid {
+    grid-template-columns: 1fr;
   }
 }

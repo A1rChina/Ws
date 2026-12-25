@@ -437,6 +437,7 @@ test("D1 登录、动态权限、会话撤销和过期", async (t) => {
             "legacy.mjs",
             "instant.mjs",
             "packaging.mjs",
+            "packaging-db.mjs",
             "kingdee.mjs",
           ].map((path) => ({
             type: "ESModule",
@@ -587,19 +588,82 @@ test("D1 登录、动态权限、会话撤销和过期", async (t) => {
     role: "管理员",
   });
   assert.match((await denied.json()).error, /权限/);
-  const upload = { type: "packaging", sheet: packSheet, version: 0 };
-  assert.equal((await request("", upload)).status, 400);
+  const migration5 = readFileSync("migrations/0005_packaging_bom.sql", "utf8");
+  for (const statement of migration5
+    .split(";")
+    .map((s) => s.trim())
+    .filter(Boolean))
+    await db.prepare(statement).run();
+  const packReq = (sub = "", method = "GET", data) =>
+    mf.dispatchFetch("http://localhost/api/packaging-bom" + sub, {
+      method,
+      headers: {
+        Authorization: "Bearer " + token,
+        ...(data ? { "Content-Type": "application/json" } : {}),
+      },
+      body: data ? JSON.stringify(data) : undefined,
+    });
+  const sampleRow = {
+    project: "甲",
+    customer_code: "A",
+    sku: "X",
+    product_name: "左灯",
+    package_code: "P",
+    package_name: "隔板",
+    category: "纸板",
+    spec: "大",
+    capacity: 100,
+    usage: 8,
+  };
+  // 只读 role can list but cannot mutate.
+  assert.equal((await packReq()).status, 200);
+  assert.equal((await packReq("", "POST", sampleRow)).status, 403);
   await db.prepare("UPDATE users SET role = '技术'").run();
-  assert.equal((await request("", upload)).status, 200);
-  assert.equal((await request("", upload)).status, 409);
-  assert.deepEqual((await (await request()).json()).packaging, packSheet);
-  const replacement = [packSheet[0], packSheet[2], packSheet[2]];
+  const createdRes = await packReq("", "POST", sampleRow);
+  assert.equal(createdRes.status, 201);
+  const { row: created } = await createdRes.json();
+  assert.equal(created.package_code, "P");
+  assert.equal(created.updated_by, "测试");
+  // Duplicate (case-insensitive package_code) rejected with 409.
   assert.equal(
-    (await request("", { ...upload, version: 1, sheet: replacement })).status,
-    200,
+    (await packReq("", "POST", { ...sampleRow, package_code: "p" })).status,
+    409,
   );
+  // Update row.
+  const updatedRes = await packReq("/" + created.id, "PUT", {
+    ...sampleRow,
+    usage: 10,
+  });
+  assert.equal(updatedRes.status, 200);
+  assert.equal((await updatedRes.json()).row.usage, 10);
+  // Create second row & verify filter + list.
+  const created2Res = await packReq("", "POST", {
+    ...sampleRow,
+    project: "乙",
+    customer_code: "B",
+    sku: "Y",
+    package_code: "Q",
+    package_name: "PE袋",
+    capacity: 50,
+    usage: 50,
+  });
+  assert.equal(created2Res.status, 201);
+  const { row: created2 } = await created2Res.json();
+  const listed = await (await packReq()).json();
+  assert.equal(listed.rows.length, 2);
+  assert.equal(listed.summary.projects, 2);
+  const filtered = await (await packReq("?project=" + encodeURIComponent("乙"))).json();
+  assert.equal(filtered.rows.length, 1);
+  assert.equal(filtered.rows[0].package_code, "Q");
+  // Delete & batch-delete + 404 check.
+  assert.equal((await packReq("/" + created.id, "DELETE")).status, 200);
+  assert.equal((await packReq("/" + created.id, "DELETE")).status, 404);
+  const batchRes = await packReq("/batch-delete", "POST", { ids: [created2.id] });
+  assert.equal(batchRes.status, 200);
+  assert.equal((await batchRes.json()).deleted, 1);
+  assert.equal((await (await packReq()).json()).rows.length, 0);
   await db.prepare("UPDATE users SET role = '物料计划'").run();
-  assert.deepEqual((await (await request()).json()).packaging, replacement);
+  assert.equal((await packReq("", "POST", sampleRow)).status, 403);
   assert.equal((await (await request()).json()).user.role, "物料计划");
   await db.prepare("UPDATE users SET role = '仓库'").run();
   assert.equal((await (await request()).json()).user.role, "仓库");
@@ -1692,66 +1756,121 @@ test("领料单下发与 PDA 逐项拣料消单联动库存", () => {
 
 
 import {
-  packagingCatalog,
+  buildPackagingCatalog,
   calculatePackaging,
-  workbookPlans,
-  methods,
+  computeLineNeed,
+  inferCalcRule,
+  normalizeBomRow,
+  parsePastedPlans,
+  ceilSafe,
 } from "./packaging.mjs";
 
-const packSheet = [
-  "项目名称 客户编码 内部编码 产品名称 包装编码 包装名称 包装类别 包装规格 单箱包装数量 使用数量".split(
-    " ",
-  ),
-  ["甲", "A", "X", "左灯", "P", "隔板", "纸板", "大", 100, 8],
-  ["乙", "B", "Y", "左灯", "P", "隔板", "纸板", "大", 100, 8],
-  ["乙", "C", "Z", "左灯", "Q", "袋", "PE", "小", 1, 1],
+const packRows = [
+  {
+    id: 1,
+    project: "甲",
+    customer_code: "A",
+    sku: "X",
+    product_name: "左灯",
+    package_code: "P",
+    package_name: "隔板",
+    category: "纸板",
+    spec: "大",
+    capacity: 100,
+    usage: 8,
+  },
+  {
+    id: 2,
+    project: "甲",
+    customer_code: "A",
+    sku: "X",
+    product_name: "左灯",
+    package_code: "B",
+    package_name: "PE袋",
+    category: "包装袋",
+    spec: "中",
+    capacity: 100,
+    usage: 100,
+  },
+  {
+    id: 3,
+    project: "乙",
+    customer_code: "B",
+    sku: "Y",
+    product_name: "左灯",
+    package_code: "P",
+    package_name: "隔板",
+    category: "纸板",
+    spec: "大",
+    capacity: 100,
+    usage: 8,
+  },
+  {
+    id: 4,
+    project: "乙",
+    customer_code: "C",
+    sku: "Z",
+    product_name: "左灯",
+    package_code: "Q",
+    package_name: "气泡袋",
+    category: "包装袋",
+    spec: "小",
+    capacity: 1,
+    usage: 1,
+  },
 ];
-test("包装按方案分别取整，同码合并，仅列有需求的项目", () => {
-  const c = packagingCatalog(packSheet);
-  const plans = workbookPlans(c, [
-    ...Array(8),
-    ["甲", null, "左灯", 101],
-    ["乙", null, "左灯 | B / Y", 1],
-  ]);
-  const result = calculatePackaging(c, plans, methods[0]);
-  assert.equal(result.totals.length, 1);
-  assert.equal(result.totals[0].need, 24);
-  assert.deepEqual([...result.totals[0].projects], ["甲", "乙"]);
-  assert.equal(result.details[0].boxes, 2);
-  assert.equal(result.details[0].theoretical, 8.08);
-  assert.equal(calculatePackaging(c, plans, methods[1]).totals[0].need, 10);
-  plans[1].qty = 0;
-  assert.deepEqual(
-    [...calculatePackaging(c, plans, methods[0]).totals[0].projects],
-    ["甲"],
+
+test("自动计料规则判定与浮点安全向上取整", () => {
+  assert.equal(ceilSafe(30 * 0.1), 3);
+  assert.equal(ceilSafe(3.0001), 4);
+  assert.equal(inferCalcRule({ capacity: 100, usage: 8 }).mode, "per_box");
+  assert.equal(inferCalcRule({ capacity: 100, usage: 100 }).mode, "per_piece");
+  assert.equal(inferCalcRule({ capacity: 50, usage: 100 }).mode, "per_piece");
+  assert.equal(inferCalcRule({ capacity: 1, usage: 1 }).mode, "per_piece");
+  assert.equal(inferCalcRule({ capacity: 100, usage: 0 }).mode, "zero");
+  // 101 pcs, capacity 100, usage 8 -> 2 boxes * 8 = 16 dividers.
+  assert.equal(computeLineNeed({ capacity: 100, usage: 8 }, 101).need, 16);
+  // 101 pcs, capacity 100, usage 100 -> per piece = 101 bags (not 200!).
+  assert.equal(computeLineNeed({ capacity: 100, usage: 100 }, 101).need, 101);
+  // Fractional pallet usage: 101 pcs, cap 20 (6 boxes), usage 0.0625 -> ceil(0.375) = 1.
+  assert.equal(computeLineNeed({ capacity: 20, usage: 0.0625 }, 101).need, 1);
+  assert.equal(computeLineNeed({ capacity: 100, usage: 8 }, 0).need, 0);
+});
+
+test("包装按自动判定计料，同码合并，支持粘贴解析与校验", () => {
+  const c = buildPackagingCatalog(packRows);
+  const plans = parsePastedPlans(
+    c,
+    "编码, 数量\nX, 101\n乙\tY\t1\nX, 0",
+  );
+  const result = calculatePackaging(c, plans);
+  const totalMap = new Map(result.totals.map((t) => [t.code, t]));
+  assert.equal(totalMap.get("P").need, 24);
+  assert.deepEqual([...totalMap.get("P").projects], ["甲", "乙"]);
+  assert.equal(totalMap.get("B").need, 101);
+  assert.equal(totalMap.get("Q"), undefined);
+  assert.throws(() => parsePastedPlans(c, "UNKNOWN, 5"), /唯一匹配/);
+  assert.throws(
+    () => normalizeBomRow({ ...packRows[0], capacity: 0 }),
+    /大于 0/,
   );
   assert.throws(
-    () => workbookPlans(c, [...Array(8), ["乙", null, "左灯", 1]]),
-    /唯一匹配/,
+    () => normalizeBomRow({ ...packRows[0], usage: -1 }),
+    /大于或等于 0/,
   );
 });
-test("重复包装仅阻止受影响的产品，错误计划不出汇总", () => {
-  const c = packagingCatalog([...packSheet, packSheet[2]]);
-  const [a, b] = [...c.products.keys()].map((id) => ({ id, qty: 1 }));
-  const run = (plans) => calculatePackaging(c, plans, methods[0]);
-  assert.equal(run([a]).totals[0].need, 8);
-  assert.throws(() => run([a, b]), /第 3、5 行重复/);
-  assert.throws(() => run([a, a]), /合并计划/);
+
+test("重复包装仅告警并阻止受影响产品计算，不阻断整页加载", () => {
+  const c = buildPackagingCatalog([
+    ...packRows,
+    { ...packRows[2], id: 99, package_code: "p" },
+  ]);
+  assert.equal(c.warnings.length, 1);
+  const a = { id: JSON.stringify(["甲", "A", "X"]), qty: 1 };
+  const b = { id: JSON.stringify(["乙", "B", "Y"]), qty: 1 };
+  assert.equal(calculatePackaging(c, [a]).totals.length, 2);
+  assert.throws(() => calculatePackaging(c, [a, b]), /重复/);
+  assert.throws(() => calculatePackaging(c, [a, a]), /合并计划/);
   for (const qty of [null, -1, 0.5, NaN])
-    assert.throws(() => run([{ ...a, qty }]), /非负整数/);
-});
-test("导入包装方案校验角色、记录操作，不动库存，失败保留旧方案", () => {
-  const s = sample(),
-    items = structuredClone(s.items);
-  const action = { type: "packaging", sheet: packSheet };
-  assert.throws(() => apply(s, action, { role: "只读" }), /权限/);
-  apply(s, action, { role: "技术", name: "测试" });
-  assert.equal(s.logs[0].type, "packaging");
-  assert.deepEqual(s.items, items);
-  const version = s.version;
-  const invalid = structuredClone(action);
-  invalid.sheet[1][8] = 0;
-  assert.throws(() => apply(s, invalid), /第 2 行/);
-  assert.equal(s.version, version);
-  assert.deepEqual(s.packaging, packSheet);
+    assert.throws(() => calculatePackaging(c, [{ ...a, qty }]), /非负整数/);
 });

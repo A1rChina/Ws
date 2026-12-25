@@ -1,10 +1,35 @@
-import { columns as packagingColumns } from "./packaging.mjs";
 import { DurableObject } from "cloudflare:workers";
 import { enabled, pull } from "./kingdee.mjs";
-import { recordInventory, blank, sample, apply } from "./domain.mjs";
+import { recordInventory, blank, sample, apply, can } from "./domain.mjs";
 import { login, session } from "./auth.mjs";
+import {
+  listPackagingBomD1,
+  createPackagingBomD1,
+  updatePackagingBomD1,
+  deletePackagingBomD1,
+  batchDeletePackagingBomD1,
+  handleDemoPackagingSql,
+} from "./packaging-db.mjs";
+
 const reply = (body, status = 200) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+
+async function readJson(req, limit = 65536) {
+  const raw = await req.text();
+  if (raw.length > limit) {
+    const err = Error("提交内容过长");
+    err.status = 413;
+    throw err;
+  }
+  try {
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    const err = Error("请求无效");
+    err.status = 400;
+    throw err;
+  }
+}
+
 export class Ledger extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -12,52 +37,16 @@ export class Ledger extends DurableObject {
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY, content TEXT)",
     );
-    this.sql.exec(`CREATE TABLE IF NOT EXISTS packaging_lines (
-      source_row INTEGER PRIMARY KEY,
-      project TEXT, customer_code TEXT, sku TEXT, product_name TEXT,
-      package_code TEXT, package_name TEXT, category TEXT, spec TEXT,
-      capacity REAL CHECK(capacity > 0), usage REAL CHECK(usage >= 0)
-    )`);
-  }
-  replacePackaging(sheet) {
-    this.sql.exec("DELETE FROM packaging_lines");
-    // Keep duplicate and empty source rows so validation points back to Excel.
-    this.sql.exec(
-      `INSERT INTO packaging_lines
-      (source_row, project, customer_code, sku, product_name, package_code,
-       package_name, category, spec, capacity, usage)
-      SELECT key + 2, value ->> 0, value ->> 1, value ->> 2, value ->> 3,
-             value ->> 4, value ->> 5, value ->> 6, value ->> 7,
-             value ->> 8, value ->> 9 FROM json_each(?)`,
-      JSON.stringify(
-        sheet
-          .slice(1)
-          .map((row) =>
-            row.every((v) => v == null || v === "") ? [] : row.slice(0, 10),
-          ),
-      ),
-    );
   }
   readLedger() {
     const chunks = this.sql
       .exec("SELECT content FROM ledger ORDER BY id")
       .toArray();
-    let s = chunks.length
+    const s = chunks.length
       ? JSON.parse(chunks.map((c) => c.content).join(""))
       : this.env.DEMO === "yes"
         ? sample()
         : blank();
-    // Move older inline catalogs once, atomically with the ledger rewrite.
-    if (s.packaging) this.save(s, true);
-    const rows = this.sql
-      .exec(
-        `SELECT project, customer_code, sku, product_name,
-      package_code, package_name, category, spec, capacity, usage
-      FROM packaging_lines ORDER BY source_row`,
-      )
-      .raw();
-    const sheet = [packagingColumns, ...rows];
-    if (sheet.length > 1) s.packaging = sheet;
     return { s, empty: !chunks.length };
   }
   load(user, a) {
@@ -71,13 +60,23 @@ export class Ledger extends DurableObject {
         return reply({ error: e.message }, 400);
       }
     }
-    if (a || empty) this.save(s, a?.type === "packaging");
+    if (a || empty) this.save(s);
     return reply({
       ...s,
       user,
       demo: this.env.DEMO === "yes",
       autoSync: enabled(this.env),
     });
+  }
+  demoPackaging(op, payload, user) {
+    try {
+      return reply(
+        handleDemoPackagingSql(this.sql, op, payload, user),
+        op === "create" ? 201 : 200,
+      );
+    } catch (e) {
+      return reply({ error: e.message }, e.status || 400);
+    }
   }
   async syncInventory() {
     let snapshot;
@@ -108,11 +107,11 @@ export class Ledger extends DurableObject {
     s.lastPull = { time: Date.now(), error };
     this.save(s);
   }
-  save({ packaging, ...ledger }, updatePackaging = false) {
+  save(ledger) {
+    const { packaging: _legacyPackaging, ...clean } = ledger;
     this.ctx.storage.transactionSync(() => {
-      if (updatePackaging) this.replacePackaging(packaging);
       this.sql.exec("DELETE FROM ledger");
-      const raw = JSON.stringify(ledger);
+      const raw = JSON.stringify(clean);
       for (let i = 0; i < raw.length;) {
         let end = Math.min(i + 200000, raw.length);
         if (/[\uD800-\uDBFF]/.test(raw[end - 1])) end--;
@@ -125,21 +124,114 @@ export class Ledger extends DurableObject {
     });
   }
 }
+
+async function handlePackagingBom(req, env, user, url) {
+  const path = url.pathname;
+  const method = req.method;
+  const idMatch = /^\/api\/packaging-bom\/(\d+)$/.exec(path);
+  const isBase = path === "/api/packaging-bom";
+  const isBatchDelete = path === "/api/packaging-bom/batch-delete";
+
+  if (!isBase && !idMatch && !isBatchDelete) return reply({}, 404);
+
+  const isRead = isBase && method === "GET";
+  if (!isRead && !can(user.role, "packaging")) {
+    return reply({ error: "当前岗位无包装 BOM 维护权限" }, 403);
+  }
+
+  // DEMO mode uses an isolated Durable Object SQLite table so local dev works without D1 migrations.
+  if (env.DEMO === "yes") {
+    const stub = env.STORE.getByName("demo-v2");
+    try {
+      if (isRead) return await stub.demoPackaging("list", null, user);
+      if (isBase && method === "POST")
+        return await stub.demoPackaging("create", await readJson(req), user);
+      if (idMatch && method === "PUT")
+        return await stub.demoPackaging(
+          "update",
+          { ...(await readJson(req)), id: idMatch[1] },
+          user,
+        );
+      if (idMatch && method === "DELETE")
+        return await stub.demoPackaging("delete", { id: idMatch[1] }, user);
+      if (isBatchDelete && method === "POST")
+        return await stub.demoPackaging(
+          "batchDelete",
+          await readJson(req),
+          user,
+        );
+      return reply({}, 405);
+    } catch (e) {
+      return reply({ error: e.message }, e.status || 400);
+    }
+  }
+
+  try {
+    if (isRead) {
+      return reply(
+        await listPackagingBomD1(env.DB, {
+          project: url.searchParams.get("project") || "",
+          category: url.searchParams.get("category") || "",
+          q: url.searchParams.get("q") || "",
+        }),
+      );
+    }
+    if (isBase && method === "POST") {
+      return reply(
+        await createPackagingBomD1(env.DB, await readJson(req), user),
+        201,
+      );
+    }
+    if (idMatch && method === "PUT") {
+      return reply(
+        await updatePackagingBomD1(
+          env.DB,
+          idMatch[1],
+          await readJson(req),
+          user,
+        ),
+      );
+    }
+    if (idMatch && method === "DELETE") {
+      return reply(await deletePackagingBomD1(env.DB, idMatch[1]));
+    }
+    if (isBatchDelete && method === "POST") {
+      const body = await readJson(req);
+      return reply(await batchDeletePackagingBomD1(env.DB, body?.ids));
+    }
+    return reply({}, 405);
+  } catch (e) {
+    if (e.status) return reply({ error: e.message }, e.status);
+    return reply(
+      { error: "包装 BOM 数据库暂不可用，请检查 D1 绑定和 0005 迁移" },
+      503,
+    );
+  }
+}
+
 export default {
   async scheduled(event, env) {
     if (enabled(env)) await env.STORE.getByName("company-v2").syncInventory();
   },
   async fetch(req, env) {
-    const path = new URL(req.url).pathname;
-    if (!["/api", "/api/login", "/api/logout"].includes(path))
+    const url = new URL(req.url);
+    const path = url.pathname;
+    const isPackaging =
+      path === "/api/packaging-bom" || path.startsWith("/api/packaging-bom/");
+    if (!["/api", "/api/login", "/api/logout"].includes(path) && !isPackaging)
       return env.ASSETS.fetch(req);
-    if (req.method !== "POST" && !(path === "/api" && req.method === "GET"))
+    if (
+      !isPackaging &&
+      req.method !== "POST" &&
+      !(path === "/api" && req.method === "GET")
+    )
       return reply({}, 405);
+
     let user = { name: "演示管理员", role: "管理员" };
     if (env.DEMO === "yes") {
-      if (path !== "/api") return reply({}, 404);
+      if (path !== "/api" && !isPackaging) return reply({}, 404);
     } else {
-      if (!env.DB) return reply({ error: "未绑定 D1 用户数据库" }, 503);
+      if (!env.DB) return reply({ error: "未绑定 D1 数据库" }, 503);
       try {
         if (path === "/api/login") {
           const raw = await req.text();
@@ -166,6 +258,9 @@ export default {
         );
       }
     }
+
+    if (isPackaging) return handlePackagingBom(req, env, user, url);
+
     let a;
     if (req.method === "POST") {
       const raw = await req.text();

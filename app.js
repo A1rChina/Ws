@@ -1,4 +1,5 @@
 import { mountPackaging } from "./packaging-view.mjs";
+import { normalizeBomRow, samplePackagingBom } from "./packaging.mjs";
 import { openMatrix } from "./matrix.mjs";
 import readXlsxFile, { readSheetNames } from "read-excel-file";
 import { instantPreview, exportTime } from "./instant.mjs";
@@ -100,7 +101,14 @@ const btn = (t, a, c = "", i) => {
       "selected",
     ].includes(c) ||
     /^(go|range|riskGroup|queue|demandTab|demandView|whTab|export):?/.test(a);
-  const variant = c === "primary" ? "primary" : ghost ? "ghost" : "secondary";
+  const variant =
+    c === "primary"
+      ? "primary"
+      : c === "danger"
+        ? "destructive"
+        : ghost
+          ? "ghost"
+          : "secondary";
   return `<button type="button" data-a="${esc(a)}" class="tone-btn ${c}" data-variant="${variant}">${i ? icon(i, 17) : ""}${t}</button>`;
 };
 const tag = (t, c = "purple") =>
@@ -173,7 +181,7 @@ const icons = [
   PackageOpen,
 ];
 const types = {
-  packaging: "导入包装方案",
+  packaging: "维护包装 BOM",
   order: "新增需求",
   reviseDemand: "变更需求",
   confirmDemand: "确认需求变更",
@@ -343,6 +351,122 @@ async function sync(a) {
             " 件"
           : types[a.type] + "已保存",
     );
+}
+const packStorageKey = "ways-packaging-bom-v1";
+function createPackagingApi() {
+  if (offline) {
+    const read = () => {
+      try {
+        const raw = localStorage.getItem(packStorageKey);
+        if (raw) return JSON.parse(raw);
+      } catch {}
+      const seed = samplePackagingBom();
+      localStorage.setItem(packStorageKey, JSON.stringify(seed));
+      return seed;
+    };
+    const write = (rows) =>
+      localStorage.setItem(packStorageKey, JSON.stringify(rows));
+    const dupKey = (r) =>
+      JSON.stringify([
+        r.project,
+        r.customer_code,
+        r.sku,
+        r.package_code.toUpperCase(),
+      ]);
+    const nowText = () =>
+      new Date().toISOString().slice(0, 19).replace("T", " ");
+    return {
+      async list() {
+        return { rows: read() };
+      },
+      async create(payload) {
+        const rows = read();
+        const item = normalizeBomRow(payload);
+        if (rows.some((r) => dupKey(r) === dupKey(item)))
+          throw Error("同一产品方案下已存在相同包装编码");
+        const id = rows.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0) + 1;
+        const row = {
+          id,
+          ...item,
+          updated_at: nowText(),
+          updated_by: s?.user?.name || "演示管理员",
+        };
+        rows.push(row);
+        write(rows);
+        return { row };
+      },
+      async update(id, payload) {
+        const rows = read();
+        const idx = rows.findIndex((r) => Number(r.id) === Number(id));
+        if (idx < 0) throw Error("包装 BOM 记录不存在");
+        const item = normalizeBomRow(payload);
+        if (
+          rows.some(
+            (r, i) => i !== idx && dupKey(r) === dupKey(item),
+          )
+        )
+          throw Error("同一产品方案下已存在相同包装编码");
+        const row = {
+          id: rows[idx].id,
+          ...item,
+          updated_at: nowText(),
+          updated_by: s?.user?.name || "演示管理员",
+        };
+        rows[idx] = row;
+        write(rows);
+        return { row };
+      },
+      async remove(id) {
+        const rows = read();
+        const next = rows.filter((r) => Number(r.id) !== Number(id));
+        if (next.length === rows.length) throw Error("包装 BOM 记录不存在");
+        write(next);
+        return { ok: true, id: Number(id) };
+      },
+      async batchDelete(ids) {
+        const removeSet = new Set(ids.map(Number));
+        const rows = read();
+        const next = rows.filter((r) => !removeSet.has(Number(r.id)));
+        write(next);
+        return { ok: true, deleted: rows.length - next.length };
+      },
+    };
+  }
+  async function request(path = "", options = {}) {
+    const r = await fetch("/api/packaging-bom" + path, {
+      ...options,
+      headers: {
+        Authorization: authorization(),
+        ...(options.body ? { "Content-Type": "application/json" } : {}),
+        ...(options.headers || {}),
+      },
+    });
+    const data = await r.json().catch(() => ({}));
+    if (r.status === 401) {
+      sessionStorage.removeItem(sessionKey);
+      login(new URLSearchParams(location.search).get("activate") === "1");
+      throw Error("请重新登录");
+    }
+    if (!r.ok) throw Error(data.error || "服务暂不可用");
+    return data;
+  }
+  return {
+    list: () => request(""),
+    create: (payload) =>
+      request("", { method: "POST", body: JSON.stringify(payload) }),
+    update: (id, payload) =>
+      request("/" + encodeURIComponent(id), {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      }),
+    remove: (id) =>
+      request("/" + encodeURIComponent(id), { method: "DELETE" }),
+    batchDelete: (ids) =>
+      request("/batch-delete", {
+        method: "POST",
+        body: JSON.stringify({ ids }),
+      }),
+  };
 }
 function login(activate = false) {
   for (const selector of ["article", "header", "nav", "#quick", "#side"])
@@ -696,7 +820,7 @@ function render() {
       "库位档案、货位库存、扫码快速出入库，并与库存管理台账实时联动",
       "按交付、生产、库存和订单逐项核查",
       "记录各岗位提交的业务变更",
-      "按原表用量试算 · 不含损耗，不扣库存和已发数量 · 本页计划不保存",
+      "基于数据库包装 BOM 表自动计算用量 · 支持网页端增删改查 · 结果可导出 CSV",
     ][page] +
     '</p></div><div class="row">' +
     (!page
@@ -732,17 +856,19 @@ function render() {
               : "") +
     '</div></div><div id="body"></div>';
   if (page === 9)
-    return mountPackaging($("#body"), s.packaging, {
+    return mountPackaging($("#body"), {
       esc,
       opt,
       btn,
+      tag,
       show,
       field,
       notice,
       detail,
-      sync,
       download,
-      canImport: allow("packaging"),
+      toast,
+      canEdit: allow("packaging"),
+      api: createPackagingApi(),
     });
   $("#body").innerHTML =
     page === 0 ? home() : page === 7 ? riskList() : listing(page);
