@@ -505,8 +505,9 @@ export function analyze(s) {
   const items = new Map(s.items.map((i) => [key(i.site, i.sku), i]));
   const allocate = (site, sku, qty) => {
     const k = key(site, sku),
-      amount = Math.min(available.get(k), qty);
-    available.set(k, available.get(k) - amount);
+      rem = available.get(k) ?? 0,
+      amount = Math.max(0, Math.min(rem, qty));
+    available.set(k, rem - amount);
     return amount;
   };
   const orders = analyzeDemands(s);
@@ -546,7 +547,7 @@ export function analyze(s) {
         const material = items.get(key(p.site, m.sku)),
           need = m.rate * left,
           held = allocate(p.site, m.sku, need);
-        ready = Math.min(ready, Math.floor(held / m.rate));
+        ready = Math.min(ready, m.rate > 0 ? Math.floor(held / m.rate) : 0);
         return { ...m, material, need, held, gap: need - held };
       });
       const startDate = planDate(p);
@@ -818,8 +819,8 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
             (m) => m.site === row.site && m.sku === row.sku,
           );
           ensure(
-            !mapping || mapping.deliverable,
-            "该内部编码版本当前不可交付或已过有效期",
+            Boolean(mapping?.deliverable),
+            "所选内部编码未在有效映射中或当前不可交付",
           );
         }
         return {
@@ -993,5 +994,6 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
     qty: a.qty || "",
     note,
   });
+  if (s.logs.length > 2000) s.logs.length = 2000;
   return s;
 }

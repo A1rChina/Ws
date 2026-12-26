@@ -28,31 +28,46 @@ export function round4(value) {
   return Math.round(value * 10000) / 10000;
 }
 
-const cleanText = (v, max = 200) => {
+function badInput(message) {
+  const err = Error(message);
+  err.status = 400;
+  return err;
+}
+
+const cleanText = (v, max = 200, label = "文本字段") => {
   if (v == null) return "";
   if (typeof v !== "string" && typeof v !== "number")
-    throw Error("文本字段格式无效");
-  return String(v).trim().slice(0, max);
+    throw badInput(`${label}格式无效`);
+  const s = String(v).trim();
+  if (s.length > max) throw badInput(`${label}长度超过上限（${max} 字）`);
+  return s;
 };
 
-export function normalizeProductBomRow(input = {}) {
-  const project = cleanText(input.project, 80);
-  const customer_code = cleanText(input.customer_code, 80);
-  const sku = cleanText(input.sku, 80);
-  const product_name = cleanText(input.product_name, 120);
-  const site = cleanText(input.site, 80);
-  const component_sku = cleanText(input.component_sku, 80);
-  const component_name = cleanText(input.component_name, 120);
-  const spec = cleanText(input.spec, 300);
-  const material_attr = cleanText(input.material_attr, 40);
-  const unit = cleanText(input.unit, 20);
-  const note = cleanText(input.note, 200);
+function parseOptionalNumber(raw, fallback, label) {
+  if (raw === "" || raw == null) return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) throw badInput(`${label}须为有效数字`);
+  return n;
+}
 
-  const rawSeq = input.seq;
-  const seq =
-    rawSeq === "" || rawSeq == null || Number.isNaN(Number(rawSeq))
-      ? 0
-      : Math.max(0, Math.floor(Number(rawSeq)));
+export function normalizeProductBomRow(input = {}) {
+  if (!input || typeof input !== "object" || Array.isArray(input))
+    throw badInput("请求数据格式无效");
+  const project = cleanText(input.project, 80, "项目");
+  const customer_code = cleanText(input.customer_code, 80, "客户编码");
+  const sku = cleanText(input.sku, 80, "产品编码");
+  const product_name = cleanText(input.product_name, 120, "产品名称");
+  const site = cleanText(input.site, 80, "默认仓库");
+  const component_sku = cleanText(input.component_sku, 80, "子项物料编码");
+  const component_name = cleanText(input.component_name, 120, "物料名称");
+  const spec = cleanText(input.spec, 300, "规格型号");
+  const material_attr = cleanText(input.material_attr, 40, "物料属性");
+  const unit = cleanText(input.unit, 20, "单位");
+  const note = cleanText(input.note, 200, "备注");
+
+  const rawSeq = parseOptionalNumber(input.seq, 0, "序号");
+  if (rawSeq < 0 || rawSeq > 1e6) throw badInput("序号须在 0 至 1000000 之间");
+  const seq = Math.floor(rawSeq);
 
   // Accept numerator/denominator (preferred) or legacy qty_per_unit / usage / capacity.
   const rawNum =
@@ -68,28 +83,22 @@ export function normalizeProductBomRow(input = {}) {
         ? input.capacity
         : 1;
 
-  const numerator =
-    rawNum === "" || rawNum == null || Number.isNaN(Number(rawNum))
-      ? 0
-      : Number(rawNum);
-  const denominator =
-    rawDen === "" || rawDen == null || Number.isNaN(Number(rawDen))
-      ? 1
-      : Number(rawDen);
+  const numerator = parseOptionalNumber(rawNum, 0, "分子用量");
+  const denominator = parseOptionalNumber(rawDen, 1, "分母用量");
 
-  if (!project) throw Error("请填写项目名称");
-  if (!product_name) throw Error("请填写产品名称");
-  if (!sku) throw Error("请填写产品编码");
+  if (!project) throw badInput("请填写项目名称");
+  if (!product_name) throw badInput("请填写产品名称");
+  if (!sku) throw badInput("请填写产品编码");
   if (!Number.isFinite(numerator) || numerator < 0 || numerator > 1e8)
-    throw Error("分子用量须为 0 或大于 0 的数字");
+    throw badInput("分子用量须为 0 或大于 0 的数字");
   if (!Number.isFinite(denominator) || denominator <= 0 || denominator > 1e8)
-    throw Error("分母用量须为大于 0 的数字");
+    throw badInput("分母用量须为大于 0 的数字");
   if (!component_sku && numerator > 0)
-    throw Error("填写分子用量时请同时填写子项物料编码");
+    throw badInput("填写分子用量时请同时填写子项物料编码");
   if (component_sku && numerator <= 0)
-    throw Error("填写子项物料编码时分子用量须大于 0");
+    throw badInput("填写子项物料编码时分子用量须大于 0");
   if (component_sku && component_sku.toUpperCase() === sku.toUpperCase())
-    throw Error("子项物料编码不能引用产品自身");
+    throw badInput("子项物料编码不能引用产品自身");
 
   return {
     seq,

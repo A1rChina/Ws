@@ -11,22 +11,102 @@ import {
   handleDemoProductBomSql,
 } from "./product-bom-db.mjs";
 
-const reply = (body, status = 200) =>
-  Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+const SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+  "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+};
+const encoder = new TextEncoder();
 
-async function readJson(req, limit = 65536) {
-  const raw = await req.text();
-  if (raw.length > limit) {
+const reply = (body, status = 200) =>
+  Response.json(body, {
+    status,
+    headers: { "Cache-Control": "no-store", ...SECURITY_HEADERS },
+  });
+
+function withSecurityHeaders(res) {
+  const headers = new Headers(res.headers);
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+    if (!headers.has(k)) headers.set(k, v);
+  }
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
+}
+
+async function readTextLimited(req, byteLimit = 65536) {
+  const contentLength = Number(req.headers.get("Content-Length") || 0);
+  if (contentLength > byteLimit) {
     const err = Error("提交内容过长");
     err.status = 413;
     throw err;
   }
+  const raw = await req.text();
+  if (encoder.encode(raw).byteLength > byteLimit) {
+    const err = Error("提交内容过长");
+    err.status = 413;
+    throw err;
+  }
+  return raw;
+}
+
+async function readJson(req, byteLimit = 65536) {
+  const raw = await readTextLimited(req, byteLimit);
+  if (!raw) return {};
+  let parsed;
   try {
-    return raw ? JSON.parse(raw) : {};
+    parsed = JSON.parse(raw);
   } catch {
     const err = Error("请求无效");
     err.status = 400;
     throw err;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    const err = Error("请求数据格式无效");
+    err.status = 400;
+    throw err;
+  }
+  return parsed;
+}
+
+const loginAttempts = new Map();
+const LOGIN_WINDOW_MS = 10 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 15;
+
+function loginRateKey(req) {
+  return (
+    req.headers.get("CF-Connecting-IP") ||
+    req.headers.get("X-Forwarded-For")?.split(",")[0]?.trim() ||
+    "unknown"
+  );
+}
+
+function isLoginBlocked(key) {
+  const now = Date.now();
+  const entry = loginAttempts.get(key);
+  if (!entry) return false;
+  if (now > entry.resetAt) {
+    loginAttempts.delete(key);
+    return false;
+  }
+  return entry.count >= LOGIN_MAX_FAILURES;
+}
+
+function recordLoginFailure(key) {
+  const now = Date.now();
+  if (loginAttempts.size > 1000) {
+    for (const [k, v] of loginAttempts) {
+      if (now > v.resetAt) loginAttempts.delete(k);
+    }
+  }
+  const entry = loginAttempts.get(key);
+  if (!entry || now > entry.resetAt) {
+    loginAttempts.set(key, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
+  } else {
+    entry.count++;
   }
 }
 
@@ -144,7 +224,15 @@ async function handleProductBom(req, env, user, url) {
   if (env.DEMO === "yes") {
     const stub = env.STORE.getByName("demo-v2");
     try {
-      if (isRead) return await stub.demoProductBom("list", null, user);
+      if (isRead)
+        return await stub.demoProductBom(
+          "list",
+          {
+            project: url.searchParams.get("project") || "",
+            q: url.searchParams.get("q") || "",
+          },
+          user,
+        );
       if (isBase && method === "POST")
         return await stub.demoProductBom("create", await readJson(req), user);
       if (idMatch && method === "PUT")
@@ -222,7 +310,7 @@ export default {
       path === "/api/packaging-bom" ||
       path.startsWith("/api/packaging-bom/");
     if (!["/api", "/api/login", "/api/logout"].includes(path) && !isBom)
-      return env.ASSETS.fetch(req);
+      return withSecurityHeaders(await env.ASSETS.fetch(req));
     if (
       !isBom &&
       req.method !== "POST" &&
@@ -237,18 +325,22 @@ export default {
       if (!env.DB) return reply({ error: "未绑定 D1 数据库" }, 503);
       try {
         if (path === "/api/login") {
-          const raw = await req.text();
-          if (raw.length > 8192) return reply({ error: "提交内容过长" }, 413);
+          const ipKey = loginRateKey(req);
+          if (isLoginBlocked(ipKey))
+            return reply({ error: "登录尝试过于频繁，请 10 分钟后再试" }, 429);
           let credentials;
           try {
-            credentials = JSON.parse(raw);
-          } catch {
-            return reply({ error: "请求无效" }, 400);
+            credentials = await readJson(req, 8192);
+          } catch (e) {
+            return reply({ error: e.message || "请求无效" }, e.status || 400);
           }
           const token = await login(env.DB, credentials, env.USERS);
-          return token
-            ? reply({ token })
-            : reply({ error: "请核对用户名及密码" }, 401);
+          if (token) {
+            loginAttempts.delete(ipKey);
+            return reply({ token });
+          }
+          recordLoginFailure(ipKey);
+          return reply({ error: "请核对用户名及密码" }, 401);
         }
         const logout = path === "/api/logout";
         user = await session(env.DB, req.headers.get("Authorization"), logout);
@@ -266,13 +358,11 @@ export default {
 
     let a;
     if (req.method === "POST") {
-      const raw = await req.text();
-      if (raw.length > 1500000) return reply({ error: "提交内容过长" }, 413);
       try {
-        a = JSON.parse(raw);
-        if (!a?.type) throw Error();
-      } catch {
-        return reply({ error: "请求无效" }, 400);
+        a = await readJson(req, 1500000);
+        if (!a?.type) throw Error("请求无效");
+      } catch (e) {
+        return reply({ error: e.message || "请求无效" }, e.status || 400);
       }
     }
     return env.STORE.getByName(

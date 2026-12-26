@@ -1,23 +1,85 @@
 import {
   buildProductBomCatalog,
   calculateUnifiedBom,
+  ceilSafe,
   inferBomRule,
   normalizeProductBomRow,
+  round4,
 } from "./product-bom.mjs";
+import { mountSearchableCombo } from "./searchable-combo.mjs";
 
-const PAGE_SIZE = 50;
 const numFmt = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 4 });
 const fmtNum = (n) => (Number.isFinite(Number(n)) ? numFmt.format(Number(n)) : "—");
+const CALC_DRAFT_KEY = "ways-pbom-calc-draft-v1";
 
-let state = {
-  tab: "bom",
-  search: "",
-  project: "",
-  mode: "",
-  page: 1,
-  plans: [{ project: "", key: "", qty: "" }],
-  showCalcDetails: false,
+const defaultCsvCell = (v) => {
+  let str = String(v ?? "");
+  if (/^[=+\-@\t\r]/.test(str)) str = "'" + str;
+  return /[",\n\r]/.test(str) ? `"${str.replaceAll('"', '""')}"` : str;
 };
+
+function ruleTextHtml(row) {
+  const rule = inferBomRule(row);
+  if (rule.mode === "per_box") {
+    return (
+      `<div class="pbom-rule-text">` +
+      `<span>${tag("按整箱", "green")} 每 ${fmtNum(row.denominator)} 件用 ${fmtNum(row.numerator)}${row.unit ? " " + escText(row.unit) : ""}</span>` +
+      `<small>${fmtNum(row.numerator)} / ${fmtNum(row.denominator)}</small></div>`
+    );
+  }
+  if (rule.mode === "zero") {
+    return `<div class="pbom-rule-text"><span>${tag("待补用量", "orange")}</span><small>0 / ${fmtNum(row.denominator)}</small></div>`;
+  }
+  return (
+    `<div class="pbom-rule-text">` +
+    `<span>${tag("按件直耗", "blue")} 每件 ${fmtNum(row.numerator)}${row.unit ? " " + escText(row.unit) : ""}</span>` +
+    `<small>${fmtNum(row.numerator)} / 1</small></div>`
+  );
+}
+
+const escText = (v) =>
+  String(v ?? "").replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        c
+      ],
+  );
+
+function readDraftPlans() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CALC_DRAFT_KEY) || "null");
+    if (Array.isArray(raw) && raw.length) {
+      return raw.map((p) => ({
+        key: String(p?.key || ""),
+        qty: String(p?.qty ?? ""),
+      }));
+    }
+  } catch {}
+  return [{ key: "", qty: "" }];
+}
+
+function saveDraftPlans(plans) {
+  try {
+    localStorage.setItem(
+      CALC_DRAFT_KEY,
+      JSON.stringify(plans.map((p) => ({ key: p.key || "", qty: p.qty ?? "" }))),
+    );
+  } catch {}
+}
+
+function makeTag(text, color = "purple") {
+  const tone =
+    color === "red"
+      ? "destructive"
+      : color === "orange"
+        ? "warning"
+        : "neutral";
+  return `<span class="tone-badge tag ${color}" data-tone="${tone}">${text}</span>`;
+}
+
+// Module-level fallback tag renderer only used inside ruleTextHtml.
+let tag = makeTag;
 
 export function mountProductBom(
   root,
@@ -25,21 +87,26 @@ export function mountProductBom(
     esc,
     opt,
     btn,
-    tag,
+    tag: hostTag,
     show,
     field,
     optField,
     notice,
     download,
     toast,
+    csvCell = defaultCsvCell,
     canEdit,
     api,
     sites = [],
+    getLedger,
     initialTab = "bom",
+    hideBack = false,
     onBack,
+    onOpenPick,
     onChange,
   },
 ) {
+  if (typeof hostTag === "function") tag = hostTag;
   const doc = root.ownerDocument;
   const dialog = doc.querySelector("dialog");
   const closeDialog = () => dialog?.open && dialog.close();
@@ -48,49 +115,245 @@ export function mountProductBom(
     ((t, n, type = "text", v = "", extra = "") =>
       `<label class="tone-field">${t}<input class="tone-input" name="${n}" type="${type}" value="${esc(v)}" ${extra}></label>`);
 
-  state.tab = initialTab;
-  state.showCalcDetails = false;
-  if (!state.plans.length) state.plans = [{ project: "", key: "", qty: "" }];
+  // Instance-scoped store (never leaks between page 3 and page 9).
+  const store = {
+    tab: initialTab === "calc" ? "calc" : initialTab === "flat" ? "flat" : "bom",
+    subView: "flat", // flat | where
+    navSearch: "",
+    navProject: "",
+    collapsedProjects: new Set(),
+    selectedProductKey: "",
+    detailSearch: "",
+    detailMode: "",
+    flatSearch: "",
+    flatProject: "",
+    flatMode: "",
+    flatPage: 1,
+    flatPageSize: 50,
+    whereSearch: "",
+    whereExpanded: new Set(),
+    plans: readDraftPlans(),
+    calcFilter: "all", // all | box | shortage | unlinked
+    calcSearch: "",
+    calcExpanded: new Set(),
+    showCalcDetails: false,
+  };
 
   let rows = [];
   let catalog = buildProductBomCatalog([]);
   let loading = true;
+  let refreshing = false;
   let loadError = "";
   let reqSeq = 0;
   const selectedIds = new Set();
+  const activeCombos = [];
 
   const token = String(Date.now() + "-" + Math.random());
   root.dataset.prodBomToken = token;
   const isAlive = () =>
     root.isConnected && root.dataset.prodBomToken === token;
 
+  const shell = doc.createElement("div");
+  shell.className = "pack-root";
+  root.innerHTML = "";
+  root.appendChild(shell);
+
+  function destroyCombos() {
+    while (activeCombos.length) activeCombos.pop().destroy();
+  }
+
+  function getLedgerSnapshot() {
+    const snap = typeof getLedger === "function" ? getLedger() : null;
+    const items = snap?.items || [];
+    const whStocks = snap?.whStocks || [];
+    const available = snap?.available || new Map();
+    const plans = snap?.plans || [];
+    const keyFn = snap?.key || ((s, k) => JSON.stringify([s, k]));
+
+    const itemBySku = new Map();
+    for (const it of items) {
+      const u = (it.sku || "").toUpperCase();
+      if (!u) continue;
+      const list = itemBySku.get(u) || [];
+      list.push(it);
+      itemBySku.set(u, list);
+    }
+
+    const binsBySku = new Map();
+    for (const w of whStocks) {
+      if ((w.qty || 0) <= 0) continue;
+      const u = (w.sku || "").toUpperCase();
+      if (!u) continue;
+      const set = binsBySku.get(u) || new Set();
+      set.add(w.locId || w.code || "");
+      binsBySku.set(u, set);
+    }
+
+    return { items, whStocks, available, plans, keyFn, itemBySku, binsBySku, canPick: Boolean(snap?.canPick) };
+  }
+
+  function getComponentCatalog() {
+    const map = new Map();
+    for (const r of rows) {
+      const code = (r.component_sku || "").trim();
+      if (!code) continue;
+      const k = code.toUpperCase();
+      if (!map.has(k)) {
+        map.set(k, {
+          sku: code,
+          name: r.component_name || "",
+          spec: r.spec || "",
+          unit: r.unit || "",
+        });
+      }
+    }
+    const { items } = getLedgerSnapshot();
+    for (const it of items) {
+      const code = (it.sku || "").trim();
+      if (!code) continue;
+      const k = code.toUpperCase();
+      if (!map.has(k)) {
+        map.set(k, {
+          sku: code,
+          name: it.name || "",
+          spec: it.erp?.lots?.find((l) => l.spec)?.spec || "",
+          unit: it.unit || "",
+        });
+      }
+    }
+    return map;
+  }
+
+  function getProductStats(prod) {
+    const counts = new Map();
+    let boxCount = 0;
+    let missingCount = 0;
+    for (const line of prod.lines) {
+      if (!line.component_sku) missingCount++;
+      if (line.denominator > 1) boxCount++;
+      const k = (line.component_sku || "").toUpperCase();
+      if (k) counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    let dupKinds = 0;
+    for (const c of counts.values()) if (c > 1) dupKinds++;
+    return { total: prod.lines.length, boxCount, missingCount, dupKinds };
+  }
+
+  function getDuplicateKeysInLines(lines) {
+    const byComp = new Map();
+    for (const l of lines) {
+      const k = (l.component_sku || "").toUpperCase();
+      if (!k) continue;
+      const prev = byComp.get(k) || { count: 0, perPieceSum: 0 };
+      prev.count++;
+      prev.perPieceSum += l.denominator > 0 ? l.numerator / l.denominator : 0;
+      byComp.set(k, prev);
+    }
+    return byComp;
+  }
+
+  function ensureSelectedProduct() {
+    if (store.selectedProductKey && catalog.byKey.has(store.selectedProductKey))
+      return;
+    store.selectedProductKey = catalog.products[0]?.key || "";
+  }
+
   function notify() {
     if (typeof onChange === "function") onChange(rows);
   }
 
+  function exportCsv(filename, headers, dataRows) {
+    try {
+      const lines = [headers, ...dataRows]
+        .map((r) => r.map(csvCell).join(","))
+        .join("\r\n");
+      if (download)
+        download(filename, "\uFEFF" + lines, "text/csv;charset=utf-8");
+      if (toast) toast(`已导出 ${dataRows.length} 行`);
+    } catch (e) {
+      if (toast) toast("导出失败：" + (e?.message || "未知错误"));
+    }
+  }
+
+  function buildPagerHtml(currentPage, totalPages, totalItems, pageSize, prefix) {
+    const start = totalItems ? (currentPage - 1) * pageSize + 1 : 0;
+    const end = Math.min(totalItems, currentPage * pageSize);
+    const nums = [];
+    const ws = Math.max(1, currentPage - 2);
+    const we = Math.min(totalPages, currentPage + 2);
+    if (ws > 1) {
+      nums.push(1);
+      if (ws > 2) nums.push("…");
+    }
+    for (let i = ws; i <= we; i++) nums.push(i);
+    if (we < totalPages) {
+      if (we < totalPages - 1) nums.push("…");
+      nums.push(totalPages);
+    }
+    const pbtn = (p, label, disabled, active) =>
+      `<button type="button" class="tone-btn ${active ? "is-current" : ""}" data-variant="${active ? "primary" : "secondary"}" data-${prefix}-page="${p}" ${disabled ? "disabled" : ""}>${label}</button>`;
+    return (
+      `<span>显示第 <b>${start}–${end}</b> 条 / 共 <b>${totalItems}</b> 条</span>` +
+      '<div class="table-pager-ctrl">' +
+      `<label class="row" style="gap:4px;font-size:12px">每页<select class="tone-input" data-${prefix}-size aria-label="每页条数">${[25, 50, 100, 200]
+        .map((n) => opt(String(n), String(n), String(pageSize)))
+        .join("")}</select>条</label>` +
+      pbtn(1, "«", currentPage <= 1, false) +
+      pbtn(currentPage - 1, "‹", currentPage <= 1, false) +
+      nums
+        .map((n) =>
+          n === "…"
+            ? '<span style="padding:0 4px">…</span>'
+            : pbtn(n, String(n), false, n === currentPage),
+        )
+        .join("") +
+      pbtn(currentPage + 1, "›", currentPage >= totalPages, false) +
+      pbtn(totalPages, "»", currentPage >= totalPages, false) +
+      `<label class="row" style="gap:4px;font-size:12px">跳至<input class="tone-input page-jump" type="number" min="1" max="${totalPages}" value="${currentPage}" data-${prefix}-jump aria-label="跳转页码">页</label>` +
+      "</div>"
+    );
+  }
+
   async function reload(showToast = false) {
     const seq = ++reqSeq;
-    loading = true;
-    loadError = "";
-    draw();
+    if (rows.length) {
+      refreshing = true;
+      shell.setAttribute("aria-busy", "true");
+      patchMeta();
+    } else {
+      loading = true;
+      loadError = "";
+      renderStatus();
+    }
     try {
       const res = await api.list();
       if (!isAlive() || seq !== reqSeq) return;
       rows = Array.isArray(res?.rows) ? res.rows : [];
       catalog = buildProductBomCatalog(rows);
+      ensureSelectedProduct();
       const validIds = new Set(rows.map((r) => r.id));
       for (const id of [...selectedIds]) {
         if (!validIds.has(id)) selectedIds.delete(id);
       }
       notify();
+      loading = false;
+      refreshing = false;
+      loadError = "";
+      shell.removeAttribute("aria-busy");
+      mountShell();
       if (showToast && toast) toast(`已同步 ${rows.length} 条 BOM 记录`);
     } catch (e) {
       if (!isAlive() || seq !== reqSeq) return;
-      loadError = e.message || "加载 BOM 数据库失败";
-    } finally {
-      if (!isAlive() || seq !== reqSeq) return;
       loading = false;
-      draw();
+      refreshing = false;
+      shell.removeAttribute("aria-busy");
+      if (!rows.length) {
+        loadError = e.message || "加载 BOM 数据库失败";
+        renderStatus();
+      } else if (toast) {
+        toast("刷新失败：" + (e.message || "请重试"));
+        patchMeta();
+      }
     }
   }
 
@@ -98,158 +361,1264 @@ export function mountProductBom(
     if (mode === "create") rows = [...rows, rowOrId];
     else if (mode === "update")
       rows = rows.map((r) => (r.id === rowOrId.id ? rowOrId : r));
-    else if (mode === "delete") {
-      rows = rows.filter((r) => r.id !== rowOrId);
-      selectedIds.delete(rowOrId);
-    } else if (mode === "batchDelete") {
-      const removeSet = new Set(rowOrId);
-      rows = rows.filter((r) => !removeSet.has(r.id));
-      for (const id of removeSet) selectedIds.delete(id);
+    else if (mode === "delete") rows = rows.filter((r) => r.id !== rowOrId);
+    else if (mode === "batchDelete") {
+      const drop = new Set(rowOrId);
+      rows = rows.filter((r) => !drop.has(r.id));
+      for (const id of rowOrId) selectedIds.delete(id);
     }
     catalog = buildProductBomCatalog(rows);
+    ensureSelectedProduct();
     notify();
-    draw();
+    patchMeta();
+    patchActiveTab();
   }
 
-  function getFiltered() {
-    const q = state.search.trim().toLowerCase();
-    return rows.filter((r) => {
-      if (state.project && r.project !== state.project) return false;
-      if (state.mode === "box" && !(r.denominator > 1)) return false;
-      if (state.mode === "piece" && r.denominator > 1) return false;
-      if (!q) return true;
-      return [
-        r.project,
-        r.product_name,
-        r.sku,
-        r.customer_code,
-        r.site,
-        r.component_sku,
-        r.component_name,
-        r.spec,
-        r.note,
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(q);
+  function renderStatus() {
+    if (loading) {
+      shell.innerHTML =
+        '<section class="tone-card box stack">' +
+        '<div class="pbom-skeleton" style="width:40%;height:20px"></div>' +
+        '<div class="pbom-skeleton" style="width:100%"></div>' +
+        '<div class="pbom-skeleton" style="width:94%"></div>' +
+        '<div class="pbom-skeleton" style="width:88%"></div>' +
+        '<div class="pbom-skeleton" style="width:96%"></div>' +
+        '<div class="pbom-skeleton" style="width:72%"></div>' +
+        "</section>";
+      return;
+    }
+    if (loadError) {
+      shell.innerHTML =
+        `<section class="tone-card box stack">${notice(esc(loadError))}` +
+        `<div class="row">${btn("重试", "pbomReload", "")}${!hideBack && onBack ? btn("返回", "pbomBack", "") : ""}</div></section>`;
+      shell.querySelector('[data-a="pbomReload"]')?.addEventListener("click", () => reload(true));
+      shell.querySelector('[data-a="pbomBack"]')?.addEventListener("click", () => onBack?.());
+    }
+  }
+
+  function mountShell() {
+    if (!isAlive()) return;
+    destroyCombos();
+    shell.innerHTML =
+      '<div class="pack-head pbom-no-print">' +
+      '<div class="tabs pack-tabs" role="tablist" aria-label="BOM 与配料视图">' +
+      `<button type="button" role="tab" data-pbom-tab="bom" class="tone-btn ${store.tab === "bom" ? "selected" : ""}" data-variant="ghost">BOM 浏览器</button>` +
+      `<button type="button" role="tab" data-pbom-tab="flat" class="tone-btn ${store.tab === "flat" ? "selected" : ""}" data-variant="ghost">全表 / 物料反查</button>` +
+      `<button type="button" role="tab" data-pbom-tab="calc" class="tone-btn ${store.tab === "calc" ? "selected" : ""}" data-variant="ghost">用料计算</button>` +
+      "</div>" +
+      '<div class="pack-meta" data-slot="meta"></div>' +
+      "</div>" +
+      '<div data-slot="panel-bom"></div>' +
+      '<div data-slot="panel-flat"></div>' +
+      '<div data-slot="panel-calc"></div>';
+    patchMeta();
+    patchActiveTab();
+  }
+
+  function patchMeta() {
+    const metaEl = shell.querySelector('[data-slot="meta"]');
+    if (!metaEl) return;
+    const boxCount = rows.filter((r) => r.denominator > 1).length;
+    const missingCount = rows.filter((r) => !r.component_sku).length;
+    const compCount = new Set(
+      rows.filter((r) => r.component_sku).map((r) => r.component_sku.toUpperCase()),
+    ).size;
+    metaEl.innerHTML =
+      `<span class="pack-meta-item">项目 <b>${catalog.projects.length}</b></span>` +
+      '<span class="pack-meta-sep" aria-hidden="true">·</span>' +
+      `<span class="pack-meta-item">产品 <b>${catalog.products.length}</b></span>` +
+      '<span class="pack-meta-sep" aria-hidden="true">·</span>' +
+      `<span class="pack-meta-item">物料 <b>${compCount}</b></span>` +
+      '<span class="pack-meta-sep" aria-hidden="true">·</span>' +
+      `<button type="button" class="pack-meta-item pack-meta-warn" data-pbom-quick="box" title="点击查看按整箱计料行"><i></i>按箱 <b>${boxCount}</b></button>` +
+      (missingCount
+        ? '<span class="pack-meta-sep" aria-hidden="true">·</span>' +
+          `<button type="button" class="pack-meta-item pack-meta-warn" data-pbom-quick="missing" title="点击排查待补子件"><i></i>待补 <b>${missingCount}</b></button>`
+        : "") +
+      `<button type="button" class="tone-btn flat" data-variant="ghost" data-pbom-reload ${refreshing ? "disabled" : ""} style="margin-left:6px;padding-inline:8px">${refreshing ? "刷新中…" : "刷新"}</button>` +
+      (!hideBack && onBack
+        ? `<button type="button" class="tone-btn flat" data-variant="ghost" data-pbom-back>返回</button>`
+        : "");
+  }
+
+  function patchActiveTab() {
+    destroyCombos();
+    shell.querySelectorAll("[data-pbom-tab]").forEach((t) => {
+      const sel = t.dataset.pbomTab === store.tab;
+      t.classList.toggle("selected", sel);
+      t.setAttribute("aria-selected", String(sel));
+    });
+    const pBom = shell.querySelector('[data-slot="panel-bom"]');
+    const pFlat = shell.querySelector('[data-slot="panel-flat"]');
+    const pCalc = shell.querySelector('[data-slot="panel-calc"]');
+    if (!pBom || !pFlat || !pCalc) return;
+    pBom.hidden = store.tab !== "bom";
+    pFlat.hidden = store.tab !== "flat";
+    pCalc.hidden = store.tab !== "calc";
+
+    if (store.tab === "bom") mountBomBrowser(pBom);
+    else if (store.tab === "flat") mountFlatAndWhere(pFlat);
+    else mountCalcWorkbench(pCalc);
+  }
+
+  /* ================= TAB 1: BOM 浏览器（左树右表） ================= */
+  function mountBomBrowser(container) {
+    ensureSelectedProduct();
+    container.innerHTML =
+      '<div class="pbom-shell">' +
+      '<aside class="tone-card pbom-sidebar">' +
+      `<select class="tone-input" id="pbomNavProj" aria-label="按项目筛选">${opt("", "全部项目（" + catalog.projects.length + "）", store.navProject)}${catalog.projects
+        .map((p) => opt(p, p, store.navProject))
+        .join("")}</select>` +
+      `<input class="tone-input" id="pbomNavSearch" type="search" aria-label="搜索产品名称或编码" placeholder="搜产品名 / 编码 / 客户码" value="${esc(store.navSearch)}">` +
+      '<div class="pbom-nav-list" data-slot="nav-list"></div>' +
+      "</aside>" +
+      '<section class="tone-card table" data-slot="prod-detail"></section>' +
+      "</div>";
+
+    patchBomNav();
+    patchBomDetail();
+
+    const navSearch = container.querySelector("#pbomNavSearch");
+    let composing = false;
+    let tmr = null;
+    navSearch.addEventListener("compositionstart", () => {
+      composing = true;
+    });
+    navSearch.addEventListener("compositionend", () => {
+      composing = false;
+      store.navSearch = navSearch.value;
+      patchBomNav();
+    });
+    navSearch.addEventListener("input", () => {
+      if (composing) return;
+      clearTimeout(tmr);
+      tmr = setTimeout(() => {
+        store.navSearch = navSearch.value;
+        patchBomNav();
+      }, 120);
+    });
+    container.querySelector("#pbomNavProj").onchange = (e) => {
+      store.navProject = e.target.value;
+      patchBomNav();
+    };
+  }
+
+  function patchBomNav() {
+    const listEl = shell.querySelector('[data-slot="nav-list"]');
+    if (!listEl) return;
+    const terms = store.navSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const projects = store.navProject
+      ? [store.navProject].filter((p) => catalog.byProject.has(p))
+      : catalog.projects;
+
+    const groupsHtml = projects
+      .map((proj) => {
+        const prods = (catalog.byProject.get(proj) || []).filter((pr) => {
+          if (!terms.length) return true;
+          const hay = `${pr.project} ${pr.product_name} ${pr.sku} ${pr.customer_code}`.toLowerCase();
+          return terms.every((t) => hay.includes(t));
+        });
+        if (!prods.length) return "";
+        const collapsed = !terms.length && store.collapsedProjects.has(proj);
+        return (
+          `<div class="pbom-proj-group">` +
+          `<button type="button" class="pbom-proj-head" data-pbom-proj-toggle="${esc(proj)}">` +
+          `<span>${collapsed ? "▸" : "▾"} ${esc(proj)}</span><span>${prods.length}</span></button>` +
+          (collapsed
+            ? ""
+            : `<div class="pbom-prod-list">` +
+              prods
+                .map((pr) => {
+                  const st = getProductStats(pr);
+                  const active = pr.key === store.selectedProductKey;
+                  return (
+                    `<button type="button" class="pbom-prod-item ${active ? "is-active" : ""}" data-pbom-prod="${esc(pr.key)}">` +
+                    `<div class="pbom-prod-meta"><b title="${esc(pr.product_name)}">${esc(pr.product_name)}</b>` +
+                    `<small class="mono">${esc(pr.sku)}${pr.customer_code ? " · " + esc(pr.customer_code) : ""}</small></div>` +
+                    `<div class="pbom-prod-badges">` +
+                    (st.missingCount ? '<span class="combo-opt-warn" title="有待补子件">●</span>' : "") +
+                    (st.boxCount ? `<span title="含 ${st.boxCount} 项整箱料">箱${st.boxCount}</span>` : "") +
+                    `<span>${st.total}</span></div></button>`
+                  );
+                })
+                .join("") +
+              "</div>") +
+          "</div>"
+        );
+      })
+      .filter(Boolean)
+      .join("");
+
+    listEl.innerHTML =
+      groupsHtml ||
+      '<div class="combo-empty">未找到匹配产品</div>';
+  }
+
+  function patchBomDetail() {
+    const detailEl = shell.querySelector('[data-slot="prod-detail"]');
+    if (!detailEl) return;
+    const prod = catalog.byKey.get(store.selectedProductKey);
+    if (!prod) {
+      detailEl.innerHTML =
+        `<div class="empty">${rows.length ? "请从左侧选择一个产品查看 BOM" : canEdit ? 'BOM 数据库为空 <button type="button" class="tone-btn primary" data-variant="primary" data-pbom-add>＋ 新增 BOM</button>' : "BOM 数据库为空"}</div>`;
+      return;
+    }
+    const st = getProductStats(prod);
+    const dupMap = getDuplicateKeysInLines(prod.lines);
+    const prodSite = prod.lines.find((l) => l.site)?.site || "";
+
+    detailEl.innerHTML =
+      '<div class="pbom-prod-head">' +
+      "<div>" +
+      `<h2>${esc(prod.product_name)} ${tag(esc(prod.project), "blue")}</h2>` +
+      '<div class="pbom-subline">' +
+      `<span class="mono">SKU: ${esc(prod.sku)}</span>` +
+      (prod.customer_code ? `<span>客户编码: ${esc(prod.customer_code)}</span>` : "") +
+      (prodSite ? `<span>仓库: ${esc(prodSite)}</span>` : "") +
+      `<span>子件 ${st.total} 行</span>` +
+      (st.boxCount ? `<span>整箱规则 ${st.boxCount} 项</span>` : "") +
+      (st.dupKinds ? `<span>同料分段 ${st.dupKinds} 组</span>` : "") +
+      (st.missingCount ? tag(`待补子件 ${st.missingCount}`, "orange") : "") +
+      "</div></div>" +
+      '<div class="row wrap">' +
+      `<button type="button" class="tone-btn" data-variant="secondary" data-pbom-add-to-calc="${esc(prod.key)}">加入配料计算</button>` +
+      `<button type="button" class="tone-btn" data-variant="secondary" data-pbom-export-prod="${esc(prod.key)}">导出此产品 CSV</button>` +
+      (canEdit
+        ? `<button type="button" class="tone-btn primary" data-variant="primary" data-pbom-add-for-prod="${esc(prod.key)}">＋ 新增子件</button>`
+        : "") +
+      "</div></div>" +
+      '<div class="pbom-pane-bar">' +
+      '<div class="row wrap">' +
+      `<input class="tone-input" id="pbomDetailSearch" type="search" aria-label="筛选当前产品子件" placeholder="筛子件编码 / 名称 / 规格 / 备注" value="${esc(store.detailSearch)}">` +
+      `<select class="tone-input" id="pbomDetailMode" aria-label="按规则筛选">` +
+      opt("", "全部子件", store.detailMode) +
+      opt("box", "按整箱（分母>1）", store.detailMode) +
+      opt("piece", "按件直耗（分母=1）", store.detailMode) +
+      opt("dup", "仅看同料分段", store.detailMode) +
+      opt("missing", "仅看待补子件", store.detailMode) +
+      "</select></div>" +
+      '<span class="muted" id="pbomDetailCount" style="font-size:12px"></span>' +
+      "</div>" +
+      '<div class="table-scroll"><table class="pbom-detail-table"><thead><tr>' +
+      (canEdit ? '<th style="width:36px"><input type="checkbox" id="pbomDetailAll" aria-label="全选当前产品子件"></th>' : "") +
+      '<th class="num-col" style="width:48px">序</th>' +
+      "<th>子件物料（编码 / 名称 / 规格）</th>" +
+      '<th class="center-col">单位</th>' +
+      "<th>计料规则</th>" +
+      "<th>同料提示 / 备注</th>" +
+      (canEdit ? '<th class="col-sticky-right num-col">操作</th>' : "") +
+      '</tr></thead><tbody data-slot="detail-tbody"></tbody></table></div>' +
+      '<div class="pbom-bulk-bar" data-slot="detail-bulk" hidden></div>';
+
+    const drawLines = () => {
+      const terms = store.detailSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const filtered = prod.lines.filter((r) => {
+        if (store.detailMode === "box" && !(r.denominator > 1)) return false;
+        if (store.detailMode === "piece" && r.denominator > 1) return false;
+        if (store.detailMode === "missing" && r.component_sku) return false;
+        if (store.detailMode === "dup") {
+          const info = dupMap.get((r.component_sku || "").toUpperCase());
+          if (!info || info.count < 2) return false;
+        }
+        if (terms.length) {
+          const hay = `${r.component_sku} ${r.component_name} ${r.spec} ${r.note} ${r.material_attr}`.toLowerCase();
+          if (!terms.every((t) => hay.includes(t))) return false;
+        }
+        return true;
+      });
+      detailEl.querySelector("#pbomDetailCount").textContent = `显示 ${filtered.length} / ${prod.lines.length} 行`;
+      const tbody = detailEl.querySelector('[data-slot="detail-tbody"]');
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="${canEdit ? 7 : 5}" class="empty">无匹配子件</td></tr>`;
+      } else {
+        tbody.innerHTML = filtered
+          .map((r) => {
+            const k = (r.component_sku || "").toUpperCase();
+            const dInfo = k ? dupMap.get(k) : null;
+            const isDup = dInfo && dInfo.count > 1;
+            return (
+              `<tr class="${isDup ? "pbom-dup-row" : ""}">` +
+              (canEdit
+                ? `<td><input type="checkbox" data-pbom-sel="${r.id}" aria-label="选择 ${esc(r.component_sku || r.id)}" ${selectedIds.has(r.id) ? "checked" : ""}></td>`
+                : "") +
+              `<td class="num-col muted">${r.seq || "—"}</td>` +
+              `<td><div class="cell-primary"><b>${r.component_sku ? `<span class="mono">${esc(r.component_sku)}</span>` : tag("待补子件", "orange")}</b>` +
+              `<small title="${esc(r.component_name + (r.spec ? " · " + r.spec : ""))}">${esc(r.component_name || "—")}${r.spec ? " · " + esc(r.spec) : ""}</small></div></td>` +
+              `<td class="center-col muted">${esc(r.unit || "—")}</td>` +
+              `<td>${ruleTextHtml(r)}</td>` +
+              `<td>${
+                isDup
+                  ? `${tag(`同料 ×${dInfo.count} 段`, "purple")} <small>单件合计 ${fmtNum(round4(dInfo.perPieceSum))}${r.unit ? " " + esc(r.unit) : ""}</small>`
+                  : ""
+              }${r.note ? `<small>${esc(r.note)}</small>` : isDup ? "" : '<span class="muted">—</span>'}</td>` +
+              (canEdit
+                ? `<td class="col-sticky-right num-col"><div class="cell-actions">` +
+                  `<button type="button" class="tone-btn flat" data-variant="ghost" data-pbom-edit="${r.id}">编辑</button>` +
+                  `<button type="button" class="tone-btn flat" data-variant="ghost" data-pbom-clone="${r.id}">复制</button>` +
+                  `<button type="button" class="tone-btn flat" data-variant="ghost" style="color:var(--tone-danger)" data-pbom-del="${r.id}">删除</button>` +
+                  `</div></td>`
+                : "") +
+              "</tr>"
+            );
+          })
+          .join("");
+      }
+
+      const checkAll = detailEl.querySelector("#pbomDetailAll");
+      if (checkAll) {
+        checkAll.checked =
+          filtered.length > 0 && filtered.every((r) => selectedIds.has(r.id));
+        checkAll.onchange = () => {
+          for (const r of filtered) {
+            if (checkAll.checked) selectedIds.add(r.id);
+            else selectedIds.delete(r.id);
+          }
+          drawLines();
+        };
+      }
+      patchBulkBar(detailEl.querySelector('[data-slot="detail-bulk"]'));
+    };
+
+    const sInput = detailEl.querySelector("#pbomDetailSearch");
+    let composing = false;
+    let tmr = null;
+    sInput.addEventListener("compositionstart", () => {
+      composing = true;
+    });
+    sInput.addEventListener("compositionend", () => {
+      composing = false;
+      store.detailSearch = sInput.value;
+      drawLines();
+    });
+    sInput.addEventListener("input", () => {
+      if (composing) return;
+      clearTimeout(tmr);
+      tmr = setTimeout(() => {
+        store.detailSearch = sInput.value;
+        drawLines();
+      }, 120);
+    });
+    detailEl.querySelector("#pbomDetailMode").onchange = (e) => {
+      store.detailMode = e.target.value;
+      drawLines();
+    };
+    drawLines();
+  }
+
+  function patchBulkBar(barEl) {
+    if (!barEl) return;
+    if (!canEdit || !selectedIds.size) {
+      barEl.hidden = true;
+      return;
+    }
+    const selRows = rows.filter((r) => selectedIds.has(r.id));
+    const prods = new Set(selRows.map((r) => r.sku));
+    barEl.hidden = false;
+    barEl.innerHTML =
+      `<span>已选 <b>${selRows.length}</b> 条（涉及 ${prods.size} 个产品）</span>` +
+      `<div class="row">` +
+      `<button type="button" class="tone-btn" data-variant="secondary" data-pbom-clear-sel>取消选择</button>` +
+      `<button type="button" class="tone-btn" data-variant="destructive" data-pbom-batch-del>批量删除 (${selRows.length})</button>` +
+      "</div>";
+  }
+
+  /* ================= TAB 2: 全表检索 / 物料反查 ================= */
+  function mountFlatAndWhere(container) {
+    container.innerHTML =
+      '<div class="between wrap" style="margin-top:14px;margin-bottom:10px">' +
+      '<div class="switch">' +
+      `<button type="button" class="tone-btn ${store.subView === "flat" ? "selected" : ""}" data-variant="secondary" data-pbom-sub="flat">全部明细 (${rows.length})</button>` +
+      `<button type="button" class="tone-btn ${store.subView === "where" ? "selected" : ""}" data-variant="secondary" data-pbom-sub="where">物料反查（Where-Used）</button>` +
+      "</div>" +
+      (canEdit
+        ? '<button type="button" class="tone-btn primary" data-variant="primary" data-pbom-add>＋ 新增 BOM</button>'
+        : "") +
+      "</div>" +
+      '<section class="tone-card table" data-slot="sub-pane"></section>';
+
+    if (store.subView === "where") mountWhereUsed(container.querySelector('[data-slot="sub-pane"]'));
+    else mountFlatTable(container.querySelector('[data-slot="sub-pane"]'));
+  }
+
+  function mountFlatTable(pane) {
+    pane.innerHTML =
+      '<div class="pbom-pane-bar">' +
+      '<div class="row wrap">' +
+      `<input class="tone-input" id="pbomFlatSearch" type="search" aria-label="全表搜索 BOM" placeholder="搜索项目 / 产品 / 编码 / 子件 / 规格 / 备注" value="${esc(store.flatSearch)}">` +
+      `<select class="tone-input" id="pbomFlatProj" aria-label="筛选项目">${opt("", "全部项目", store.flatProject)}${catalog.projects
+        .map((p) => opt(p, p, store.flatProject))
+        .join("")}</select>` +
+      `<select class="tone-input" id="pbomFlatMode" aria-label="计料方式">${opt("", "全部方式", store.flatMode)}${opt("box", "按整箱（分母>1）", store.flatMode)}${opt("piece", "按件直耗（分母=1）", store.flatMode)}${opt("missing", "待补子件", store.flatMode)}</select>` +
+      '<button type="button" class="tone-btn" data-variant="secondary" data-pbom-export-flat>导出筛选 CSV</button>' +
+      "</div>" +
+      '<div class="row"><span class="muted" id="pbomFlatCount" style="font-size:12px"></span>' +
+      '<button type="button" class="tone-btn flat" data-variant="ghost" data-pbom-flat-reset hidden>清空筛选</button></div>' +
+      "</div>" +
+      '<div class="table-scroll"><table><thead><tr>' +
+      (canEdit ? '<th style="width:36px"><input type="checkbox" id="pbomFlatAll" aria-label="全选当前页"></th>' : "") +
+      '<th class="num-col">序</th>' +
+      '<th class="col-sticky-left">项目 / 产品</th>' +
+      "<th>子件物料（编码 / 名称 / 规格）</th>" +
+      '<th class="center-col">单位</th>' +
+      "<th>计料规则</th>" +
+      (canEdit ? '<th class="col-sticky-right num-col">操作</th>' : "") +
+      '</tr></thead><tbody data-slot="flat-tbody"></tbody></table></div>' +
+      '<div class="pbom-bulk-bar" data-slot="flat-bulk" hidden></div>' +
+      '<div class="table-pager" data-slot="flat-pager"></div>';
+
+    const getFlatFiltered = () => {
+      const terms = store.flatSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      return rows.filter((r) => {
+        if (store.flatProject && r.project !== store.flatProject) return false;
+        if (store.flatMode === "box" && !(r.denominator > 1)) return false;
+        if (store.flatMode === "piece" && r.denominator > 1) return false;
+        if (store.flatMode === "missing" && r.component_sku) return false;
+        if (terms.length) {
+          const hay = `${r.project} ${r.customer_code} ${r.sku} ${r.product_name} ${r.site} ${r.component_sku} ${r.component_name} ${r.spec} ${r.note}`.toLowerCase();
+          if (!terms.every((t) => hay.includes(t))) return false;
+        }
+        return true;
+      });
+    };
+
+    const drawFlat = () => {
+      const filtered = getFlatFiltered();
+      const total = filtered.length;
+      const totalPages = Math.max(1, Math.ceil(total / store.flatPageSize));
+      if (store.flatPage > totalPages) store.flatPage = totalPages;
+      if (store.flatPage < 1) store.flatPage = 1;
+      const start = (store.flatPage - 1) * store.flatPageSize;
+      const slice = filtered.slice(start, start + store.flatPageSize);
+
+      pane.querySelector("#pbomFlatCount").textContent = `共 ${total} 条`;
+      const rst = pane.querySelector("[data-pbom-flat-reset]");
+      if (rst) rst.hidden = !store.flatSearch && !store.flatProject && !store.flatMode;
+
+      const tbody = pane.querySelector('[data-slot="flat-tbody"]');
+      if (!slice.length) {
+        tbody.innerHTML = `<tr><td colspan="${canEdit ? 7 : 5}" class="empty">暂无匹配记录</td></tr>`;
+      } else {
+        tbody.innerHTML = slice
+          .map(
+            (r) =>
+              "<tr>" +
+              (canEdit
+                ? `<td><input type="checkbox" data-pbom-sel="${r.id}" aria-label="选择 ${esc(r.sku)}" ${selectedIds.has(r.id) ? "checked" : ""}></td>`
+                : "") +
+              `<td class="num-col muted">${r.seq || "—"}</td>` +
+              `<td class="col-sticky-left"><div class="cell-primary"><b>${esc(r.product_name)}</b><small>${esc(r.project)} · <span class="mono">${esc(r.sku)}</span>${r.customer_code ? " (" + esc(r.customer_code) + ")" : ""}</small></div></td>` +
+              `<td><div class="cell-primary"><b>${r.component_sku ? `<span class="mono">${esc(r.component_sku)}</span>` : tag("待补子件", "orange")}</b><small>${esc(r.component_name || "—")}${r.spec ? " · " + esc(r.spec) : ""}</small></div></td>` +
+              `<td class="center-col muted">${esc(r.unit || "—")}</td>` +
+              `<td>${ruleTextHtml(r)}</td>` +
+              (canEdit
+                ? `<td class="col-sticky-right num-col"><div class="cell-actions">` +
+                  `<button type="button" class="tone-btn flat" data-variant="ghost" data-pbom-edit="${r.id}">编辑</button>` +
+                  `<button type="button" class="tone-btn flat" data-variant="ghost" data-pbom-clone="${r.id}">复制</button>` +
+                  `<button type="button" class="tone-btn flat" data-variant="ghost" style="color:var(--tone-danger)" data-pbom-del="${r.id}">删除</button>` +
+                  `</div></td>`
+                : "") +
+              "</tr>",
+          )
+          .join("");
+      }
+
+      const checkAll = pane.querySelector("#pbomFlatAll");
+      if (checkAll) {
+        checkAll.checked =
+          slice.length > 0 && slice.every((r) => selectedIds.has(r.id));
+        checkAll.onchange = () => {
+          for (const r of slice) {
+            if (checkAll.checked) selectedIds.add(r.id);
+            else selectedIds.delete(r.id);
+          }
+          drawFlat();
+        };
+      }
+      patchBulkBar(pane.querySelector('[data-slot="flat-bulk"]'));
+      pane.querySelector('[data-slot="flat-pager"]').innerHTML = buildPagerHtml(
+        store.flatPage,
+        totalPages,
+        total,
+        store.flatPageSize,
+        "pbomflat",
+      );
+    };
+
+    const sInput = pane.querySelector("#pbomFlatSearch");
+    let composing = false;
+    let tmr = null;
+    sInput.addEventListener("compositionstart", () => {
+      composing = true;
+    });
+    sInput.addEventListener("compositionend", () => {
+      composing = false;
+      store.flatSearch = sInput.value;
+      store.flatPage = 1;
+      drawFlat();
+    });
+    sInput.addEventListener("input", () => {
+      if (composing) return;
+      clearTimeout(tmr);
+      tmr = setTimeout(() => {
+        store.flatSearch = sInput.value;
+        store.flatPage = 1;
+        drawFlat();
+      }, 150);
+    });
+    pane.querySelector("#pbomFlatProj").onchange = (e) => {
+      store.flatProject = e.target.value;
+      store.flatPage = 1;
+      drawFlat();
+    };
+    pane.querySelector("#pbomFlatMode").onchange = (e) => {
+      store.flatMode = e.target.value;
+      store.flatPage = 1;
+      drawFlat();
+    };
+    pane.querySelector("[data-pbom-flat-reset]").onclick = () => {
+      store.flatSearch = "";
+      store.flatProject = "";
+      store.flatMode = "";
+      store.flatPage = 1;
+      sInput.value = "";
+      pane.querySelector("#pbomFlatProj").value = "";
+      pane.querySelector("#pbomFlatMode").value = "";
+      drawFlat();
+    };
+    pane.querySelector("[data-pbom-export-flat]").onclick = () => {
+      const list = getFlatFiltered();
+      exportCsv(
+        "BOM明细导出.csv",
+        ["序", "项目", "客户编码", "产品编码", "产品名称", "默认仓库", "子项编码", "物料名称", "规格型号", "单位", "分子", "分母", "计料方式", "备注"],
+        list.map((r) => [
+          r.seq,
+          r.project,
+          r.customer_code,
+          r.sku,
+          r.product_name,
+          r.site,
+          r.component_sku,
+          r.component_name,
+          r.spec,
+          r.unit,
+          r.numerator,
+          r.denominator,
+          inferBomRule(r).label,
+          r.note,
+        ]),
+      );
+    };
+    pane.addEventListener("change", (e) => {
+      if (e.target.matches("[data-pbomflat-size]")) {
+        store.flatPageSize = Number(e.target.value) || 50;
+        store.flatPage = 1;
+        drawFlat();
+      } else if (e.target.matches("[data-pbomflat-jump]")) {
+        const n = Math.floor(Number(e.target.value));
+        if (Number.isFinite(n) && n >= 1) {
+          store.flatPage = n;
+          drawFlat();
+        }
+      }
+    });
+    pane.addEventListener("click", (e) => {
+      const pbtn = e.target.closest("[data-pbomflat-page]");
+      if (pbtn && !pbtn.disabled) {
+        store.flatPage = Number(pbtn.dataset.pbomflatPage);
+        drawFlat();
+        if (pane.getBoundingClientRect().top < 0)
+          pane.scrollIntoView({ block: "start" });
+      }
+    });
+
+    drawFlat();
+  }
+
+  function mountWhereUsed(pane) {
+    const ledger = getLedgerSnapshot();
+    const groups = new Map();
+    for (const r of rows) {
+      const code = (r.component_sku || "").trim();
+      if (!code) continue;
+      const k = code.toUpperCase();
+      let g = groups.get(k);
+      if (!g) {
+        const stockItems = ledger.itemBySku.get(k) || [];
+        const stockTotal = stockItems.reduce((sum, x) => sum + (x.stock || 0), 0);
+        g = {
+          key: k,
+          code,
+          name: r.component_name || "",
+          spec: r.spec || "",
+          unit: r.unit || "",
+          projects: new Set(),
+          products: new Set(),
+          boxLines: 0,
+          stockTotal: stockItems.length ? stockTotal : null,
+          lines: [],
+        };
+        groups.set(k, g);
+      }
+      g.projects.add(r.project);
+      g.products.add(`${r.project}|${r.sku}|${r.customer_code}`);
+      if (r.denominator > 1) g.boxLines++;
+      g.lines.push(r);
+    }
+    const allComps = [...groups.values()].sort(
+      (a, b) => b.products.size - a.products.size || a.code.localeCompare(b.code),
+    );
+
+    pane.innerHTML =
+      '<div class="pbom-pane-bar">' +
+      `<input class="tone-input" id="pbomWhereSearch" type="search" aria-label="反查物料" placeholder="输入子件编码 / 名称 / 规格反查被哪些产品引用" value="${esc(store.whereSearch)}">` +
+      '<span class="muted" id="pbomWhereCount" style="font-size:12px"></span>' +
+      "</div>" +
+      '<div class="table-scroll"><table><thead><tr>' +
+      "<th>子件物料（编码 / 名称 / 规格）</th>" +
+      '<th class="center-col">单位</th>' +
+      '<th class="num-col">被引产品</th>' +
+      '<th class="num-col">涉及项目</th>' +
+      '<th class="num-col">整箱行数</th>' +
+      '<th class="num-col">当前台账</th>' +
+      '<th class="num-col">明细</th>' +
+      '</tr></thead><tbody data-slot="where-tbody"></tbody></table></div>';
+
+    const drawWhere = () => {
+      const terms = store.whereSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const list = terms.length
+        ? allComps.filter((g) => {
+            const hay = `${g.code} ${g.name} ${g.spec}`.toLowerCase();
+            return terms.every((t) => hay.includes(t));
+          })
+        : allComps;
+      pane.querySelector("#pbomWhereCount").textContent = `共 ${list.length} 项物料`;
+      const tbody = pane.querySelector('[data-slot="where-tbody"]');
+      if (!list.length) {
+        tbody.innerHTML = '<tr><td colspan="7" class="empty">无匹配物料</td></tr>';
+        return;
+      }
+      tbody.innerHTML = list
+        .slice(0, 200)
+        .map((g) => {
+          const expanded = store.whereExpanded.has(g.key);
+          return (
+            `<tr data-pbom-where-toggle="${esc(g.key)}" tabindex="0">` +
+            `<td><div class="cell-primary"><b><span class="mono">${esc(g.code)}</span></b><small>${esc(g.name || "—")}${g.spec ? " · " + esc(g.spec) : ""}</small></div></td>` +
+            `<td class="center-col muted">${esc(g.unit || "—")}</td>` +
+            `<td class="num-col"><b>${g.products.size}</b></td>` +
+            `<td class="num-col">${g.projects.size}</td>` +
+            `<td class="num-col">${g.boxLines || '<span class="muted">—</span>'}</td>` +
+            `<td class="num-col">${g.stockTotal == null ? '<span class="muted">未建档</span>' : fmtNum(g.stockTotal)}</td>` +
+            `<td class="num-col"><button type="button" class="tone-btn flat" data-variant="ghost">${expanded ? "收起 ▴" : `展开 (${g.lines.length}) ▾`}</button></td></tr>` +
+            (expanded
+              ? `<tr class="pbom-expand-row"><td colspan="7"><div class="scroll"><table><thead><tr><th>项目</th><th>产品</th><th>计料规则</th><th>备注</th></tr></thead><tbody>` +
+                g.lines
+                  .map(
+                    (l) =>
+                      `<tr><td>${esc(l.project)}</td><td>${esc(l.product_name)} <small class="mono">${esc(l.sku)}</small></td><td>${ruleTextHtml(l)}</td><td>${esc(l.note || "—")}</td></tr>`,
+                  )
+                  .join("") +
+                "</tbody></table></div></td></tr>"
+              : "")
+          );
+        })
+        .join("") +
+        (list.length > 200
+          ? `<tr><td colspan="7" class="empty">仅显示前 200 / ${list.length} 项物料，请输入关键词缩小范围</td></tr>`
+          : "");
+    };
+
+    const sInput = pane.querySelector("#pbomWhereSearch");
+    let composing = false;
+    let tmr = null;
+    sInput.addEventListener("compositionstart", () => {
+      composing = true;
+    });
+    sInput.addEventListener("compositionend", () => {
+      composing = false;
+      store.whereSearch = sInput.value;
+      drawWhere();
+    });
+    sInput.addEventListener("input", () => {
+      if (composing) return;
+      clearTimeout(tmr);
+      tmr = setTimeout(() => {
+        store.whereSearch = sInput.value;
+        drawWhere();
+      }, 150);
+    });
+    pane.addEventListener("click", (e) => {
+      const tr = e.target.closest("[data-pbom-where-toggle]");
+      if (!tr) return;
+      const k = tr.dataset.pbomWhereToggle;
+      if (store.whereExpanded.has(k)) store.whereExpanded.delete(k);
+      else store.whereExpanded.add(k);
+      drawWhere();
+    });
+    drawWhere();
+  }
+
+  /* ================= TAB 3: 用料计算（左右双栏联动 + 库存缺口 + 打印） ================= */
+  function buildProductComboItems() {
+    return catalog.products.map((pr) => {
+      const st = getProductStats(pr);
+      return {
+        value: pr.key,
+        label: `${pr.product_name} · ${pr.sku}`,
+        meta: `${pr.project} · ${st.total}项${st.boxCount ? `/箱${st.boxCount}` : ""}`,
+        warn: st.missingCount > 0,
+        search: `${pr.project} ${pr.product_name} ${pr.sku} ${pr.customer_code}`,
+      };
     });
   }
 
-  function openEditor(mode, source = {}) {
+  function validateQtyInput(raw) {
+    const s = String(raw ?? "").trim();
+    if (!s) return { valid: false, empty: true, qty: 0, msg: "" };
+    const n = Number(s);
+    if (!Number.isFinite(n) || n <= 0)
+      return { valid: false, empty: false, qty: 0, msg: "请输入大于 0 的正整数" };
+    if (!Number.isInteger(n))
+      return {
+        valid: false,
+        empty: false,
+        qty: 0,
+        msg: "计划数量须为正整数（已禁止自动截断小数）",
+      };
+    return { valid: true, empty: false, qty: n, msg: "" };
+  }
+
+  function buildPlanBoxHint(prod, qty) {
+    if (!prod || !qty) return "";
+    const boxDens = [
+      ...new Set(
+        prod.lines.filter((l) => l.denominator > 1).map((l) => l.denominator),
+      ),
+    ].sort((a, b) => a - b);
+    if (!boxDens.length) return `共 ${prod.lines.length} 项子件，全部按件直耗`;
+    const parts = boxDens.slice(0, 3).map((den) => {
+      const boxes = ceilSafe(qty / den);
+      const rem = qty % den;
+      const toFull = rem ? den - rem : 0;
+      return `每箱 ${den} 件：需 ${boxes} 箱${toFull ? `（再排 ${toFull} 件满箱）` : "（整箱）"}`;
+    });
+    return parts.join(" · ");
+  }
+
+  function enrichTotalsWithInventory(calcResult) {
+    const ledger = getLedgerSnapshot();
+    const theoByCode = new Map();
+    const ruleSetByCode = new Map();
+    const detailsByCode = new Map();
+    for (const d of calcResult.details) {
+      const k = (d.component_sku || "").toUpperCase();
+      if (!k) continue;
+      const theo =
+        d.denominator > 0 ? (d.planQty * d.numerator) / d.denominator : 0;
+      theoByCode.set(k, (theoByCode.get(k) || 0) + theo);
+      const rset = ruleSetByCode.get(k) || new Set();
+      rset.add(d.rule);
+      ruleSetByCode.set(k, rset);
+      const list = detailsByCode.get(k) || [];
+      list.push(d);
+      detailsByCode.set(k, list);
+    }
+
+    return calcResult.totals.map((t) => {
+      const k = (t.code || "").toUpperCase();
+      const stockItems = ledger.itemBySku.get(k) || [];
+      const linked = stockItems.length > 0;
+      const ledgerStock = linked
+        ? stockItems.reduce((sum, x) => sum + (x.stock || 0), 0)
+        : null;
+      const freeAvail = linked
+        ? stockItems.reduce(
+            (sum, x) => sum + (ledger.available.get(ledger.keyFn(x.site, x.sku)) ?? 0),
+            0,
+          )
+        : null;
+      const shortage = linked ? round4(Math.max(0, t.need - freeAvail)) : null;
+      const bins = [...(ledger.binsBySku.get(k) || [])].filter(Boolean);
+      const theo = round4(theoByCode.get(k) || 0);
+      const roundExtra = round4(Math.max(0, t.need - theo));
+      const rset = ruleSetByCode.get(k) || new Set();
+      const ruleKind =
+        rset.has("per_box") && rset.has("per_piece")
+          ? "mixed"
+          : rset.has("per_box")
+            ? "box"
+            : "piece";
+      return {
+        ...t,
+        key: k,
+        theo,
+        roundExtra,
+        ruleKind,
+        linked,
+        ledgerStock,
+        freeAvail,
+        shortage,
+        bins,
+        details: detailsByCode.get(k) || [],
+      };
+    });
+  }
+
+  function mountCalcWorkbench(container) {
+    container.innerHTML =
+      '<div class="pbom-calc-layout">' +
+      '<section class="tone-card box stack">' +
+      '<div class="between wrap"><h2>排产计划</h2>' +
+      '<div class="row wrap">' +
+      '<button type="button" class="tone-btn flat" data-variant="ghost" data-calc-import-plans>导入生产计划</button>' +
+      '<button type="button" class="tone-btn flat" data-variant="ghost" data-calc-paste>批量粘贴</button>' +
+      '<button type="button" class="tone-btn flat" data-variant="ghost" data-calc-clear>清空</button>' +
+      "</div></div>" +
+      '<div class="stack" data-slot="plan-list"></div>' +
+      '<button type="button" class="tone-btn" data-variant="secondary" data-calc-add>＋ 添加计划产品</button>' +
+      '<div data-slot="calc-dup-warn"></div>' +
+      "</section>" +
+      '<div class="pbom-calc-sticky">' +
+      '<div class="pbom-print-only"><h2>BOM 配料 / 发料单</h2><div data-slot="print-meta" style="font-size:12px;margin-bottom:10px"></div></div>' +
+      '<div class="pbom-kpi-strip pbom-no-print" data-slot="calc-kpis"></div>' +
+      '<div data-slot="calc-result"></div>' +
+      '<div class="pbom-print-only pbom-print-sign"><div>物控制单：____________</div><div>仓管配料：____________</div><div>车间签收：____________</div></div>' +
+      "</div></div>";
+
+    patchPlanList();
+    patchCalcResults();
+  }
+
+  function patchPlanList() {
+    destroyCombos();
+    const listEl = shell.querySelector('[data-slot="plan-list"]');
+    if (!listEl) return;
+    const comboItems = buildProductComboItems();
+    listEl.innerHTML = store.plans
+      .map((p, idx) => {
+        const prod = p.key ? catalog.byKey.get(p.key) : null;
+        const v = validateQtyInput(p.qty);
+        const cardErr = p.key && !v.empty && !v.valid;
+        return (
+          `<div class="pbom-plan-card ${cardErr ? "is-error" : ""}" data-plan-card="${idx}">` +
+          `<div class="between"><b style="font-size:12px;color:var(--muted)">计划 #${idx + 1}</b>` +
+          '<div class="row">' +
+          (prod
+            ? `<button type="button" class="tone-btn flat" data-variant="ghost" data-calc-view-bom="${esc(prod.key)}" style="font-size:12px;padding-inline:6px">查看BOM</button>`
+            : "") +
+          (store.plans.length > 1
+            ? `<button type="button" class="tone-btn flat" data-variant="ghost" data-calc-del="${idx}" style="font-size:12px;padding-inline:6px">移除</button>`
+            : "") +
+          "</div></div>" +
+          `<div data-combo-slot="${idx}"></div>` +
+          `<div class="row" style="gap:8px"><div class="tone-input-group" style="flex:1">` +
+          `<input class="tone-input" type="number" min="1" step="1" data-calc-qty="${idx}" aria-label="计划 #${idx + 1} 数量" placeholder="输入计划数量（正整数）" value="${esc(p.qty)}">` +
+          '<span class="tone-input-group-addon">件</span></div></div>' +
+          `<div class="pbom-plan-hint ${cardErr ? "err" : ""}" data-plan-hint="${idx}">${
+            cardErr
+              ? esc(v.msg)
+              : prod && v.valid
+                ? esc(buildPlanBoxHint(prod, v.qty))
+                : prod
+                  ? `已选：${esc(prod.project)} · ${prod.lines.length} 项子件`
+                  : "可输入产品名称、内部编码或客户编码搜索"
+          }</div></div>`
+        );
+      })
+      .join("");
+
+    listEl.querySelectorAll("[data-combo-slot]").forEach((slot) => {
+      const idx = Number(slot.dataset.comboSlot);
+      const combo = mountSearchableCombo(slot, {
+        items: comboItems,
+        value: store.plans[idx].key,
+        placeholder: "搜索项目 / 产品名称 / 编码 / 客户码",
+        ariaLabel: `计划 #${idx + 1} 选择产品`,
+        onChange: (val) => {
+          store.plans[idx].key = val;
+          saveDraftPlans(store.plans);
+          patchPlanList();
+          patchCalcResults();
+        },
+      });
+      activeCombos.push(combo);
+    });
+
+    listEl.querySelectorAll("[data-calc-qty]").forEach((inp) => {
+      let tmr = null;
+      inp.addEventListener("input", () => {
+        const idx = Number(inp.dataset.calcQty);
+        store.plans[idx].qty = inp.value;
+        saveDraftPlans(store.plans);
+        const card = listEl.querySelector(`[data-plan-card="${idx}"]`);
+        const hint = listEl.querySelector(`[data-plan-hint="${idx}"]`);
+        const prod = store.plans[idx].key ? catalog.byKey.get(store.plans[idx].key) : null;
+        const v = validateQtyInput(inp.value);
+        const isErr = Boolean(store.plans[idx].key && !v.empty && !v.valid);
+        card?.classList.toggle("is-error", isErr);
+        if (hint) {
+          hint.className = "pbom-plan-hint" + (isErr ? " err" : "");
+          hint.textContent = isErr
+            ? v.msg
+            : prod && v.valid
+              ? buildPlanBoxHint(prod, v.qty)
+              : prod
+                ? `已选：${prod.project} · ${prod.lines.length} 项子件`
+                : "可输入产品名称、内部编码或客户编码搜索";
+        }
+        clearTimeout(tmr);
+        tmr = setTimeout(patchCalcResults, 120);
+      });
+    });
+  }
+
+  function getActiveCalcPayload() {
+    const activePlans = [];
+    const seen = new Map();
+    const errors = [];
+    for (const p of store.plans) {
+      if (!p.key) continue;
+      const v = validateQtyInput(p.qty);
+      if (!v.empty && !v.valid) {
+        const prod = catalog.byKey.get(p.key);
+        errors.push(`${prod?.product_name || p.key}：${v.msg}`);
+        continue;
+      }
+      if (v.valid) {
+        activePlans.push({ key: p.key, qty: v.qty });
+        seen.set(p.key, (seen.get(p.key) || 0) + 1);
+      }
+    }
+    const dupBoxProducts = [];
+    for (const [k, cnt] of seen) {
+      if (cnt > 1) {
+        const prod = catalog.byKey.get(k);
+        if (prod?.lines.some((l) => l.denominator > 1)) {
+          dupBoxProducts.push(prod.product_name);
+        }
+      }
+    }
+    return { activePlans, errors, dupBoxProducts };
+  }
+
+  function patchCalcResults() {
+    const kpiEl = shell.querySelector('[data-slot="calc-kpis"]');
+    const resEl = shell.querySelector('[data-slot="calc-result"]');
+    const warnEl = shell.querySelector('[data-slot="calc-dup-warn"]');
+    const printMetaEl = shell.querySelector('[data-slot="print-meta"]');
+    if (!kpiEl || !resEl) return;
+
+    const { activePlans, errors, dupBoxProducts } = getActiveCalcPayload();
+    if (warnEl) {
+      warnEl.innerHTML = dupBoxProducts.length
+        ? notice(
+            `⚠️ 检测到 <strong>${esc(dupBoxProducts.join("、"))}</strong> 被录入了多行且含整箱包材，按行向上取整可能导致多算尾箱材料，建议合并为一行计算。`,
+          )
+        : "";
+    }
+
+    let calcResult = { totals: [], details: [] };
+    let calcErr = errors[0] || "";
+    if (activePlans.length && !calcErr) {
+      try {
+        calcResult = calculateUnifiedBom(catalog, activePlans);
+      } catch (e) {
+        calcErr = e.message || "计算失败";
+      }
+    }
+
+    const enriched = enrichTotalsWithInventory(calcResult);
+    const boxCnt = enriched.filter((t) => t.ruleKind !== "piece").length;
+    const shortCnt = enriched.filter((t) => t.shortage > 0).length;
+    const unlinkCnt = enriched.filter((t) => !t.linked).length;
+
+    const kpi = (id, label, val, tone = "") =>
+      `<button type="button" class="pbom-kpi ${tone} ${store.calcFilter === id ? "is-active" : ""}" data-calc-filter="${id}"><small>${label}</small><b>${val}</b></button>`;
+    kpiEl.innerHTML =
+      kpi("all", "汇总物料", enriched.length) +
+      kpi("box", "按整箱计料", boxCnt, boxCnt ? "warn" : "") +
+      kpi("shortage", "预估缺口预警", shortCnt, shortCnt ? "danger" : "") +
+      kpi("unlinked", "未在库存建档", unlinkCnt);
+
+    if (printMetaEl) {
+      const planSummary = activePlans
+        .map((p) => {
+          const pr = catalog.byKey.get(p.key);
+          return `${pr?.product_name || p.key} × ${p.qty}`;
+        })
+        .join("；");
+      printMetaEl.textContent = `打印时间：${new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })} · 排产：${planSummary || "—"}`;
+    }
+
+    if (calcErr) {
+      resEl.innerHTML = `<section class="tone-card box">${notice(esc(calcErr))}</section>`;
+      return;
+    }
+    if (!enriched.length) {
+      resEl.innerHTML =
+        '<section class="tone-card box"><div class="empty">在左侧选择产品并输入正整数计划数量，此处实时计算汇总需求、整箱余量与库存缺口。</div></section>';
+      return;
+    }
+
+    const terms = store.calcSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const shownTotals = enriched.filter((t) => {
+      if (store.calcFilter === "box" && t.ruleKind === "piece") return false;
+      if (store.calcFilter === "shortage" && !(t.shortage > 0)) return false;
+      if (store.calcFilter === "unlinked" && t.linked) return false;
+      if (terms.length) {
+        const hay = `${t.code} ${t.name} ${t.spec} ${t.projects.join(" ")} ${t.bins.join(" ")}`.toLowerCase();
+        if (!terms.every((x) => hay.includes(x))) return false;
+      }
+      return true;
+    });
+
+    const ledger = getLedgerSnapshot();
+    resEl.innerHTML =
+      '<section class="tone-card table">' +
+      '<div class="pbom-pane-bar pbom-no-print">' +
+      '<div class="row wrap">' +
+      `<input class="tone-input" id="pbomCalcSearch" type="search" aria-label="筛选汇总物料" placeholder="筛物料编码 / 名称 / 库位" value="${esc(store.calcSearch)}">` +
+      `<button type="button" class="tone-btn" data-variant="secondary" data-calc-toggle-details aria-expanded="${store.showCalcDetails}" aria-controls="pbomCalcDetails">${
+        store.showCalcDetails
+          ? `收起计算明细 (${calcResult.details.length} 行)`
+          : `计算明细 (${calcResult.details.length} 行)`
+      }</button>` +
+      "</div>" +
+      '<div class="row wrap">' +
+      '<button type="button" class="tone-btn" data-variant="secondary" data-calc-print>打印发料单</button>' +
+      (ledger.canPick && onOpenPick
+        ? '<button type="button" class="tone-btn" data-variant="secondary" data-calc-go-pick>前往领料</button>'
+        : "") +
+      '<button type="button" class="tone-btn primary" data-variant="primary" data-calc-export-totals>导出汇总 CSV</button>' +
+      "</div></div>" +
+      '<div class="table-scroll"><table><thead><tr>' +
+      "<th>物料（编码 / 名称 / 规格）</th>" +
+      '<th class="center-col">单位</th>' +
+      '<th class="pbom-no-print">方式</th>' +
+      '<th class="num-col">应领总量</th>' +
+      '<th class="num-col pbom-no-print">理论 / 取整余量</th>' +
+      '<th class="num-col pbom-no-print">台账 / 可用</th>' +
+      '<th class="num-col pbom-no-print">预估缺口</th>' +
+      "<th>库位号</th>" +
+      '<th class="num-col pbom-no-print">来源</th>' +
+      '<th class="pbom-print-only">实发 / 已拣</th>' +
+      "</tr></thead><tbody>" +
+      (shownTotals.length
+        ? shownTotals
+            .map((t) => {
+              const exp = store.calcExpanded.has(t.key);
+              const ruleTag =
+                t.ruleKind === "mixed"
+                  ? tag("混合", "purple")
+                  : t.ruleKind === "box"
+                    ? tag("整箱", "green")
+                    : tag("直耗", "blue");
+              return (
+                `<tr data-calc-expand="${esc(t.key)}" tabindex="0">` +
+                `<td><div class="cell-primary"><b><span class="mono">${esc(t.code)}</span></b><small>${esc(t.name)}${t.spec ? " · " + esc(t.spec) : ""}</small></div></td>` +
+                `<td class="center-col muted">${esc(t.unit || "—")}</td>` +
+                `<td class="pbom-no-print">${ruleTag}</td>` +
+                `<td class="num-col"><b>${fmtNum(t.need)}</b></td>` +
+                `<td class="num-col pbom-no-print">${fmtNum(t.theo)}${
+                  t.roundExtra > 0
+                    ? `<small class="inv-delta-pos">余 +${fmtNum(t.roundExtra)}</small>`
+                    : ""
+                }</td>` +
+                `<td class="num-col pbom-no-print">${
+                  t.linked
+                    ? `${fmtNum(t.ledgerStock)}<small class="muted">可用 ${fmtNum(t.freeAvail)}</small>`
+                    : '<span class="muted">未建档</span>'
+                }</td>` +
+                `<td class="num-col pbom-no-print">${
+                  !t.linked
+                    ? '<span class="muted">—</span>'
+                    : t.shortage > 0
+                      ? `<span class="inv-delta-neg">缺 ${fmtNum(t.shortage)}</span>`
+                      : tag("充足", "green")
+                }</td>` +
+                `<td><small>${esc(t.bins.slice(0, 3).join("、") || "—")}</small></td>` +
+                `<td class="num-col pbom-no-print"><button type="button" class="tone-btn flat" data-variant="ghost">${exp ? "收起" : `${t.lines} 行`}</button></td>` +
+                `<td class="pbom-print-only">□ _____</td></tr>` +
+                (exp
+                  ? `<tr class="pbom-expand-row pbom-no-print"><td colspan="9"><div class="scroll"><table><thead><tr><th>项目</th><th>产品</th><th>计划量</th><th class="num-col">序</th><th>规则 / 公式</th><th>备注</th><th class="num-col">需求量</th></tr></thead><tbody>` +
+                    t.details
+                      .map(
+                        (d) =>
+                          `<tr><td>${esc(d.project)}</td><td>${esc(d.product_name)} <small class="mono">${esc(d.sku)}</small></td><td class="num-col">${fmtNum(d.planQty)}</td><td class="num-col muted">${d.seq || "—"}</td><td><span class="pbom-formula">${esc(d.formula)}</span></td><td>${esc(d.note || "—")}</td><td class="num-col"><b>${fmtNum(d.need)}</b></td></tr>`,
+                      )
+                      .join("") +
+                    "</tbody></table></div></td></tr>"
+                  : "")
+              );
+            })
+            .join("")
+        : '<tr><td colspan="9" class="empty">当前筛选下无物料</td></tr>') +
+      "</tbody></table></div></section>" +
+      (store.showCalcDetails
+        ? `<section id="pbomCalcDetails" class="tone-card table pbom-no-print">` +
+          `<div class="pbom-pane-bar"><h2>计算明细 · ${calcResult.details.length} 行</h2>` +
+          '<div class="row">' +
+          '<button type="button" class="tone-btn" data-variant="secondary" data-calc-export-details>导出明细 CSV</button>' +
+          '<button type="button" class="tone-btn flat" data-variant="ghost" data-calc-toggle-details>收起</button>' +
+          "</div></div>" +
+          '<div class="table-scroll"><table><thead><tr><th>项目</th><th>产品</th><th class="num-col">计划量</th><th class="num-col">序</th><th>子项编码</th><th>物料名称</th><th>规则 / 公式</th><th>备注</th><th class="num-col">需求量</th></tr></thead><tbody>' +
+          calcResult.details
+            .map(
+              (d) =>
+                `<tr><td>${esc(d.project)}</td><td>${esc(d.product_name)} <small class="mono">${esc(d.sku)}</small></td><td class="num-col">${fmtNum(d.planQty)}</td><td class="num-col muted">${d.seq || "—"}</td><td class="mono">${esc(d.component_sku)}</td><td>${esc(d.component_name)}</td><td>${tag(d.ruleLabel, d.rule === "per_box" ? "green" : "blue")} <span class="pbom-formula">${esc(d.formula)}</span></td><td>${esc(d.note || "—")}</td><td class="num-col"><b>${fmtNum(d.need)}</b>${d.unit ? " " + esc(d.unit) : ""}</td></tr>`,
+            )
+            .join("") +
+          "</tbody></table></div></section>"
+        : "");
+
+    const cSearch = resEl.querySelector("#pbomCalcSearch");
+    if (cSearch) {
+      let composing = false;
+      let tmr = null;
+      cSearch.addEventListener("compositionstart", () => {
+        composing = true;
+      });
+      cSearch.addEventListener("compositionend", () => {
+        composing = false;
+        store.calcSearch = cSearch.value;
+        patchCalcResults();
+      });
+      cSearch.addEventListener("input", () => {
+        if (composing) return;
+        clearTimeout(tmr);
+        tmr = setTimeout(() => {
+          store.calcSearch = cSearch.value;
+          patchCalcResults();
+        }, 150);
+      });
+    }
+  }
+
+  /* ================= 弹窗：编辑 / 新增 / 复制 BOM ================= */
+  function openEditor(mode, row = null, presetProd = null) {
     const isEdit = mode === "edit";
+    const isClone = mode === "clone";
+    const base = isEdit
+      ? row
+      : isClone
+        ? {
+            // Preserve component & denominator for multi-segment wire entry.
+            ...row,
+            id: undefined,
+            seq: (Number(row.seq) || 0) + 1,
+            note: "",
+          }
+        : presetProd
+          ? {
+              seq: presetProd.lines.length + 1,
+              project: presetProd.project,
+              customer_code: presetProd.customer_code,
+              sku: presetProd.sku,
+              product_name: presetProd.product_name,
+              site: presetProd.lines.find((l) => l.site)?.site || "",
+              component_sku: "",
+              component_name: "",
+              spec: "",
+              material_attr: "",
+              unit: "",
+              numerator: "",
+              denominator: 1,
+              note: "",
+            }
+          : {
+              seq: 1,
+              project: store.navProject || "",
+              customer_code: "",
+              sku: "",
+              product_name: "",
+              site: "",
+              component_sku: "",
+              component_name: "",
+              spec: "",
+              material_attr: "",
+              unit: "",
+              numerator: "",
+              denominator: 1,
+              note: "",
+            };
+
+    const initialMode = Number(base.denominator) > 1 ? "box" : "piece";
+    const compCatalog = getComponentCatalog();
+    const projectList = [...new Set(catalog.projects)];
+    const siteList = [...new Set([...sites, ...rows.map((r) => r.site)].filter(Boolean))];
+    const compOptions = [...compCatalog.values()]
+      .slice(0, 800)
+      .map((c) => `<option value="${esc(c.sku)}">${esc(c.name)}${c.spec ? " · " + esc(c.spec) : ""}</option>`)
+      .join("");
+
     const title = isEdit
       ? "编辑 BOM 明细"
-      : mode === "clone"
+      : isClone
         ? "复制新增 BOM 明细"
         : "新增 BOM 明细";
-    const v = {
-      seq: source.seq || "",
-      project: source.project || state.project || "",
-      customer_code: source.customer_code || "",
-      sku: source.sku || "",
-      product_name: source.product_name || "",
-      site: source.site || "",
-      component_sku: mode === "clone" ? "" : source.component_sku || "",
-      component_name: mode === "clone" ? "" : source.component_name || "",
-      spec: mode === "clone" ? "" : source.spec || "",
-      material_attr: source.material_attr || "外购",
-      unit: source.unit || "Pcs",
-      numerator:
-        mode === "clone"
-          ? ""
-          : source.numerator > 0
-            ? String(source.numerator)
-            : "",
-      denominator:
-        source.denominator > 0 ? String(source.denominator) : "1",
-      note: source.note || "",
-    };
-    const siteOptions = [...new Set([...sites, v.site].filter(Boolean))];
+
     const html =
-      notice(
-        "统一 BOM 规则：<strong>分母用量 &gt; 1</strong> 视为按整箱计算（分母 = 整箱数，分子 = 该箱材料用量，按 ⌈数量 ÷ 分母⌉ × 分子 计料）；<strong>分母用量 = 1</strong> 视为按件直耗。",
-      ) +
+      '<div class="stack" style="gap:14px">' +
+      '<div style="display:grid;gap:8px"><small class="muted"><strong>① 产品归属</strong></small>' +
       '<div class="pair">' +
-      field(
-        "项目",
-        "project",
-        "text",
-        v.project,
-        'list="pbomProjectsList" placeholder="例如：C10 / CDX706"',
-      ) +
-      optionalField("客户编码（可选）", "customer_code", "text", v.customer_code) +
-      "</div>" +
-      '<datalist id="pbomProjectsList">' +
-      catalog.projects
-        .map((p) => `<option value="${esc(p)}"></option>`)
-        .join("") +
-      "</datalist>" +
-      '<div class="pair">' +
-      field("产品编码", "sku", "text", v.sku, 'placeholder="例如：AA02-01FL101-02"') +
-      field("产品名称", "product_name", "text", v.product_name) +
+      field("项目 *", "project", "text", base.project, 'list="pbomProjectsList" placeholder="例如：C10 / CDX706"') +
+      optionalField("客户编码", "customer_code", "text", base.customer_code || "", 'placeholder="选填"') +
       "</div>" +
       '<div class="pair">' +
-      optionalField("序（可选）", "seq", "number", v.seq, 'min="0" step="1"') +
-      optionalField(
-        "默认仓库（可选）",
-        "site",
-        "text",
-        v.site,
-        'list="pbomSitesList" placeholder="例如：一厂 · 主仓"',
-      ) +
-      "</div>" +
-      '<datalist id="pbomSitesList">' +
-      siteOptions.map((p) => `<option value="${esc(p)}"></option>`).join("") +
-      "</datalist>" +
-      '<div class="pair">' +
-      optionalField(
-        "子项物料编码（可选）",
-        "component_sku",
-        "text",
-        v.component_sku,
-        'placeholder="留空则仅建产品档案"',
-      ) +
-      optionalField("物料名称（可选）", "component_name", "text", v.component_name) +
-      "</div>" +
-      optionalField("规格型号（可选）", "spec", "text", v.spec, 'maxlength="300"') +
-      '<div class="pair">' +
-      optionalField("物料属性", "material_attr", "text", v.material_attr, 'placeholder="外购 / 自制"') +
-      optionalField("单位", "unit", "text", v.unit, 'placeholder="Pcs / M / KG"') +
+      field("产品编码 (SKU) *", "sku", "text", base.sku, 'placeholder="例如：AA02-01FL101-02"') +
+      field("产品名称 *", "product_name", "text", base.product_name, 'placeholder="例如：总成名称"') +
       "</div>" +
       '<div class="pair">' +
-      optionalField(
-        "分子用量（每箱/每件用量）",
-        "numerator",
-        "number",
-        v.numerator,
-        'min="0" step="any" placeholder="0"',
-      ) +
-      field(
-        "分母用量（整箱数，直耗填 1）",
-        "denominator",
-        "number",
-        v.denominator,
-        'min="0.0001" step="any"',
-      ) +
+      optionalField("默认仓库", "site", "text", base.site || "", 'list="pbomSitesList" placeholder="选填"') +
+      optionalField("序号", "seq", "number", base.seq || 0, 'min="0" step="1"') +
+      "</div></div>" +
+      '<div style="display:grid;gap:8px"><small class="muted"><strong>② 子件物料信息</strong>（选已有编码自动带出名称/规格/单位）</small>' +
+      '<div class="pair">' +
+      optionalField("子项物料编码", "component_sku", "text", base.component_sku || "", 'list="pbomCompList" placeholder="搜或填物料编码"') +
+      optionalField("物料名称", "component_name", "text", base.component_name || "", 'placeholder="选编码自动填充"') +
       "</div>" +
-      optionalField("备注（可选）", "note", "text", v.note, 'maxlength="200"');
+      '<div class="pair">' +
+      optionalField("规格型号", "spec", "text", base.spec || "", 'placeholder="选填"') +
+      optionalField("单位", "unit", "text", base.unit || "", 'placeholder="Pcs / M / KG"') +
+      "</div>" +
+      '<div class="pair">' +
+      optionalField("物料属性", "material_attr", "text", base.material_attr || "", 'placeholder="如：外购 / 原料"') +
+      optionalField("备注（线号/裁线说明）", "note", "text", base.note || "", 'placeholder="多段电线建议填段号/长度"') +
+      "</div></div>" +
+      '<div style="display:grid;gap:8px"><small class="muted"><strong>③ 计料规则</strong></small>' +
+      '<div class="seg-control" id="pbomRuleSeg">' +
+      `<button type="button" class="tone-btn ${initialMode === "piece" ? "selected" : ""}" data-variant="ghost" data-rule-pick="piece">按件直耗（分母 = 1）</button>` +
+      `<button type="button" class="tone-btn ${initialMode === "box" ? "selected" : ""}" data-variant="ghost" data-rule-pick="box">按整箱包装规则（分母 > 1）</button>` +
+      "</div>" +
+      '<div class="pair">' +
+      `<label class="tone-field"><span id="pbomNumLabel">${initialMode === "box" ? "每箱耗用数量（分子）" : "单件耗用数量（分子）"}</span><input class="tone-input" name="numerator" type="number" min="0" step="any" value="${esc(base.numerator === "" ? "" : base.numerator)}"></label>` +
+      `<label class="tone-field"><span id="pbomDenLabel">${initialMode === "box" ? "每箱装产品数（分母 > 1）" : "分母用量（直耗固定为 1）"}</span><input class="tone-input" name="denominator" type="number" min="0.0001" step="any" value="${esc(base.denominator || 1)}" ${initialMode === "piece" ? "readonly" : ""}></label>` +
+      "</div>" +
+      '<div class="pbom-preview" id="pbomRulePreview"></div>' +
+      "</div>" +
+      `<datalist id="pbomProjectsList">${projectList.map((p) => `<option value="${esc(p)}"></option>`).join("")}</datalist>` +
+      `<datalist id="pbomSitesList">${siteList.map((st) => `<option value="${esc(st)}"></option>`).join("")}</datalist>` +
+      `<datalist id="pbomCompList">${compOptions}</datalist>` +
+      "</div>";
 
     show(
       title,
       html,
       async (data) => {
-        const normalized = normalizeProductBomRow({
+        const cleanData = {
           ...data,
-          seq: Number.isNaN(data.seq) ? 0 : data.seq,
-          numerator: Number.isNaN(data.numerator) ? 0 : data.numerator,
-          denominator: Number.isNaN(data.denominator) ? 1 : data.denominator,
-        });
+          seq: Number.isFinite(data.seq) ? data.seq : 0,
+          numerator: Number.isFinite(data.numerator) ? data.numerator : 0,
+          denominator: Number.isFinite(data.denominator) ? data.denominator : 1,
+        };
+        const payload = normalizeProductBomRow(cleanData);
         if (isEdit) {
-          const res = await api.update(source.id, normalized);
+          const res = await api.update(row.id, payload);
           applyLocal("update", res.row);
           if (toast) toast("已更新 BOM 明细");
         } else {
-          const res = await api.create(normalized);
+          const res = await api.create(payload);
           applyLocal("create", res.row);
           if (toast) toast("已新增 BOM 明细");
         }
@@ -257,22 +1626,97 @@ export function mountProductBom(
       },
       isEdit ? "保存修改" : "确认新增",
     );
+
+    let curMode = initialMode;
+    const compInp = dialog.querySelector('[name="component_sku"]');
+    const nameInp = dialog.querySelector('[name="component_name"]');
+    const specInp = dialog.querySelector('[name="spec"]');
+    const unitInp = dialog.querySelector('[name="unit"]');
+    const numInp = dialog.querySelector('[name="numerator"]');
+    const denInp = dialog.querySelector('[name="denominator"]');
+    const numLbl = dialog.querySelector("#pbomNumLabel");
+    const denLbl = dialog.querySelector("#pbomDenLabel");
+    const prevEl = dialog.querySelector("#pbomRulePreview");
+
+    const updatePreview = () => {
+      const n = Number(numInp.value);
+      const d = Number(denInp.value);
+      const u = unitInp.value.trim();
+      if (!Number.isFinite(n) || n < 0 || !Number.isFinite(d) || d <= 0) {
+        prevEl.className = "pbom-preview warn";
+        prevEl.textContent = "请输入有效的分子（≥0）和分母（>0）数值。";
+        return;
+      }
+      if (d > 1) {
+        const samples = [1, 50, 100, 200]
+          .map((q) => {
+            const boxes = ceilSafe(q / d);
+            return `${q}件→${boxes}箱(${fmtNum(round4(boxes * n))}${u})`;
+          })
+          .join(" ｜ ");
+        const maybeSwapped = n > d;
+        prevEl.className = "pbom-preview" + (maybeSwapped ? " warn" : "");
+        prevEl.innerHTML =
+          `试算（按整箱向上取整）：${esc(samples)}` +
+          (maybeSwapped
+            ? "<br><strong>⚠️ 提醒：当前分子大于分母，请确认是否将“每箱装产品数（分母）”与“每箱用量（分子）”填反。</strong>"
+            : "");
+      } else {
+        const samples = [1, 50, 100]
+          .map((q) => `${q}件→${fmtNum(round4(q * n))}${u}`)
+          .join(" ｜ ");
+        prevEl.className = "pbom-preview";
+        prevEl.textContent = `试算（按件直耗）：${samples}`;
+      }
+    };
+
+    dialog.querySelectorAll("[data-rule-pick]").forEach((b) => {
+      b.onclick = () => {
+        curMode = b.dataset.rulePick;
+        dialog.querySelectorAll("[data-rule-pick]").forEach((x) =>
+          x.classList.toggle("selected", x === b),
+        );
+        if (curMode === "box") {
+          numLbl.textContent = "每箱耗用数量（分子）";
+          denLbl.textContent = "每箱装产品数（分母 > 1）";
+          denInp.readOnly = false;
+          if (Number(denInp.value) <= 1) denInp.value = "72";
+        } else {
+          numLbl.textContent = "单件耗用数量（分子）";
+          denLbl.textContent = "分母用量（直耗固定为 1）";
+          denInp.value = "1";
+          denInp.readOnly = true;
+        }
+        updatePreview();
+      };
+    });
+
+    compInp?.addEventListener("change", () => {
+      const hit = compCatalog.get(compInp.value.trim().toUpperCase());
+      if (hit) {
+        if (!nameInp.value.trim()) nameInp.value = hit.name;
+        if (!specInp.value.trim()) specInp.value = hit.spec;
+        if (!unitInp.value.trim()) unitInp.value = hit.unit;
+      }
+      updatePreview();
+    });
+    numInp?.addEventListener("input", updatePreview);
+    denInp?.addEventListener("input", updatePreview);
+    unitInp?.addEventListener("input", updatePreview);
+    updatePreview();
+    if (isClone) numInp?.focus();
   }
 
   function confirmDelete(row) {
     show(
       "删除 BOM 明细",
       notice(
-        `确定删除「${esc(row.project)} · ${esc(row.product_name)}（${esc(row.sku)}）」` +
-          (row.component_sku
-            ? `的子项「${esc(row.component_sku)} ${esc(row.component_name)}」`
-            : "的产品建档行") +
-          "吗？",
+        `确认删除 <strong>${esc(row.project)} · ${esc(row.product_name)}</strong> 的子件 <strong>${esc(row.component_sku || "（空子件）")} ${esc(row.component_name || "")}</strong>？`,
       ),
       async () => {
         await api.remove(row.id);
         applyLocal("delete", row.id);
-        if (toast) toast("已删除 BOM 记录");
+        if (toast) toast("已删除 BOM 明细");
         closeDialog();
       },
       "确认删除",
@@ -282,386 +1726,392 @@ export function mountProductBom(
   function confirmBatchDelete() {
     const ids = [...selectedIds];
     if (!ids.length) return;
+    const selRows = rows.filter((r) => selectedIds.has(r.id));
+    const prods = [...new Set(selRows.map((r) => `${r.project}/${r.product_name}`))].slice(0, 5);
     show(
       "批量删除 BOM 明细",
-      notice(`确定删除已勾选的 ${ids.length} 条记录吗？此操作不可撤销。`),
+      notice(
+        `确认删除已勾选的 <strong>${ids.length}</strong> 条明细？<br>涉及产品：${esc(prods.join("、"))}${selRows.length > prods.length ? " 等" : ""}`,
+      ),
       async () => {
-        await api.batchDelete(ids);
+        const res = await api.batchDelete(ids);
         applyLocal("batchDelete", ids);
-        if (toast) toast(`已删除 ${ids.length} 条记录`);
+        if (toast) toast(`已批量删除 ${res?.deleted ?? ids.length} 条记录`);
         closeDialog();
       },
       "确认批量删除",
     );
   }
 
-  function csvCell(v) {
-    const s = String(v ?? "");
-    return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+  function openPastePlansModal() {
+    show(
+      "批量粘贴排产计划",
+      notice("每行一条，支持从 Excel 复制两列：<strong>产品编码（或客户编码）</strong> + Tab/逗号/空格 + <strong>计划数量（正整数）</strong>。") +
+        '<label class="tone-field">粘贴内容<textarea class="tone-input" name="raw" rows="8" placeholder="AA02-01FL101-02\t400\nAF06-C126002-01\t180"></textarea></label>',
+      async ({ raw }) => {
+        const lines = String(raw || "")
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (!lines.length) throw Error("请先粘贴至少一行排产数据");
+        const skuLookup = new Map();
+        for (const pr of catalog.products) {
+          if (pr.sku) skuLookup.set(pr.sku.toUpperCase(), pr.key);
+          if (pr.customer_code) skuLookup.set(pr.customer_code.toUpperCase(), pr.key);
+        }
+        const added = [];
+        const skipped = [];
+        for (const line of lines) {
+          const [code, qtyStr] = line.split(/[\t,，\s]+/);
+          const key = skuLookup.get((code || "").toUpperCase());
+          const q = Number(qtyStr);
+          if (!key || !Number.isInteger(q) || q <= 0) {
+            skipped.push(line);
+            continue;
+          }
+          added.push({ key, qty: String(q) });
+        }
+        if (!added.length) throw Error("未能识别出有效的编码和正整数数量");
+        store.plans = [
+          ...store.plans.filter((p) => p.key),
+          ...added,
+        ];
+        saveDraftPlans(store.plans);
+        closeDialog();
+        patchPlanList();
+        patchCalcResults();
+        if (toast)
+          toast(
+            `已导入 ${added.length} 条计划` +
+              (skipped.length ? `，忽略 ${skipped.length} 行未匹配` : ""),
+          );
+      },
+      "解析并加入",
+    );
   }
 
-  function exportCsv(filename, headers, dataRows) {
-    const lines = [headers, ...dataRows]
-      .map((r) => r.map(csvCell).join(","))
-      .join("\r\n");
-    if (download) download(filename, "\uFEFF" + lines, "text/csv;charset=utf-8");
-  }
-
-  function renderCalcTab() {
-    const activePlans = state.plans.filter((p) => p.key && Number(p.qty) > 0);
-    let calcResult = { totals: [], details: [] };
-    let calcErr = "";
-    if (activePlans.length) {
-      try {
-        calcResult = calculateUnifiedBom(
-          catalog,
-          activePlans.map((p) => ({ key: p.key, qty: Math.floor(Number(p.qty)) })),
+  function importFromProductionPlans() {
+    const { plans } = getLedgerSnapshot();
+    const active = plans.filter((p) => (p.left ?? p.qty - p.done) > 0);
+    if (!active.length) {
+      if (toast) toast("当前没有未完工的生产计划");
+      return;
+    }
+    const added = [];
+    for (const p of active) {
+      let matched = null;
+      if (p.sku) {
+        matched = catalog.products.find(
+          (pr) =>
+            pr.sku.toUpperCase() === p.sku.toUpperCase() &&
+            (!p.project || pr.project === p.project),
         );
-      } catch (e) {
-        calcErr = e.message;
+      }
+      if (!matched && p.productName) {
+        matched = catalog.products.find((pr) => pr.product_name === p.productName);
+      }
+      if (matched) {
+        added.push({
+          key: matched.key,
+          qty: String(Math.floor(p.left ?? p.qty - p.done)),
+        });
       }
     }
-    const planRowsHtml = state.plans
-      .map((p, idx) => {
-        const proj = p.project || "";
-        const prodList = proj ? catalog.byProject.get(proj) || [] : [];
-        return (
-          "<tr>" +
-          `<td><select class="tone-input" data-calc-proj="${idx}">${opt("", "选择项目", proj)}${catalog.projects.map((pr) => opt(pr, pr, proj)).join("")}</select></td>` +
-          `<td><select class="tone-input" data-calc-prod="${idx}">${opt("", proj ? "选择产品" : "请先选项目", p.key)}${prodList
-            .map((pr) =>
-              opt(
-                pr.key,
-                pr.product_name +
-                  " · " +
-                  pr.sku +
-                  (pr.customer_code ? `（${pr.customer_code}）` : ""),
-                p.key,
-              ),
-            )
-            .join("")}</select></td>` +
-          `<td><input class="tone-input" type="number" min="0" step="1" data-calc-qty="${idx}" placeholder="计划数量" value="${esc(p.qty)}"></td>` +
-          `<td>${state.plans.length > 1 ? btn("移除", "pbomPlanDel:" + idx, "flat") : ""}</td>` +
-          "</tr>"
+    if (!added.length) {
+      if (toast) toast("未找到与当前生产计划匹配的 BOM 产品");
+      return;
+    }
+    store.plans = [...store.plans.filter((p) => p.key), ...added];
+    saveDraftPlans(store.plans);
+    patchPlanList();
+    patchCalcResults();
+    if (toast) toast(`已从生产计划导入 ${added.length} 条排产`);
+  }
+
+  /* ================= 单一事件委托 ================= */
+  shell.addEventListener("change", (e) => {
+    const selCb = e.target.closest("[data-pbom-sel]");
+    if (selCb) {
+      const id = Number(selCb.dataset.pbomSel);
+      if (selCb.checked) selectedIds.add(id);
+      else selectedIds.delete(id);
+      patchBulkBar(shell.querySelector('[data-slot="detail-bulk"]'));
+      patchBulkBar(shell.querySelector('[data-slot="flat-bulk"]'));
+    }
+  });
+
+  shell.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && selectedIds.size) {
+      selectedIds.clear();
+      patchActiveTab();
+      return;
+    }
+    const tabBtn = e.target.closest("[data-pbom-tab]");
+    if (tabBtn && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      e.preventDefault();
+      const order = ["bom", "flat", "calc"];
+      const idx = order.indexOf(store.tab);
+      const next = order[(idx + (e.key === "ArrowRight" ? 1 : -1) + order.length) % order.length];
+      store.tab = next;
+      patchActiveTab();
+      shell.querySelector(`[data-pbom-tab="${next}"]`)?.focus();
+    }
+  });
+
+  shell.addEventListener("click", (e) => {
+    const t = e.target;
+    const tabBtn = t.closest("[data-pbom-tab]");
+    if (tabBtn) {
+      store.tab = tabBtn.dataset.pbomTab;
+      patchActiveTab();
+      return;
+    }
+    const subBtn = t.closest("[data-pbom-sub]");
+    if (subBtn) {
+      store.subView = subBtn.dataset.pbomSub;
+      mountFlatAndWhere(shell.querySelector('[data-slot="panel-flat"]'));
+      return;
+    }
+    if (t.closest("[data-pbom-reload]")) {
+      reload(true);
+      return;
+    }
+    if (t.closest("[data-pbom-back]")) {
+      onBack?.();
+      return;
+    }
+    const quick = t.closest("[data-pbom-quick]");
+    if (quick) {
+      store.tab = "flat";
+      store.subView = "flat";
+      store.flatMode = quick.dataset.pbomQuick;
+      store.flatPage = 1;
+      patchActiveTab();
+      return;
+    }
+    const pt = t.closest("[data-pbom-proj-toggle]");
+    if (pt) {
+      const p = pt.dataset.pbomProjToggle;
+      if (store.collapsedProjects.has(p)) store.collapsedProjects.delete(p);
+      else store.collapsedProjects.add(p);
+      patchBomNav();
+      return;
+    }
+    const prodBtn = t.closest("[data-pbom-prod]");
+    if (prodBtn) {
+      store.selectedProductKey = prodBtn.dataset.pbomProd;
+      store.detailSearch = "";
+      store.detailMode = "";
+      shell.querySelectorAll("[data-pbom-prod]").forEach((el) =>
+        el.classList.toggle("is-active", el === prodBtn),
+      );
+      patchBomDetail();
+      return;
+    }
+    if (t.closest("[data-pbom-add]")) {
+      openEditor("create");
+      return;
+    }
+    const addFor = t.closest("[data-pbom-add-for-prod]");
+    if (addFor) {
+      openEditor("create", null, catalog.byKey.get(addFor.dataset.pbomAddForProd));
+      return;
+    }
+    const addToCalc = t.closest("[data-pbom-add-to-calc]");
+    if (addToCalc) {
+      const k = addToCalc.dataset.pbomAddToCalc;
+      if (!store.plans.some((p) => p.key === k)) {
+        const emptyIdx = store.plans.findIndex((p) => !p.key);
+        if (emptyIdx >= 0) store.plans[emptyIdx].key = k;
+        else store.plans.push({ key: k, qty: "" });
+        saveDraftPlans(store.plans);
+      }
+      store.tab = "calc";
+      patchActiveTab();
+      if (toast) toast("已加入配料计算，请输入数量");
+      return;
+    }
+    const expProd = t.closest("[data-pbom-export-prod]");
+    if (expProd) {
+      const prod = catalog.byKey.get(expProd.dataset.pbomExportProd);
+      if (prod) {
+        exportCsv(
+          `BOM_${prod.sku}.csv`,
+          ["序", "项目", "客户编码", "产品编码", "产品名称", "子项编码", "物料名称", "规格型号", "单位", "分子", "分母", "计料方式", "备注"],
+          prod.lines.map((r) => [
+            r.seq,
+            r.project,
+            r.customer_code,
+            r.sku,
+            r.product_name,
+            r.component_sku,
+            r.component_name,
+            r.spec,
+            r.unit,
+            r.numerator,
+            r.denominator,
+            inferBomRule(r).label,
+            r.note,
+          ]),
         );
-      })
-      .join("");
-
-    return (
-      '<section class="tone-card box stack">' +
-      '<div class="between wrap"><h2>BOM 用料计算</h2>' +
-      '<div class="row wrap">' +
-      btn("＋ 添加计划行", "pbomPlanAdd", "") +
-      (calcResult.totals.length
-        ? btn("导出汇总 CSV", "pbomExportTotals", "")
-        : "") +
-      "</div></div>" +
-      notice(
-        "按统一 BOM 自动计算：<strong>分母 &gt; 1</strong> 按整箱向上取整（⌈数量 ÷ 分母⌉ × 分子），<strong>分母 = 1</strong> 按件折算；同产品多行相同子件（如多段电线）自动合并汇总。",
-      ) +
-      '<div class="scroll"><table><thead><tr><th>项目</th><th>产品（名称 · 编码）</th><th>计划数量</th><th></th></tr></thead><tbody>' +
-      planRowsHtml +
-      "</tbody></table></div>" +
-      (calcErr ? notice(esc(calcErr)) : "") +
-      "</section>" +
-      (calcResult.totals.length
-        ? `<section class="tone-card box stack"><div class="between wrap"><h2>汇总需求 · ${calcResult.totals.length} 项物料</h2>` +
-          `<button type="button" data-a="pbomToggleDetails" aria-expanded="${state.showCalcDetails}" aria-controls="pbomCalcDetails" class="tone-btn" data-variant="secondary">${
-            state.showCalcDetails
-              ? `收起计算明细 (${calcResult.details.length} 行)`
-              : `计算明细 (${calcResult.details.length} 行)`
-          }</button>` +
-          "</div>" +
-          '<div class="scroll"><table><thead><tr><th>子项物料编码</th><th>物料名称</th><th>规格型号</th><th>单位</th><th>总需求量</th><th>涉及项目</th><th>明细行数</th></tr></thead><tbody>' +
-          calcResult.totals
-            .map(
-              (t) =>
-                `<tr><td>${esc(t.code)}</td><td>${esc(t.name)}</td><td>${esc(t.spec || "—")}</td><td>${esc(t.unit || "—")}</td><td><strong>${esc(fmtNum(t.need))}</strong></td><td>${esc(t.projects.join("、"))}</td><td>${t.lines}</td></tr>`,
-            )
-            .join("") +
-          "</tbody></table></div></section>" +
-          (state.showCalcDetails
-            ? `<section id="pbomCalcDetails" class="tone-card box stack"><div class="between wrap"><h2>计算明细 · ${calcResult.details.length} 行</h2>` +
-              `<div class="row wrap">${btn("导出明细 CSV", "pbomExportDetails", "")}${btn("收起", "pbomToggleDetails", "flat")}</div></div>` +
-              '<div class="scroll"><table><thead><tr><th>项目</th><th>产品</th><th>计划量</th><th>子项编码</th><th>物料名称</th><th>分子 / 分母</th><th>计料方式</th><th>公式</th><th>需求量</th></tr></thead><tbody>' +
-              calcResult.details
-                .map(
-                  (d) =>
-                    `<tr><td>${esc(d.project)}</td><td>${esc(d.product_name)} <small>${esc(d.sku)}</small></td><td>${fmtNum(d.planQty)}</td><td>${esc(d.component_sku)}</td><td>${esc(d.component_name)}</td><td>${fmtNum(d.numerator)} / ${fmtNum(d.denominator)}</td><td>${tag(d.ruleLabel, d.rule === "per_box" ? "green" : "blue")}</td><td><small>${esc(d.formula)}</small></td><td><strong>${esc(fmtNum(d.need))}</strong>${d.unit ? " " + esc(d.unit) : ""}</td></tr>`,
-                )
-                .join("") +
-              "</tbody></table></div></section>"
-            : "")
-        : "")
-    );
-  }
-
-  function renderBomTab(slice, filtered, totalPages) {
-    const allOnPageSelected =
-      slice.length > 0 && slice.every((r) => selectedIds.has(r.id));
-    return (
-      '<section class="tone-card box stack">' +
-      '<div class="between wrap">' +
-      '<div class="row wrap">' +
-      `<input class="tone-input" id="pbomSearch" type="search" placeholder="搜索项目 / 产品 / 编码 / 子件 / 规格" value="${esc(state.search)}">` +
-      `<select class="tone-input" id="pbomProject" aria-label="筛选项目">${opt("", "全部项目", state.project)}${catalog.projects.map((p) => opt(p, p, state.project)).join("")}</select>` +
-      `<select class="tone-input" id="pbomMode" aria-label="计料方式">${opt("", "全部计料方式", state.mode)}${opt("box", "按整箱（分母>1）", state.mode)}${opt("piece", "按件折算（分母=1）", state.mode)}</select>` +
-      "</div>" +
-      '<div class="row wrap">' +
-      (canEdit && selectedIds.size
-        ? btn(`批量删除 (${selectedIds.size})`, "pbomBatchDel", "")
-        : "") +
-      (canEdit ? btn("＋ 新增 BOM", "pbomAdd", "primary") : "") +
-      "</div></div>" +
-      (slice.length
-        ? '<div class="scroll"><table><thead><tr>' +
-          (canEdit
-            ? `<th><input type="checkbox" id="pbomCheckAll" aria-label="全选当前页" ${allOnPageSelected ? "checked" : ""}></th>`
-            : "") +
-          "<th>序</th><th>项目</th><th>客户编码</th><th>产品编码</th><th>产品名称</th><th>子项物料编码</th><th>物料名称</th><th>规格型号</th><th>单位</th><th>分子</th><th>分母</th><th>计料方式</th>" +
-          (canEdit ? "<th>操作</th>" : "") +
-          "</tr></thead><tbody>" +
-          slice
-            .map((r) => {
-              const rule = inferBomRule(r);
-              return (
-                "<tr>" +
-                (canEdit
-                  ? `<td><input type="checkbox" data-pbom-sel="${r.id}" ${selectedIds.has(r.id) ? "checked" : ""}></td>`
-                  : "") +
-                `<td>${r.seq || "—"}</td>` +
-                `<td>${esc(r.project)}</td>` +
-                `<td>${esc(r.customer_code || "—")}</td>` +
-                `<td>${esc(r.sku)}</td>` +
-                `<td>${esc(r.product_name)}</td>` +
-                `<td>${r.component_sku ? esc(r.component_sku) : tag("待补子件", "orange")}</td>` +
-                `<td>${esc(r.component_name || "—")}</td>` +
-                `<td><small>${esc(r.spec || "—")}</small></td>` +
-                `<td>${esc(r.unit || "—")}</td>` +
-                `<td>${fmtNum(r.numerator)}</td>` +
-                `<td>${fmtNum(r.denominator)}</td>` +
-                `<td>${tag(rule.label, rule.mode === "per_box" ? "green" : rule.mode === "zero" ? "purple" : "blue")}</td>` +
-                (canEdit
-                  ? `<td class="row nowrap">${btn("编辑", "pbomEdit:" + r.id, "flat")}${btn("复制", "pbomClone:" + r.id, "flat")}${btn("删除", "pbomDel:" + r.id, "flat")}</td>`
-                  : "") +
-                "</tr>"
-              );
-            })
-            .join("") +
-          "</tbody></table></div>"
-        : notice(
-            rows.length
-              ? "当前筛选条件下暂无记录。"
-              : canEdit
-                ? "BOM 数据库为空，点击右上角「＋ 新增 BOM」添加。"
-                : "BOM 数据库为空，请联系技术岗或管理员维护。",
-          )) +
-      `<div class="between"><span class="muted">共 ${filtered.length} 条记录（第 ${state.page} / ${totalPages} 页）</span>` +
-      (totalPages > 1
-        ? '<div class="row">' +
-          (state.page > 1 ? btn("上一页", "pbomPrev", "") : "") +
-          (state.page < totalPages ? btn("下一页", "pbomNext", "") : "") +
-          "</div>"
-        : "") +
-      "</div></section>"
-    );
-  }
-
-  function draw() {
-    if (!isAlive()) return;
-    const filtered = getFiltered();
-    const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-    if (state.page > totalPages) state.page = totalPages;
-    const start = (state.page - 1) * PAGE_SIZE;
-    const slice = filtered.slice(start, start + PAGE_SIZE);
-    const boxCount = rows.filter((r) => r.denominator > 1).length;
-    const compCount = new Set(
-      rows.filter((r) => r.component_sku).map((r) => r.component_sku.toUpperCase()),
-    ).size;
-
-    let bodyHtml = "";
-    if (loading) {
-      bodyHtml = `<section class="tone-card box">${notice("正在从数据库加载统一 BOM 表…")}</section>`;
-    } else if (loadError) {
-      bodyHtml =
-        `<section class="tone-card box stack">${notice(esc(loadError))}` +
-        `<div class="row">${btn("重试", "pbomReload", "")}${onBack ? btn("返回", "pbomBack", "") : ""}</div></section>`;
-    } else {
-      bodyHtml =
-        '<div class="between wrap" style="margin-bottom:12px">' +
-        '<div class="row wrap">' +
-        `<button type="button" role="tab" aria-selected="${state.tab === "bom"}" data-a="pbomTab:bom" class="tone-btn ${state.tab === "bom" ? "selected" : ""}" data-variant="ghost">BOM 明细</button>` +
-        `<button type="button" role="tab" aria-selected="${state.tab === "calc"}" data-a="pbomTab:calc" class="tone-btn ${state.tab === "calc" ? "selected" : ""}" data-variant="ghost">用料计算</button>` +
-        tag(`项目 ${catalog.projects.length}`, "blue") +
-        tag(`产品 ${catalog.products.length}`, "green") +
-        tag(`物料 ${compCount}`, "purple") +
-        tag(`按箱 ${boxCount}`, "orange") +
-        "</div>" +
-        '<div class="row wrap">' +
-        (onBack ? btn("返回生产计划", "pbomBack", "") : "") +
-        btn("刷新", "pbomReload", "") +
-        "</div></div>" +
-        (state.tab === "calc"
-          ? renderCalcTab()
-          : renderBomTab(slice, filtered, totalPages));
+      }
+      return;
     }
-
-    root.innerHTML = bodyHtml;
-
-    const searchInput = root.querySelector("#pbomSearch");
-    if (searchInput) {
-      searchInput.oninput = () => {
-        state.search = searchInput.value;
-        state.page = 1;
-        draw();
-        const next = root.querySelector("#pbomSearch");
-        if (next) {
-          next.focus();
-          next.setSelectionRange(next.value.length, next.value.length);
+    const editBtn = t.closest("[data-pbom-edit]");
+    if (editBtn) {
+      const row = rows.find((r) => r.id === Number(editBtn.dataset.pbomEdit));
+      if (row) openEditor("edit", row);
+      return;
+    }
+    const cloneBtn = t.closest("[data-pbom-clone]");
+    if (cloneBtn) {
+      const row = rows.find((r) => r.id === Number(cloneBtn.dataset.pbomClone));
+      if (row) openEditor("clone", row);
+      return;
+    }
+    const delBtn = t.closest("[data-pbom-del]");
+    if (delBtn) {
+      const row = rows.find((r) => r.id === Number(delBtn.dataset.pbomDel));
+      if (row) confirmDelete(row);
+      return;
+    }
+    if (t.closest("[data-pbom-clear-sel]")) {
+      selectedIds.clear();
+      patchActiveTab();
+      return;
+    }
+    if (t.closest("[data-pbom-batch-del]")) {
+      confirmBatchDelete();
+      return;
+    }
+    // Calc actions
+    if (t.closest("[data-calc-add]")) {
+      store.plans.push({ key: "", qty: "" });
+      saveDraftPlans(store.plans);
+      patchPlanList();
+      return;
+    }
+    const calcDel = t.closest("[data-calc-del]");
+    if (calcDel) {
+      store.plans.splice(Number(calcDel.dataset.calcDel), 1);
+      if (!store.plans.length) store.plans = [{ key: "", qty: "" }];
+      saveDraftPlans(store.plans);
+      patchPlanList();
+      patchCalcResults();
+      return;
+    }
+    if (t.closest("[data-calc-clear]")) {
+      store.plans = [{ key: "", qty: "" }];
+      store.calcExpanded.clear();
+      store.showCalcDetails = false;
+      saveDraftPlans(store.plans);
+      patchPlanList();
+      patchCalcResults();
+      return;
+    }
+    if (t.closest("[data-calc-paste]")) {
+      openPastePlansModal();
+      return;
+    }
+    if (t.closest("[data-calc-import-plans]")) {
+      importFromProductionPlans();
+      return;
+    }
+    const vb = t.closest("[data-calc-view-bom]");
+    if (vb) {
+      store.selectedProductKey = vb.dataset.calcViewBom;
+      store.tab = "bom";
+      patchActiveTab();
+      return;
+    }
+    const cf = t.closest("[data-calc-filter]");
+    if (cf) {
+      store.calcFilter = cf.dataset.calcFilter;
+      patchCalcResults();
+      return;
+    }
+    if (t.closest("[data-calc-toggle-details]")) {
+      store.showCalcDetails = !store.showCalcDetails;
+      patchCalcResults();
+      if (store.showCalcDetails) {
+        shell
+          .querySelector("#pbomCalcDetails")
+          ?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+      }
+      return;
+    }
+    if (t.closest("[data-calc-print]")) {
+      window.print();
+      return;
+    }
+    if (t.closest("[data-calc-go-pick]")) {
+      onOpenPick?.();
+      return;
+    }
+    const expRow = t.closest("[data-calc-expand]");
+    if (expRow && !t.closest("a,input")) {
+      const k = expRow.dataset.calcExpand;
+      if (store.calcExpanded.has(k)) store.calcExpanded.delete(k);
+      else store.calcExpanded.add(k);
+      patchCalcResults();
+      return;
+    }
+    if (t.closest("[data-calc-export-totals]") || t.closest("[data-calc-export-details]")) {
+      try {
+        const { activePlans } = getActiveCalcPayload();
+        const res = calculateUnifiedBom(catalog, activePlans);
+        if (t.closest("[data-calc-export-totals]")) {
+          const enriched = enrichTotalsWithInventory(res);
+          exportCsv(
+            "BOM配料汇总单.csv",
+            ["子项物料编码", "物料名称", "规格型号", "单位", "应领总量", "理论净耗", "取整余量", "当前台账", "未分配可用", "预估缺口", "库位号", "涉及项目", "明细行数", "实发数量", "复核签名"],
+            enriched.map((x) => [
+              x.code,
+              x.name,
+              x.spec,
+              x.unit,
+              x.need,
+              x.theo,
+              x.roundExtra,
+              x.ledgerStock ?? "",
+              x.freeAvail ?? "",
+              x.shortage ?? "",
+              x.bins.join(" / "),
+              x.projects.join(" / "),
+              x.lines,
+              "",
+              "",
+            ]),
+          );
+        } else {
+          exportCsv(
+            "BOM用料明细.csv",
+            ["项目", "客户编码", "产品编码", "产品名称", "计划量", "序", "子项编码", "物料名称", "规格型号", "单位", "分子", "分母", "计料方式", "公式", "备注", "需求量"],
+            res.details.map((d) => [
+              d.project,
+              d.customer_code,
+              d.sku,
+              d.product_name,
+              d.planQty,
+              d.seq,
+              d.component_sku,
+              d.component_name,
+              d.spec,
+              d.unit,
+              d.numerator,
+              d.denominator,
+              d.ruleLabel,
+              d.formula,
+              d.note,
+              d.need,
+            ]),
+          );
         }
-      };
+      } catch (err) {
+        if (toast) toast("导出失败：" + (err?.message || "请检查输入数量"));
+      }
     }
-    const projectSel = root.querySelector("#pbomProject");
-    if (projectSel) {
-      projectSel.onchange = () => {
-        state.project = projectSel.value;
-        state.page = 1;
-        draw();
-      };
-    }
-    const modeSel = root.querySelector("#pbomMode");
-    if (modeSel) {
-      modeSel.onchange = () => {
-        state.mode = modeSel.value;
-        state.page = 1;
-        draw();
-      };
-    }
-    const checkAll = root.querySelector("#pbomCheckAll");
-    if (checkAll) {
-      checkAll.onchange = () => {
-        for (const r of slice) {
-          if (checkAll.checked) selectedIds.add(r.id);
-          else selectedIds.delete(r.id);
-        }
-        draw();
-      };
-    }
-    root.querySelectorAll("[data-pbom-sel]").forEach((cb) => {
-      cb.onchange = () => {
-        const id = Number(cb.dataset.pbomSel);
-        if (cb.checked) selectedIds.add(id);
-        else selectedIds.delete(id);
-        draw();
-      };
-    });
-    root.querySelectorAll("[data-calc-proj]").forEach((sel) => {
-      sel.onchange = () => {
-        const idx = Number(sel.dataset.calcProj);
-        state.plans[idx].project = sel.value;
-        state.plans[idx].key = "";
-        draw();
-      };
-    });
-    root.querySelectorAll("[data-calc-prod]").forEach((sel) => {
-      sel.onchange = () => {
-        const idx = Number(sel.dataset.calcProd);
-        state.plans[idx].key = sel.value;
-        draw();
-      };
-    });
-    root.querySelectorAll("[data-calc-qty]").forEach((inp) => {
-      inp.onchange = () => {
-        const idx = Number(inp.dataset.calcQty);
-        state.plans[idx].qty = inp.value;
-        draw();
-      };
-    });
-    root.querySelectorAll("[data-a]").forEach((el) => {
-      el.onclick = () => {
-        const a = el.dataset.a;
-        if (a === "pbomReload") reload(true);
-        else if (a === "pbomBack" && onBack) onBack();
-        else if (a === "pbomAdd") openEditor("create");
-        else if (a === "pbomBatchDel") confirmBatchDelete();
-        else if (a.startsWith("pbomTab:")) {
-          state.tab = a.slice(8);
-          draw();
-        } else if (a === "pbomPlanAdd") {
-          state.plans.push({ project: "", key: "", qty: "" });
-          draw();
-        } else if (a.startsWith("pbomPlanDel:")) {
-          state.plans.splice(Number(a.slice(12)), 1);
-          draw();
-        } else if (a === "pbomToggleDetails") {
-          state.showCalcDetails = !state.showCalcDetails;
-          draw();
-          if (state.showCalcDetails) {
-            root
-              .querySelector("#pbomCalcDetails")
-              ?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
-          }
-        } else if (a === "pbomExportTotals" || a === "pbomExportDetails") {
-          const activePlans = state.plans
-            .filter((p) => p.key && Number(p.qty) > 0)
-            .map((p) => ({ key: p.key, qty: Math.floor(Number(p.qty)) }));
-          const res = calculateUnifiedBom(catalog, activePlans);
-          if (a === "pbomExportTotals") {
-            exportCsv(
-              "BOM用料汇总.csv",
-              ["子项物料编码", "物料名称", "规格型号", "单位", "总需求量", "涉及项目", "明细行数"],
-              res.totals.map((t) => [
-                t.code,
-                t.name,
-                t.spec,
-                t.unit,
-                t.need,
-                t.projects.join(" / "),
-                t.lines,
-              ]),
-            );
-          } else {
-            exportCsv(
-              "BOM用料明细.csv",
-              ["项目", "客户编码", "产品编码", "产品名称", "计划量", "序", "子项编码", "物料名称", "规格型号", "单位", "分子", "分母", "计料方式", "公式", "需求量"],
-              res.details.map((d) => [
-                d.project,
-                d.customer_code,
-                d.sku,
-                d.product_name,
-                d.planQty,
-                d.seq,
-                d.component_sku,
-                d.component_name,
-                d.spec,
-                d.unit,
-                d.numerator,
-                d.denominator,
-                d.ruleLabel,
-                d.formula,
-                d.need,
-              ]),
-            );
-          }
-        } else if (a === "pbomPrev") {
-          state.page = Math.max(1, state.page - 1);
-          draw();
-        } else if (a === "pbomNext") {
-          state.page = Math.min(totalPages, state.page + 1);
-          draw();
-        } else if (a.startsWith("pbomEdit:")) {
-          const row = rows.find((r) => r.id === Number(a.slice(9)));
-          if (row) openEditor("edit", row);
-        } else if (a.startsWith("pbomClone:")) {
-          const row = rows.find((r) => r.id === Number(a.slice(10)));
-          if (row) openEditor("clone", row);
-        } else if (a.startsWith("pbomDel:")) {
-          const row = rows.find((r) => r.id === Number(a.slice(8)));
-          if (row) confirmDelete(row);
-        }
-      };
-    });
-  }
+  });
 
   reload(false);
 }

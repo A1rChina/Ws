@@ -243,12 +243,15 @@ function assessDownstreamImpact(s, order, nextQty, isCancel) {
 }
 
 function nextRevisionId(s, now) {
-  return (
-    "DR-" +
-    now.slice(2, 10).replaceAll("-", "") +
-    "-" +
-    String((s.demandRevisions || []).length + 1).padStart(3, "0")
-  );
+  const prefix = "DR-" + now.slice(2, 10).replaceAll("-", "") + "-";
+  let maxSeq = Number(s.revSeq) || 0;
+  for (const r of s.demandRevisions || []) {
+    const m = /^DR-\d{6}-(\d+)$/.exec(String(r?.id || ""));
+    if (m) maxSeq = Math.max(maxSeq, Number(m[1]));
+  }
+  const next = maxSeq + 1;
+  s.revSeq = next;
+  return prefix + String(next).padStart(3, "0");
 }
 
 function pushRevision(s, entry) {
@@ -555,7 +558,7 @@ export function applyDemandAction(s, a, user) {
           period: pending.period,
           rawPeriod: pending.rawPeriod,
           periodEnd: pending.periodEnd,
-          dest: pending.dest || o.dest,
+          dest: pending.dest ?? o.dest,
           customerSite: pending.customerSite ?? o.customerSite,
           part: pending.part || o.part,
           owner: pending.owner || o.owner,

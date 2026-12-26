@@ -16,8 +16,18 @@ import {
 
 const qrWriter = new BrowserQRCodeSvgWriter();
 
+const escapeHtml = (v) =>
+  String(v ?? "").replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        c
+      ],
+  );
+
 export function barcodeSvg(raw, label = "") {
   const text = String(raw || "").trim() || "0000";
+  const safeText = escapeHtml(text);
   let svgHtml = "";
   try {
     const svg = qrWriter.write(text, 128, 128);
@@ -25,12 +35,12 @@ export function barcodeSvg(raw, label = "") {
     svg.setAttribute("aria-label", "二维码 " + text);
     svgHtml = svg.outerHTML;
   } catch {
-    svgHtml = `<div>${text}</div>`;
+    svgHtml = `<div>${safeText}</div>`;
   }
   return (
     `<div class="whBarcode">` +
     svgHtml +
-    `<div class="whBarcodeText">${text}</div>` +
+    `<div class="whBarcodeText">${safeText}</div>` +
     (label ? `<div class="whBarcodeSub">${label}</div>` : "") +
     `</div>`
   );
@@ -324,7 +334,7 @@ export function openWarehouseModal(t, id, ctx) {
             `<div class="between"><span>当前库存 / 容量</span><b>${fmt(used)} / ${loc.capacity ? fmt(loc.capacity) : "不限"}</b></div>` +
             `<div class="between"><span>状态</span><b>${loc.active ? "启用" : "停用"}</b></div>`,
         ) +
-          barcodeSvg(esc(loc.id), `${esc(loc.site)} · ${esc(loc.code)}`) +
+          barcodeSvg(loc.id, `${esc(loc.site)} · ${esc(loc.code)}`) +
           (bins.length
             ? '<div class="scroll"><table><thead><tr><th>物料编码</th><th>批次</th><th>数量</th></tr></thead><tbody>' +
               bins
@@ -376,7 +386,7 @@ export function openWarehouseModal(t, id, ctx) {
             `<div class="between"><span>库位数量</span><b>${fmt(total)}</b></div>` +
             `<div class="between"><span>库存总台账</span><b>${it ? fmt(it.stock) : "—"}</b></div>`,
         ) +
-          barcodeSvg(esc(sku), `${esc(it?.name || "")} · ${esc(loc?.code || locId)}`) +
+          barcodeSvg(sku, `${esc(it?.name || "")} · ${esc(loc?.code || locId)}`) +
           '<div class="row">' +
           actButton(allow, btn, "whOutbound", `bin:${encodeURIComponent(locId)}|${encodeURIComponent(sku)}`, "primary", "登记出库") +
           actButton(allow, btn, "whMove", `bin:${encodeURIComponent(locId)}|${encodeURIComponent(sku)}`, "", "库位移动") +
@@ -651,16 +661,16 @@ export function openWarehouseModal(t, id, ctx) {
       if (kind === "loc") {
         const loc = s.whLocations.find((l) => l.id === target);
         if (loc)
-          cards = `<div class="whLabelCard"><b>${esc(loc.code)}</b><small>${esc(loc.site)} · ${esc(loc.zone)} · ${esc(loc.type)}</small>${barcodeSvg(esc(loc.id))}</div>`;
+          cards = `<div class="whLabelCard"><b>${esc(loc.code)}</b><small>${esc(loc.site)} · ${esc(loc.zone)} · ${esc(loc.type)}</small>${barcodeSvg(loc.id)}</div>`;
       } else if (kind === "sku") {
         const it = s.items.find((i) => i.sku === target);
-        cards = `<div class="whLabelCard"><b>${esc(target)}</b><small>${esc(it?.name || "")}</small>${barcodeSvg(esc(target))}</div>`;
+        cards = `<div class="whLabelCard"><b>${esc(target)}</b><small>${esc(it?.name || "")}</small>${barcodeSvg(target)}</div>`;
       } else {
         const locs = s.whLocations.filter((l) => l.active && (!site || l.site === site));
         cards = locs
           .map(
             (loc) =>
-              `<div class="whLabelCard"><b>${esc(loc.code)}</b><small>${esc(loc.site)} · ${esc(loc.zone)} · ${esc(loc.type)}</small>${barcodeSvg(esc(loc.id))}</div>`,
+              `<div class="whLabelCard"><b>${esc(loc.code)}</b><small>${esc(loc.site)} · ${esc(loc.zone)} · ${esc(loc.type)}</small>${barcodeSvg(loc.id)}</div>`,
           )
           .join("");
       }
@@ -716,7 +726,8 @@ export function openWarehouseModal(t, id, ctx) {
       const kbdBtn = modal.querySelector("#whKbdBtn");
       const resultEl = modal.querySelector("#whScanResult");
       const onModalKey = (e) => {
-        if (!input || document.activeElement === input) return;
+        if (!input || !input.isConnected || document.activeElement === input)
+          return;
         if (e.ctrlKey || e.metaKey || e.altKey) return;
         if (e.key.length === 1) {
           input.focus();
@@ -725,15 +736,13 @@ export function openWarehouseModal(t, id, ctx) {
           renderMatch(input.value);
         }
       };
+      const cleanup = () => {
+        stopCam();
+        modal.removeEventListener("keydown", onModalKey);
+      };
+      modal._viewCleanup = cleanup;
       modal.addEventListener("keydown", onModalKey);
-      modal.addEventListener(
-        "close",
-        () => {
-          stopCam();
-          modal.removeEventListener("keydown", onModalKey);
-        },
-        { once: true },
-      );
+      modal.addEventListener("close", cleanup, { once: true });
 
       if (kbdBtn && input) {
         kbdBtn.onclick = () => {

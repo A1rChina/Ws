@@ -74,7 +74,9 @@ export async function login(db, credentials, legacyUsers) {
       typeof password !== "string" ||
       password.length !== 6 ||
       typeof activationCode !== "string" ||
-      activationCode.length !== 36
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        activationCode,
+      )
     )
       return null;
   } else if (!validCredentials(name, password)) return null;
@@ -141,7 +143,7 @@ export async function session(db, authorization, logout) {
     .prepare(
       `SELECT u.name, u.role FROM sessions s
     JOIN users u ON u.name = s.name
-    WHERE s.token_hash = ? AND s.expires_at > unixepoch() AND u.enabled = 1`,
+    WHERE s.token_hash = ? AND s.expires_at > unixepoch() AND u.enabled = 1 AND u.activation_required = 0`,
     )
     .bind(hash)
     .first();

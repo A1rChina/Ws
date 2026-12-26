@@ -240,6 +240,27 @@ let periodMode = "",
   parts,
   filter = "",
   busy = false;
+const invState = {
+  page: 1,
+  pageSize: (() => {
+    try {
+      const n = Number(localStorage.getItem("ways-inv-page-size"));
+      return [25, 50, 100, 200].includes(n) ? n : 50;
+    } catch {
+      return 50;
+    }
+  })(),
+  sortBy: "absDiff",
+  sortDir: "desc",
+  chip: "all",
+  q: "",
+};
+const itemIndexMap = new Map();
+const csvCellSafe = (v) => {
+  let str = String(v ?? "");
+  if (/^[=+\-@\t\r]/.test(str)) str = "'" + str;
+  return /[",\n\r]/.test(str) ? `"${str.replaceAll('"', '""')}"` : str;
+};
 const quantityFormat = new Intl.NumberFormat("zh-CN", {
   maximumFractionDigits: 4,
 });
@@ -249,8 +270,13 @@ function toast(m) {
   $("#toast").textContent = m;
   timer = setTimeout(() => ($("#toast").textContent = ""), 3100);
 }
+let syncSeq = 0;
 const trail = [];
 function show(title, html, submit, label = "保存") {
+  if (typeof modal._viewCleanup === "function") {
+    modal._viewCleanup();
+    modal._viewCleanup = null;
+  }
   if (modal.open && s)
     trail.push({
       nodes: [...modal.childNodes],
@@ -303,7 +329,8 @@ function show(title, html, submit, label = "保存") {
       try {
         await submit(data);
       } catch (err) {
-        if ($(".error")) $(".error").textContent = err.message;
+        const errBox = modal.querySelector(".error");
+        if (errBox) errBox.textContent = err.message;
         else toast(err.message);
       } finally {
         save.disabled = false;
@@ -318,6 +345,7 @@ if (!offline) sessionStorage.removeItem("ways");
 const authorization = () =>
   "Bearer " + (sessionStorage.getItem(sessionKey) || "");
 async function sync(a) {
+  const seq = ++syncSeq;
   let next;
   if (offline) {
     next = JSON.parse(localStorage.getItem(storageKey)) || {
@@ -340,6 +368,7 @@ async function sync(a) {
       body: a ? JSON.stringify({ ...a, version: s.version }) : undefined,
     });
     next = await r.json();
+    if (!a && seq !== syncSeq) return;
     if (r.status === 401) {
       sessionStorage.removeItem(sessionKey);
       login(new URLSearchParams(location.search).get("activate") === "1");
@@ -609,16 +638,22 @@ function within(dt, end = dt) {
   const sun = new Date(monMs + 6 * 86400000).toISOString().slice(0, 10);
   return start <= sun && finish >= mon;
 }
-const progress = (a, b) =>
-  '<div class="row"><progress max="100" value="' +
-  Math.round((100 * a) / b) +
-  '"></progress>' +
-  Math.round((100 * a) / b) +
-  "%</div>";
+const progress = (a, b) => {
+  const pct = b > 0 ? Math.round((100 * a) / b) : 0;
+  return (
+    '<div class="row"><progress max="100" value="' +
+    pct +
+    '"></progress>' +
+    pct +
+    "%</div>"
+  );
+};
 function calculate() {
   d = analyze(s);
   batches = d.batches;
   plans = d.plans;
+  itemIndexMap.clear();
+  s.items.forEach((i, idx) => itemIndexMap.set(key(i.site, i.sku), idx));
   items = page === 5 && site ? s.items.filter((i) => i.site === site) : s.items;
   orders = d.orders.filter(
     (o) =>
@@ -886,10 +921,21 @@ function render() {
       notice,
       download,
       toast,
+      fmt,
+      csvCell: csvCellSafe,
       canEdit: allow("bom") || allow("packaging"),
       api: createProductBomApi(),
       sites: [...new Set(s.items.map((x) => x.site).filter(Boolean))],
+      getLedger: () => ({
+        items: s.items || [],
+        whStocks: s.whStocks || [],
+        available: d.available,
+        plans: d.plans || [],
+        key,
+        canPick: allow("whPickCreate"),
+      }),
       initialTab: page === 9 ? "calc" : "bom",
+      hideBack: page === 3,
       onBack:
         page === 3
           ? () => {
@@ -897,10 +943,25 @@ function render() {
               render();
             }
           : null,
+      onOpenPick: () => {
+        whTab = "picks";
+        go(6);
+      },
       onChange: (rows) => {
         productBomRows = rows;
       },
     });
+  if (page === 5) {
+    renderInventoryPage($("#body"));
+    if ($("#site"))
+      $("#site").onchange = (e) => {
+        site = e.target.value;
+        invState.page = 1;
+        render();
+        $("#site")?.focus({ preventScroll: true });
+      };
+    return;
+  }
   $("#body").innerHTML =
     page === 0 ? home() : page === 7 ? riskList() : listing(page);
   for (const button of document.querySelectorAll(".tabs button,.switch button"))
@@ -1159,7 +1220,7 @@ function chart() {
       list.reduce((n, b) => n + b.sent, 0),
     ];
   });
-  const peak = Math.max(4, ...data.map((a) => a[1]));
+  const peak = Math.max(4, ...data.map((a) => Math.max(a[1], a[2])));
   const unit = 10 ** Math.floor(Math.log10(peak / 4));
   const step = Math.ceil(peak / 4 / unit) * unit;
   return `<section class="tone-card box plot"><div class="between"><h2>交付趋势</h2>
@@ -3188,11 +3249,12 @@ function command(type, id) {
           '</datalist><datalist id="mapPartList">' +
           partList.map((v) => '<option value="' + esc(v) + '"></option>').join("") +
           "</datalist>" +
-          idField("映射编号", "PM").replace(
-            'value="' + esc("PM-" + Date.now().toString().slice(-7)) + '"',
-            'value="' +
-              esc(editing?.id || "PM-" + Date.now().toString().slice(-7)) +
-              '"',
+          field(
+            "映射编号",
+            "id",
+            "text",
+            editing?.id || "PM-" + Date.now().toString().slice(-7),
+            editing ? "readonly" : "",
           ) +
           pair(
             field(
@@ -3506,7 +3568,7 @@ function command(type, id) {
         line.className = "row-editor-line";
         line.innerHTML =
           `<select class="tone-input" aria-label="选择子件物料">${bomOpts(sku)}</select>` +
-          `<div class="tone-input-group"><input class="tone-input" type="number" min="0.0001" step="any" placeholder="用量" aria-label="单件用量" value="${esc(rate)}"><span class="tone-input-group-addon">用量</span></div>` +
+          `<div class="tone-input-group"><input class="tone-input" type="number" min="1" max="10000" step="1" placeholder="整数用量" aria-label="单件用量" value="${esc(rate)}"><span class="tone-input-group-addon">用量</span></div>` +
           '<button type="button" class="tone-btn flat" data-variant="ghost" data-rm-row>移除</button>';
         rowsWrap.append(line);
       };
@@ -3738,6 +3800,502 @@ function inventoryStatus() {
     "</p></section>"
   );
 }
+
+function buildInventoryRows() {
+  const binTotals = new Map();
+  for (const w of s.whStocks || []) {
+    const k = key(w.site, w.sku);
+    binTotals.set(k, (binTotals.get(k) || 0) + (w.qty || 0));
+  }
+  const pbomCounts = new Map();
+  if (Array.isArray(productBomRows)) {
+    for (const r of productBomRows) {
+      if (!r?.sku) continue;
+      const k = r.sku.toUpperCase();
+      pbomCounts.set(k, (pbomCounts.get(k) || 0) + 1);
+    }
+  }
+  const scoped = site ? s.items.filter((i) => i.site === site) : s.items;
+  return scoped.map((item) => {
+    const k = key(item.site, item.sku);
+    const idx = itemIndexMap.get(k) ?? -1;
+    const binQty = binTotals.get(k) || 0;
+    const unbinned = item.stock - binQty;
+    const free = d.available.get(k) ?? 0;
+    const erpStock = item.erp ? item.erp.stock : null;
+    const erpAvail = item.erp?.available != null ? item.erp.available : null;
+    const diff = item.erp ? item.erp.stock - item.stock : null;
+    const spec = item.erp?.lots?.find((l) => l.spec)?.spec || "";
+    const lotText = (item.erp?.lots || [])
+      .map((l) => `${l.batch || ""} ${l.owner || ""} ${l.spec || ""}`)
+      .join(" ");
+    const specialLot = Boolean(
+      item.erp?.lots?.some(
+        (l) => l.status === "废品" || l.kind === "客户",
+      ),
+    );
+    const bomCount =
+      pbomCounts.get((item.sku || "").toUpperCase()) ?? item.bom?.length ?? 0;
+    return {
+      item,
+      idx,
+      site: item.site,
+      sku: item.sku,
+      name: item.name,
+      unit: item.unit || "",
+      spec,
+      stock: item.stock,
+      binQty,
+      unbinned,
+      free,
+      erpStock,
+      erpAvail,
+      diff,
+      lead: item.lead || 0,
+      bomCount,
+      specialLot,
+      searchText: `${item.sku} ${item.name} ${spec} ${item.site} ${lotText}`.toLowerCase(),
+    };
+  });
+}
+
+function invSortRows(rows) {
+  const { sortBy, sortDir } = invState;
+  const dir = sortDir === "asc" ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    if (sortBy === "sku") return dir * a.sku.localeCompare(b.sku, "zh-CN");
+    if (sortBy === "site") return dir * a.site.localeCompare(b.site, "zh-CN");
+    if (sortBy === "stock") return dir * (a.stock - b.stock);
+    if (sortBy === "binQty") return dir * (a.binQty - b.binQty);
+    if (sortBy === "free") return dir * (a.free - b.free);
+    if (sortBy === "lead") return dir * (a.lead - b.lead);
+    if (sortBy === "bom") return dir * (a.bomCount - b.bomCount);
+    if (sortBy === "erpStock") {
+      if (a.erpStock == null && b.erpStock == null) return 0;
+      if (a.erpStock == null) return 1;
+      if (b.erpStock == null) return -1;
+      return dir * (a.erpStock - b.erpStock);
+    }
+    if (sortBy === "diff" || sortBy === "absDiff") {
+      if (a.diff == null && b.diff == null)
+        return a.sku.localeCompare(b.sku, "zh-CN");
+      if (a.diff == null) return 1;
+      if (b.diff == null) return -1;
+      const va = sortBy === "absDiff" ? Math.abs(a.diff) : a.diff;
+      const vb = sortBy === "absDiff" ? Math.abs(b.diff) : b.diff;
+      return dir * (va - vb) || a.sku.localeCompare(b.sku, "zh-CN");
+    }
+    return a.sku.localeCompare(b.sku, "zh-CN");
+  });
+}
+
+function invFilterRows(allRows, skipChip = false) {
+  const terms = (invState.q || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return allRows.filter((r) => {
+    if (terms.length && !terms.every((t) => r.searchText.includes(t)))
+      return false;
+    if (skipChip || invState.chip === "all") return true;
+    if (invState.chip === "diff") return r.diff != null && r.diff !== 0;
+    if (invState.chip === "loss") return r.diff != null && r.diff < 0;
+    if (invState.chip === "noErp") return r.erpStock == null;
+    if (invState.chip === "zeroFree") return r.free <= 0;
+    if (invState.chip === "unbinned") return r.unbinned !== 0;
+    if (invState.chip === "specialLot") return r.specialLot;
+    return true;
+  });
+}
+
+function buildPagerHtml(currentPage, totalPages, totalItems, pageSize) {
+  const start = totalItems ? (currentPage - 1) * pageSize + 1 : 0;
+  const end = Math.min(totalItems, currentPage * pageSize);
+  const nums = [];
+  const winStart = Math.max(1, currentPage - 2);
+  const winEnd = Math.min(totalPages, currentPage + 2);
+  if (winStart > 1) {
+    nums.push(1);
+    if (winStart > 2) nums.push("…");
+  }
+  for (let i = winStart; i <= winEnd; i++) nums.push(i);
+  if (winEnd < totalPages) {
+    if (winEnd < totalPages - 1) nums.push("…");
+    nums.push(totalPages);
+  }
+  const pageBtn = (p, label, disabled, active) =>
+    `<button type="button" class="tone-btn ${active ? "is-current" : ""}" data-variant="${active ? "primary" : "secondary"}" data-inv-page="${p}" ${disabled ? "disabled" : ""}>${label}</button>`;
+  return (
+    `<span>显示第 <b>${start}–${end}</b> 条 / 共 <b>${totalItems}</b> 条</span>` +
+    '<div class="table-pager-ctrl">' +
+    `<label class="row" style="gap:4px;font-size:12px">每页<select class="tone-input" data-inv-size aria-label="每页条数">${[25, 50, 100, 200]
+      .map((n) => opt(String(n), String(n), String(pageSize)))
+      .join("")}</select>条</label>` +
+    pageBtn(1, "«", currentPage <= 1, false) +
+    pageBtn(currentPage - 1, "‹", currentPage <= 1, false) +
+    nums
+      .map((n) =>
+        n === "…"
+          ? '<span style="padding:0 4px">…</span>'
+          : pageBtn(n, String(n), false, n === currentPage),
+      )
+      .join("") +
+    pageBtn(currentPage + 1, "›", currentPage >= totalPages, false) +
+    pageBtn(totalPages, "»", currentPage >= totalPages, false) +
+    `<label class="row" style="gap:4px;font-size:12px">跳至<input class="tone-input page-jump" type="number" min="1" max="${totalPages}" value="${currentPage}" data-inv-jump aria-label="跳转页码">页</label>` +
+    "</div>"
+  );
+}
+
+function renderInventoryPage(root) {
+  const allRows = buildInventoryRows();
+  const last = s.lastPull;
+  let latestAsOf = last?.asOf || 0;
+  for (const r of allRows) {
+    if (r.item.erp?.asOf && r.item.erp.asOf > latestAsOf)
+      latestAsOf = r.item.erp.asOf;
+  }
+
+  const wrap = root.ownerDocument.createElement("div");
+  wrap.className = "inv-page";
+  root.innerHTML = "";
+  root.appendChild(wrap);
+
+  wrap.innerHTML =
+    '<section class="tone-card inv-sync-bar">' +
+    '<div class="between wrap">' +
+    '<div class="row wrap">' +
+    '<h2>金蝶对账与库存概览</h2>' +
+    (s.autoSync
+      ? tag(
+          last?.error ? "同步失败" : last ? "定时同步已开启" : "等待首次同步",
+          last?.error ? "red" : "green",
+        )
+      : tag("自动同步未启用", "orange")) +
+    (latestAsOf
+      ? `<small class="muted">最新快照 ${beijing(latestAsOf)}</small>`
+      : "") +
+    "</div>" +
+    (allow("inventory")
+      ? '<div class="row wrap">' +
+        btn("金蝶余额 CSV", "stockImport", "", Upload) +
+        btn("导入金蝶 Excel", "instant", "primary", Upload) +
+        "</div>"
+      : "") +
+    "</div>" +
+    '<div class="inv-kpi-row" data-slot="inv-kpis"></div>' +
+    "</section>" +
+    '<section class="tone-card table">' +
+    '<div class="inv-toolbar">' +
+    '<div class="row wrap">' +
+    `<input class="tone-input" id="invSearch" type="search" aria-label="搜索库存物料" placeholder="搜索编码 / 名称 / 规格 / 批号 / 货主" value="${esc(invState.q)}">` +
+    `<select class="tone-input" id="invSort" aria-label="排序方式">` +
+    opt("absDiff:desc", "排序：差异绝对值 ↓", `${invState.sortBy}:${invState.sortDir}`) +
+    opt("diff:asc", "排序：盘亏优先（差额 ↑）", `${invState.sortBy}:${invState.sortDir}`) +
+    opt("free:asc", "排序：未分配最少 ↑", `${invState.sortBy}:${invState.sortDir}`) +
+    opt("lead:desc", "排序：采购周期最长 ↓", `${invState.sortBy}:${invState.sortDir}`) +
+    opt("stock:desc", "排序：台账数量最多 ↓", `${invState.sortBy}:${invState.sortDir}`) +
+    opt("sku:asc", "排序：物料编码 A→Z", `${invState.sortBy}:${invState.sortDir}`) +
+    "</select>" +
+    `<button type="button" class="tone-btn" data-variant="secondary" data-inv-export>${icon(Download, 17)}导出当前筛选 CSV</button>` +
+    "</div>" +
+    '<div class="row wrap">' +
+    '<span class="muted" id="invCount" aria-live="polite" style="font-size:12px"></span>' +
+    '<button type="button" class="tone-btn flat" data-variant="ghost" data-inv-reset hidden>重置筛选</button>' +
+    "</div></div>" +
+    '<div class="table-scroll" data-slot="inv-wrap">' +
+    '<table class="inv-table"><thead><tr>' +
+    `<th class="col-sticky-left"><button type="button" class="th-sort" data-inv-sort="sku">物料（编码 / 名称 / 规格）</button></th>` +
+    '<th class="inv-desk-only">仓库</th>' +
+    '<th class="center-col inv-desk-only">单位</th>' +
+    `<th class="num-col inv-desk-only"><button type="button" class="th-sort" data-inv-sort="stock">台账数量</button></th>` +
+    `<th class="num-col inv-desk-only"><button type="button" class="th-sort" data-inv-sort="binQty">库位已上架</button></th>` +
+    `<th class="num-col inv-desk-only"><button type="button" class="th-sort" data-inv-sort="free">未分配</button></th>` +
+    `<th class="num-col inv-desk-only"><button type="button" class="th-sort" data-inv-sort="erpStock">金蝶余额 / 可用</button></th>` +
+    `<th class="num-col"><button type="button" class="th-sort" data-inv-sort="absDiff">账实差额</button></th>` +
+    `<th class="num-col inv-desk-only"><button type="button" class="th-sort" data-inv-sort="lead">周期</button></th>` +
+    `<th class="num-col inv-desk-only"><button type="button" class="th-sort" data-inv-sort="bom">BOM</button></th>` +
+    '<th class="col-sticky-right num-col">操作</th>' +
+    '</tr></thead><tbody data-slot="inv-tbody"></tbody></table>' +
+    "</div>" +
+    '<div class="empty" data-slot="inv-empty" hidden></div>' +
+    '<div class="table-pager" data-slot="inv-pager"></div>' +
+    "</section>";
+
+  let searchTimer = null;
+  let composing = false;
+
+  const patch = () => {
+    const kpiBase = buildInventoryRows();
+    const diffRows = kpiBase.filter((r) => r.diff != null && r.diff !== 0);
+    const posCnt = diffRows.filter((r) => r.diff > 0).length;
+    const negCnt = diffRows.filter((r) => r.diff < 0).length;
+    const noErpCnt = kpiBase.filter((r) => r.erpStock == null).length;
+    const unbinnedCnt = kpiBase.filter((r) => r.unbinned !== 0).length;
+    const zeroFreeCnt = kpiBase.filter((r) => r.free <= 0).length;
+    const specialCnt = kpiBase.filter((r) => r.specialLot).length;
+
+    const kpiEl = wrap.querySelector('[data-slot="inv-kpis"]');
+    const chip = (keyName, label, count, tone = "") =>
+      `<button type="button" class="inv-kpi-chip ${tone} ${invState.chip === keyName ? "is-active" : ""}" data-inv-chip="${keyName}">${label} <b>${count}</b></button>`;
+    kpiEl.innerHTML =
+      chip("all", "全部物料", kpiBase.length) +
+      chip("diff", `账实差异 (盈${posCnt}/亏${negCnt})`, diffRows.length, diffRows.length ? "warn" : "") +
+      chip("loss", "盘亏（账>金蝶）", negCnt, negCnt ? "danger" : "") +
+      chip("noErp", "未同步金蝶", noErpCnt) +
+      chip("unbinned", "货位未对齐", unbinnedCnt, unbinnedCnt ? "warn" : "") +
+      chip("zeroFree", "零可用", zeroFreeCnt, zeroFreeCnt ? "danger" : "") +
+      chip("specialLot", "废品 / 客供", specialCnt);
+
+    const filtered = invSortRows(invFilterRows(kpiBase));
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / invState.pageSize));
+    if (invState.page > totalPages) invState.page = totalPages;
+    if (invState.page < 1) invState.page = 1;
+    const start = (invState.page - 1) * invState.pageSize;
+    const slice = filtered.slice(start, start + invState.pageSize);
+
+    wrap.querySelector("#invCount").textContent =
+      invState.q || invState.chip !== "all"
+        ? `筛选出 ${total} / ${kpiBase.length} 项`
+        : `共 ${total} 项物料`;
+    const resetBtn = wrap.querySelector("[data-inv-reset]");
+    if (resetBtn) resetBtn.hidden = !invState.q && invState.chip === "all";
+
+    wrap.querySelectorAll("[data-inv-sort]").forEach((btnEl) => {
+      const k = btnEl.dataset.invSort;
+      if (k === invState.sortBy) btnEl.dataset.dir = invState.sortDir;
+      else delete btnEl.dataset.dir;
+    });
+
+    const tbody = wrap.querySelector('[data-slot="inv-tbody"]');
+    const emptyEl = wrap.querySelector('[data-slot="inv-empty"]');
+    const wrapEl = wrap.querySelector('[data-slot="inv-wrap"]');
+    const pagerEl = wrap.querySelector('[data-slot="inv-pager"]');
+
+    if (!slice.length) {
+      tbody.innerHTML = "";
+      wrapEl.hidden = true;
+      emptyEl.hidden = false;
+      emptyEl.innerHTML = kpiBase.length
+        ? '未找到符合筛选条件的物料 <button type="button" class="tone-btn flat" data-variant="ghost" data-inv-reset>重置筛选</button>'
+        : `当前仓库暂无物料档案 ${allow("importStock") ? btn("导入库存", "importStock", "primary") : ""} ${allow("item") ? btn("新增物料", "item", "") : ""}`;
+      pagerEl.innerHTML = "";
+      return;
+    }
+
+    wrapEl.hidden = false;
+    emptyEl.hidden = true;
+    tbody.innerHTML = slice
+      .map((r) => {
+        const diffCls =
+          r.diff == null
+            ? ""
+            : r.diff < 0
+              ? "inv-diff-neg"
+              : r.diff > 0
+                ? "inv-diff-pos"
+                : "";
+        const diffHtml =
+          r.diff == null
+            ? '<span class="inv-zero">未同步</span>'
+            : r.diff === 0
+              ? '<span class="inv-zero">0</span>'
+              : `<span class="${r.diff < 0 ? "inv-delta-neg" : "inv-delta-pos"}">${r.diff > 0 ? "+" : ""}${fmt(r.diff)}</span>`;
+        const unbinnedHint =
+          r.unbinned > 0
+            ? `<small class="inv-delta-pos">待上架 ${fmt(r.unbinned)}</small>`
+            : r.unbinned < 0
+              ? `<small class="inv-delta-neg">超台账 ${fmt(-r.unbinned)}</small>`
+              : "";
+        const canCount = allow("count");
+        return (
+          `<tr class="${diffCls}" tabindex="0" data-a="stock:${r.idx}">` +
+          `<td class="col-sticky-left"><div class="cell-primary"><b title="${esc(r.sku)}"><span class="mono">${esc(r.sku)}</span></b><small title="${esc(r.name + (r.spec ? " · " + r.spec : ""))}">${esc(r.name)}${r.spec ? " · " + esc(r.spec) : ""}</small></div></td>` +
+          `<td class="inv-desk-only">${esc(r.site)}</td>` +
+          `<td class="center-col inv-desk-only muted">${esc(r.unit || "—")}</td>` +
+          `<td class="num-col inv-desk-only">${r.stock === 0 ? '<span class="inv-zero">0</span>' : fmt(r.stock)}</td>` +
+          `<td class="num-col inv-desk-only">${fmt(r.binQty)}${unbinnedHint}</td>` +
+          `<td class="num-col inv-desk-only">${r.free <= 0 ? '<span class="inv-delta-neg">0</span>' : `<b>${fmt(r.free)}</b>`}</td>` +
+          `<td class="num-col inv-desk-only">${
+            r.erpStock == null
+              ? '<span class="inv-zero">—</span>'
+              : `${fmt(r.erpStock)}${r.erpAvail != null ? `<small class="muted">可用 ${fmt(r.erpAvail)}</small>` : ""}`
+          }</td>` +
+          `<td class="num-col">${diffHtml}</td>` +
+          `<td class="num-col inv-desk-only">${r.lead ? `${r.lead} <small style="display:inline" class="muted">天</small>` : '<span class="inv-zero">—</span>'}</td>` +
+          `<td class="num-col inv-desk-only">${r.bomCount ? `${r.bomCount}` : '<span class="inv-zero">—</span>'}</td>` +
+          `<td class="inv-m-metrics"><div><span>台账</span><b>${fmt(r.stock)}</b></div><div><span>金蝶</span><b>${r.erpStock == null ? "—" : fmt(r.erpStock)}</b></div><div><span>未分配</span><b>${fmt(r.free)}</b></div></td>` +
+          `<td class="col-sticky-right num-col"><div class="cell-actions">` +
+          (canCount
+            ? `<button type="button" class="tone-btn flat" data-variant="ghost" data-inv-act="count:${r.idx}">调账</button>`
+            : "") +
+          `<button type="button" class="tone-btn flat" data-variant="ghost" data-inv-act="loc:${encodeURIComponent(r.site)}|${encodeURIComponent(r.sku)}">货位</button>` +
+          `<button type="button" class="tone-btn flat" data-variant="ghost" data-inv-act="detail:${r.idx}">详情</button>` +
+          `</div></td></tr>`
+        );
+      })
+      .join("");
+
+    pagerEl.innerHTML = buildPagerHtml(
+      invState.page,
+      totalPages,
+      total,
+      invState.pageSize,
+    );
+  };
+
+  const exportCsv = () => {
+    const filtered = invSortRows(invFilterRows(buildInventoryRows()));
+    const headers = [
+      "仓库",
+      "物料编码",
+      "物料名称",
+      "规格型号",
+      "单位",
+      "台账数量",
+      "库位已上架",
+      "货位差额(台账-库位)",
+      "未分配可用",
+      "金蝶余额",
+      "金蝶可用量",
+      "账实差额(金蝶-台账)",
+      "采购周期(天)",
+      "BOM项数",
+    ];
+    const lines = [
+      headers,
+      ...filtered.map((r) => [
+        r.site,
+        r.sku,
+        r.name,
+        r.spec,
+        r.unit,
+        r.stock,
+        r.binQty,
+        r.unbinned,
+        r.free,
+        r.erpStock ?? "",
+        r.erpAvail ?? "",
+        r.diff ?? "",
+        r.lead,
+        r.bomCount,
+      ]),
+    ]
+      .map((row) => row.map(csvCellSafe).join(","))
+      .join("\r\n");
+    download(`库存对账_${site || "全部仓库"}_${day()}.csv`, "\uFEFF" + lines, "text/csv;charset=utf-8");
+    toast(`已导出 ${filtered.length} 条库存记录`);
+  };
+
+  const searchInput = wrap.querySelector("#invSearch");
+  searchInput.addEventListener("compositionstart", () => {
+    composing = true;
+  });
+  searchInput.addEventListener("compositionend", () => {
+    composing = false;
+    invState.q = searchInput.value;
+    invState.page = 1;
+    patch();
+  });
+  searchInput.addEventListener("input", () => {
+    if (composing) return;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      invState.q = searchInput.value;
+      invState.page = 1;
+      patch();
+    }, 150);
+  });
+
+  wrap.querySelector("#invSort").onchange = (e) => {
+    const [by, dir] = e.target.value.split(":");
+    invState.sortBy = by;
+    invState.sortDir = dir;
+    invState.page = 1;
+    patch();
+  };
+
+  wrap.addEventListener("change", (e) => {
+    if (e.target.matches("[data-inv-size]")) {
+      invState.pageSize = Number(e.target.value) || 50;
+      invState.page = 1;
+      try {
+        localStorage.setItem("ways-inv-page-size", String(invState.pageSize));
+      } catch {}
+      patch();
+    } else if (e.target.matches("[data-inv-jump]")) {
+      const next = Math.floor(Number(e.target.value));
+      if (Number.isFinite(next) && next >= 1) {
+        invState.page = next;
+        patch();
+      }
+    }
+  });
+
+  wrap.addEventListener("click", (e) => {
+    const chipBtn = e.target.closest("[data-inv-chip]");
+    if (chipBtn) {
+      invState.chip = chipBtn.dataset.invChip;
+      invState.page = 1;
+      patch();
+      return;
+    }
+    if (e.target.closest("[data-inv-reset]")) {
+      invState.q = "";
+      invState.chip = "all";
+      invState.page = 1;
+      searchInput.value = "";
+      patch();
+      return;
+    }
+    const sortBtn = e.target.closest("[data-inv-sort]");
+    if (sortBtn) {
+      const col = sortBtn.dataset.invSort;
+      if (invState.sortBy === col) {
+        invState.sortDir = invState.sortDir === "asc" ? "desc" : "asc";
+      } else {
+        invState.sortBy = col;
+        invState.sortDir = ["sku", "site", "free"].includes(col) ? "asc" : "desc";
+      }
+      const sortSel = wrap.querySelector("#invSort");
+      if (sortSel) sortSel.value = `${invState.sortBy}:${invState.sortDir}`;
+      invState.page = 1;
+      patch();
+      return;
+    }
+    const pageBtn = e.target.closest("[data-inv-page]");
+    if (pageBtn && !pageBtn.disabled) {
+      invState.page = Number(pageBtn.dataset.invPage);
+      patch();
+      const tbl = wrap.querySelector(".table");
+      if (tbl && tbl.getBoundingClientRect().top < 0)
+        tbl.scrollIntoView({ block: "start" });
+      return;
+    }
+    if (e.target.closest("[data-inv-export]")) {
+      exportCsv();
+      return;
+    }
+    const actBtn = e.target.closest("[data-inv-act]");
+    if (actBtn) {
+      e.stopPropagation();
+      const val = actBtn.dataset.invAct;
+      if (val.startsWith("count:")) {
+        command("count", Number(val.slice(6)));
+      } else if (val.startsWith("detail:")) {
+        const it = s.items[Number(val.slice(7))];
+        if (it) info(it);
+      } else if (val.startsWith("loc:")) {
+        const [st, sk] = val.slice(4).split("|").map(decodeURIComponent);
+        site = st;
+        q = sk;
+        whTab = "";
+        page = 6;
+        render();
+      }
+    }
+  });
+
+  patch();
+}
 function importStock() {
   const modes =
     (allow("item") ? opt("new", "仅新增档案", "new") : "") +
@@ -3937,7 +4495,7 @@ function openRevisionDiff(revId) {
             "</td><td>" +
             (l.applied
               ? tag("已生效", "green")
-              : tag(l.conflict || "待确认", "orange")) +
+              : tag(esc(l.conflict || "待确认"), "orange")) +
             "</td></tr>",
         )
         .join("") +

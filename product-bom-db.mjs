@@ -58,6 +58,10 @@ function summarize(rows) {
   };
 }
 
+function escapeLike(str) {
+  return String(str).replace(/[\\%_]/g, "\\$&");
+}
+
 export async function listProductBomD1(db, { project = "", q = "" } = {}) {
   const where = [];
   const params = [];
@@ -66,9 +70,9 @@ export async function listProductBomD1(db, { project = "", q = "" } = {}) {
     params.push(project.trim());
   }
   if (q) {
-    const like = `%${q.trim().toLowerCase()}%`;
+    const like = `%${escapeLike(q.trim().toLowerCase())}%`;
     where.push(
-      `(lower(project) LIKE ? OR lower(COALESCE(customer_code, '')) LIKE ? OR lower(sku) LIKE ? OR lower(product_name) LIKE ? OR lower(COALESCE(site, '')) LIKE ? OR lower(COALESCE(component_sku, '')) LIKE ? OR lower(COALESCE(component_name, '')) LIKE ? OR lower(COALESCE(spec, '')) LIKE ?)`,
+      `(lower(project) LIKE ? ESCAPE '\\' OR lower(COALESCE(customer_code, '')) LIKE ? ESCAPE '\\' OR lower(sku) LIKE ? ESCAPE '\\' OR lower(product_name) LIKE ? ESCAPE '\\' OR lower(COALESCE(site, '')) LIKE ? ESCAPE '\\' OR lower(COALESCE(component_sku, '')) LIKE ? ESCAPE '\\' OR lower(COALESCE(component_name, '')) LIKE ? ESCAPE '\\' OR lower(COALESCE(spec, '')) LIKE ? ESCAPE '\\')`,
     );
     params.push(like, like, like, like, like, like, like, like);
   }
@@ -174,16 +178,18 @@ export async function batchDeleteProductBomD1(db, rawIds) {
   if (!Array.isArray(rawIds) || !rawIds.length || rawIds.length > 500)
     throw httpError("每次请选择 1 至 500 条记录", 400);
   const ids = [...new Set(rawIds.map(parseId))];
-  let deleted = 0;
+  const stmts = [];
   for (let i = 0; i < ids.length; i += 80) {
     const slice = ids.slice(i, i + 80);
     const placeholders = slice.map(() => "?").join(",");
-    const res = await db
-      .prepare(`DELETE FROM product_bom WHERE id IN (${placeholders})`)
-      .bind(...slice)
-      .run();
-    deleted += res.meta?.changes || 0;
+    stmts.push(
+      db
+        .prepare(`DELETE FROM product_bom WHERE id IN (${placeholders})`)
+        .bind(...slice),
+    );
   }
+  const results = await db.batch(stmts);
+  const deleted = results.reduce((sum, res) => sum + (res?.meta?.changes || 0), 0);
   return { ok: true, deleted };
 }
 
@@ -265,7 +271,27 @@ export function handleDemoProductBomSql(sql, op, payload, user) {
       .map(normalizeProductBomDbRow);
 
   if (op === "list") {
-    const rows = readAll();
+    let rows = readAll();
+    const proj = String(payload?.project || "").trim();
+    const q = String(payload?.q || "").trim().toLowerCase();
+    if (proj) rows = rows.filter((r) => r.project === proj);
+    if (q) {
+      rows = rows.filter((r) =>
+        [
+          r.project,
+          r.customer_code,
+          r.sku,
+          r.product_name,
+          r.site,
+          r.component_sku,
+          r.component_name,
+          r.spec,
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(q),
+      );
+    }
     return { rows, summary: summarize(rows) };
   }
   const updatedBy = String(user?.name || "").slice(0, 128);
