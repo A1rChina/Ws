@@ -16,6 +16,7 @@ let state = {
   mode: "",
   page: 1,
   plans: [{ project: "", key: "", qty: "" }],
+  showCalcDetails: false,
 };
 
 export function mountProductBom(
@@ -48,6 +49,7 @@ export function mountProductBom(
       `<label class="tone-field">${t}<input class="tone-input" name="${n}" type="${type}" value="${esc(v)}" ${extra}></label>`);
 
   state.tab = initialTab;
+  state.showCalcDetails = false;
   if (!state.plans.length) state.plans = [{ project: "", key: "", qty: "" }];
 
   let rows = [];
@@ -351,8 +353,7 @@ export function mountProductBom(
       '<div class="row wrap">' +
       btn("＋ 添加计划行", "pbomPlanAdd", "") +
       (calcResult.totals.length
-        ? btn("导出汇总 CSV", "pbomExportTotals", "") +
-          btn("导出明细 CSV", "pbomExportDetails", "")
+        ? btn("导出汇总 CSV", "pbomExportTotals", "")
         : "") +
       "</div></div>" +
       notice(
@@ -364,7 +365,13 @@ export function mountProductBom(
       (calcErr ? notice(esc(calcErr)) : "") +
       "</section>" +
       (calcResult.totals.length
-        ? `<section class="tone-card box stack"><h2>汇总需求 · ${calcResult.totals.length} 项物料</h2>` +
+        ? `<section class="tone-card box stack"><div class="between wrap"><h2>汇总需求 · ${calcResult.totals.length} 项物料</h2>` +
+          `<button type="button" data-a="pbomToggleDetails" aria-expanded="${state.showCalcDetails}" aria-controls="pbomCalcDetails" class="tone-btn" data-variant="secondary">${
+            state.showCalcDetails
+              ? `收起计算明细 (${calcResult.details.length} 行)`
+              : `计算明细 (${calcResult.details.length} 行)`
+          }</button>` +
+          "</div>" +
           '<div class="scroll"><table><thead><tr><th>子项物料编码</th><th>物料名称</th><th>规格型号</th><th>单位</th><th>总需求量</th><th>涉及项目</th><th>明细行数</th></tr></thead><tbody>' +
           calcResult.totals
             .map(
@@ -373,15 +380,18 @@ export function mountProductBom(
             )
             .join("") +
           "</tbody></table></div></section>" +
-          `<section class="tone-card box stack"><h2>计算明细 · ${calcResult.details.length} 行</h2>` +
-          '<div class="scroll"><table><thead><tr><th>项目</th><th>产品</th><th>计划量</th><th>子项编码</th><th>物料名称</th><th>分子 / 分母</th><th>计料方式</th><th>公式</th><th>需求量</th></tr></thead><tbody>' +
-          calcResult.details
-            .map(
-              (d) =>
-                `<tr><td>${esc(d.project)}</td><td>${esc(d.product_name)} <small>${esc(d.sku)}</small></td><td>${fmtNum(d.planQty)}</td><td>${esc(d.component_sku)}</td><td>${esc(d.component_name)}</td><td>${fmtNum(d.numerator)} / ${fmtNum(d.denominator)}</td><td>${tag(d.ruleLabel, d.rule === "per_box" ? "green" : "blue")}</td><td><small>${esc(d.formula)}</small></td><td><strong>${esc(fmtNum(d.need))}</strong>${d.unit ? " " + esc(d.unit) : ""}</td></tr>`,
-            )
-            .join("") +
-          "</tbody></table></div></section>"
+          (state.showCalcDetails
+            ? `<section id="pbomCalcDetails" class="tone-card box stack"><div class="between wrap"><h2>计算明细 · ${calcResult.details.length} 行</h2>` +
+              `<div class="row wrap">${btn("导出明细 CSV", "pbomExportDetails", "")}${btn("收起", "pbomToggleDetails", "flat")}</div></div>` +
+              '<div class="scroll"><table><thead><tr><th>项目</th><th>产品</th><th>计划量</th><th>子项编码</th><th>物料名称</th><th>分子 / 分母</th><th>计料方式</th><th>公式</th><th>需求量</th></tr></thead><tbody>' +
+              calcResult.details
+                .map(
+                  (d) =>
+                    `<tr><td>${esc(d.project)}</td><td>${esc(d.product_name)} <small>${esc(d.sku)}</small></td><td>${fmtNum(d.planQty)}</td><td>${esc(d.component_sku)}</td><td>${esc(d.component_name)}</td><td>${fmtNum(d.numerator)} / ${fmtNum(d.denominator)}</td><td>${tag(d.ruleLabel, d.rule === "per_box" ? "green" : "blue")}</td><td><small>${esc(d.formula)}</small></td><td><strong>${esc(fmtNum(d.need))}</strong>${d.unit ? " " + esc(d.unit) : ""}</td></tr>`,
+                )
+                .join("") +
+              "</tbody></table></div></section>"
+            : "")
         : "")
     );
   }
@@ -583,6 +593,14 @@ export function mountProductBom(
         } else if (a.startsWith("pbomPlanDel:")) {
           state.plans.splice(Number(a.slice(12)), 1);
           draw();
+        } else if (a === "pbomToggleDetails") {
+          state.showCalcDetails = !state.showCalcDetails;
+          draw();
+          if (state.showCalcDetails) {
+            root
+              .querySelector("#pbomCalcDetails")
+              ?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+          }
         } else if (a === "pbomExportTotals" || a === "pbomExportDetails") {
           const activePlans = state.plans
             .filter((p) => p.key && Number(p.qty) > 0)
