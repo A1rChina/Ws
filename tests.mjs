@@ -438,6 +438,8 @@ test("D1 登录、动态权限、会话撤销和过期", async (t) => {
             "instant.mjs",
             "packaging.mjs",
             "packaging-db.mjs",
+            "product-bom.mjs",
+            "product-bom-db.mjs",
             "kingdee.mjs",
           ].map((path) => ({
             type: "ESModule",
@@ -1874,3 +1876,249 @@ test("重复包装仅告警并阻止受影响产品计算，不阻断整页加�
   for (const qty of [null, -1, 0.5, NaN])
     assert.throws(() => calculatePackaging(c, [{ ...a, qty }]), /非负整数/);
 });
+
+import {
+  buildProductBomCatalog,
+  normalizeProductBomRow,
+  sampleProductBom,
+} from "./product-bom.mjs";
+
+test("产品 BOM 校验与项目/产品目录分组", () => {
+  const row = normalizeProductBomRow({
+    project: "C10左舵",
+    product_name: "左仪表台氛围灯",
+    sku: "AA02-01FL101-02",
+    customer_code: "8041150-BA01",
+    site: "",
+    component_sku: "",
+    qty_per_unit: "",
+  });
+  assert.equal(row.component_sku, "");
+  assert.equal(row.qty_per_unit, 0);
+  assert.throws(
+    () =>
+      normalizeProductBomRow({
+        project: "C10左舵",
+        product_name: "左仪表台氛围灯",
+        sku: "AA02-01FL101-02",
+        component_sku: "AA02-01FL101-02",
+        qty_per_unit: 1,
+      }),
+    /自身/,
+  );
+  assert.throws(
+    () =>
+      normalizeProductBomRow({
+        project: "C10左舵",
+        product_name: "左仪表台氛围灯",
+        sku: "AA02-01FL101-02",
+        component_sku: "MD-01",
+        qty_per_unit: 0,
+      }),
+    /大于 0/,
+  );
+  assert.throws(
+    () =>
+      normalizeProductBomRow({
+        project: "C10左舵",
+        product_name: "左仪表台氛围灯",
+        sku: "AA02-01FL101-02",
+        component_sku: "",
+        qty_per_unit: 2,
+      }),
+    /子件编码/,
+  );
+  const catalog = buildProductBomCatalog(sampleProductBom());
+  assert.ok(catalog.projects.includes("X1 平台"));
+  const x1Products = catalog.byProject.get("X1 平台");
+  assert.equal(x1Products.length, 2);
+  const star = x1Products.find((p) => p.sku === "AF-3101");
+  assert.equal(star.bom.length, 2);
+});
+
+test("生产计划按项目、产品、数量、开工日录入并支持改期", () => {
+  const s = blank();
+  apply(
+    s,
+    {
+      type: "plan",
+      project: "C10左舵",
+      productName: "左仪表台氛围灯",
+      sku: "AA02-01FL101-02",
+      qty: 500,
+      startDate: day(2),
+    },
+    { name: "计划员", role: "生产计划" },
+  );
+  apply(
+    s,
+    {
+      type: "plan",
+      project: "CX810",
+      productName: "中控氛围灯总成",
+      qty: 64,
+      startDate: day(0),
+    },
+    { name: "计划员", role: "生产计划" },
+  );
+  const plans = analyze(s).plans;
+  assert.equal(plans.length, 2);
+  assert.equal(plans[0].project, "CX810");
+  assert.equal(plans[0].startDate, day(0));
+  assert.equal(plans[0].unlinked, true);
+  assert.equal(plans[0].ready, 0);
+  assert.equal(plans[1].project, "C10左舵");
+  assert.throws(
+    () =>
+      apply(
+        s,
+        { type: "finish", id: plans[0].id, qty: 1, ref: "RK" },
+        { name: "仓管", role: "仓库" },
+      ),
+    /尚未关联仓库/,
+  );
+  apply(
+    s,
+    {
+      type: "revise",
+      id: plans[0].id,
+      startDate: day(5),
+      ref: "调整开工日",
+    },
+    { name: "计划员", role: "生产计划" },
+  );
+  const after = analyze(s).plans;
+  assert.equal(after[0].project, "C10左舵");
+  assert.equal(after[1].startDate, day(5));
+  assert.equal(after[1].due, day(5));
+});
+
+test("D1 product_bom 迁移与 /api/product-bom 增删改查", async (t) => {
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      workers: [
+        {
+          name: "ws",
+          bindings: { USERS: "[]" },
+          modules: [
+            "worker.mjs",
+            "domain.mjs",
+            "demand.mjs",
+            "warehouse.mjs",
+            "auth.mjs",
+            "legacy.mjs",
+            "instant.mjs",
+            "packaging.mjs",
+            "packaging-db.mjs",
+            "product-bom.mjs",
+            "product-bom-db.mjs",
+            "kingdee.mjs",
+          ].map((path) => ({
+            type: "ESModule",
+            path,
+          })),
+          compatibilityDate: "2026-06-01",
+          d1Databases: ["DB"],
+          durableObjects: { STORE: { className: "Ledger", useSQLite: true } },
+        },
+      ],
+    }),
+  );
+  t.after(() => mf.dispose());
+  const db = await mf.getD1Database("DB");
+  for (const file of [
+    "migrations/0001_auth.sql",
+    "migrations/0002_planning_roles.sql",
+    "migrations/0003_legacy.sql",
+    "migrations/0004_admin_activation.sql",
+    "migrations/0006_product_bom.sql",
+  ]) {
+    const sql = readFileSync(file, "utf8")
+      .split(/\r?\n/)
+      .filter((line) => !line.trim().startsWith("--"))
+      .join(" ");
+    await db.exec(sql);
+  }
+  const makeToken = async (name, role) => {
+    const password = crypto.randomUUID();
+    const { salt, hash } = await passwordHash(password);
+    await db
+      .prepare("INSERT INTO users(name, role, salt, password_hash) VALUES (?, ?, ?, ?)")
+      .bind(name, role, salt, hash)
+      .run();
+    const loginRes = await mf.dispatchFetch("https://test.invalid/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, password }),
+    });
+    assert.equal(loginRes.status, 200);
+    return (await loginRes.json()).token;
+  };
+  const techToken = await makeToken("技术员", "技术");
+  const planToken = await makeToken("计划员", "生产计划");
+  const req = (path, method, token, body) =>
+    mf.dispatchFetch("https://test.invalid" + path, {
+      method,
+      headers: {
+        Authorization: "Bearer " + token,
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+
+  // 计划员无写入权限
+  const forbid = await req("/api/product-bom", "POST", planToken, {
+    project: "C10左舵",
+    product_name: "左仪表台氛围灯",
+    sku: "AA02-01FL101-02",
+  });
+  assert.equal(forbid.status, 403);
+
+  // 技术员新增空子件产品建档行
+  const createdRes = await req("/api/product-bom", "POST", techToken, {
+    project: "C10左舵",
+    product_name: "左仪表台氛围灯",
+    sku: "AA02-01FL101-02",
+    customer_code: "8041150-BA01",
+    site: "一厂 · 主仓",
+  });
+  assert.equal(createdRes.status, 201);
+  const { row } = await createdRes.json();
+  assert.equal(row.project, "C10左舵");
+  assert.equal(row.component_sku, "");
+
+  // 重复空子件建档行返回 409
+  const dupRes = await req("/api/product-bom", "POST", techToken, {
+    project: "C10左舵",
+    product_name: "左仪表台氛围灯",
+    sku: "AA02-01FL101-02",
+  });
+  assert.equal(dupRes.status, 409);
+
+  // 更新补充子件 BOM
+  const updRes = await req(`/api/product-bom/${row.id}`, "PUT", techToken, {
+    ...row,
+    component_sku: "MD-01",
+    component_name: "发光模组",
+    qty_per_unit: 2,
+    unit: "件",
+  });
+  assert.equal(updRes.status, 200);
+  const updated = (await updRes.json()).row;
+  assert.equal(updated.qty_per_unit, 2);
+
+  // 计划员可读列表
+  const listRes = await req("/api/product-bom", "GET", planToken);
+  assert.equal(listRes.status, 200);
+  const list = await listRes.json();
+  assert.equal(list.rows.length, 1);
+  assert.equal(list.summary.products, 1);
+
+  // 删除
+  const delRes = await req(`/api/product-bom/${row.id}`, "DELETE", techToken);
+  assert.equal(delRes.status, 200);
+  const listAfter = await (await req("/api/product-bom", "GET", planToken)).json();
+  assert.equal(listAfter.rows.length, 0);
+});
+
+

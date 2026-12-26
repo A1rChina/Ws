@@ -187,16 +187,23 @@ export function sample() {
       sent: shipped,
       received: i < 5 ? q : i === 5 ? 500 : 0,
     });
-    if (i >= 5 && i !== 8 && i !== 12)
+    if (i >= 5 && i !== 8 && i !== 12) {
+      const prodIdx = i % 6;
+      const startDate = day(i - 8);
       s.plans.push({
         id: "PP-" + (1701 + i),
+        project: ["X1 平台", "E3 车型", "T9 SUV", "L5 轿跑", "H7 纯电", "X1 平台"][prodIdx],
+        productName: products[prodIdx],
+        customerCode: "OEM-" + (60201 + prodIdx),
         sku,
         site,
         qty: q,
         done: [600, 320, 350, 0, 200, 360][i - 5] || 0,
-        due: day(i - 8),
+        startDate,
+        due: startDate,
         owner: "王磊",
       });
+    }
   });
   [1, 2, 3].forEach((offset, idx) => {
     const p = parsePeriod(monthKey(offset));
@@ -526,20 +533,34 @@ export function analyze(s) {
         item: items.get(key(b.site, b.sku)),
       };
     });
+  const planDate = (p) => p.startDate || p.due || "";
   const plans = [...s.plans]
-    .sort((a, b) => a.due.localeCompare(b.due))
+    .sort((a, b) => planDate(a).localeCompare(planDate(b)))
     .map((p) => {
-      const item = items.get(key(p.site, p.sku)),
-        left = p.qty - p.done;
-      let ready = item.bom.length ? left : 0;
-      const parts = item.bom.map((m) => {
+      const item =
+        p.site && p.sku ? items.get(key(p.site, p.sku)) || null : null;
+      const left = p.qty - p.done;
+      const bomList = item?.bom || [];
+      let ready = bomList.length ? left : 0;
+      const parts = bomList.map((m) => {
         const material = items.get(key(p.site, m.sku)),
           need = m.rate * left,
           held = allocate(p.site, m.sku, need);
         ready = Math.min(ready, Math.floor(held / m.rate));
         return { ...m, material, need, held, gap: need - held };
       });
-      return { ...p, item, left, ready, parts };
+      const startDate = planDate(p);
+      return {
+        ...p,
+        startDate,
+        due: startDate,
+        productName: p.productName || item?.name || p.sku || "未命名产品",
+        item,
+        unlinked: !item,
+        left,
+        ready,
+        parts,
+      };
     });
   return { orders, plans, batches, available };
 }
@@ -824,28 +845,82 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
           " 件";
       break;
     }
-    case "plan":
-      item(a.site, a.sku);
+    case "plan": {
+      const project =
+        typeof a.project === "string" ? a.project.trim().slice(0, 80) : "";
+      const productName =
+        typeof a.productName === "string"
+          ? a.productName.trim().slice(0, 120)
+          : "";
+      const customerCode =
+        typeof a.customerCode === "string"
+          ? a.customerCode.trim().slice(0, 80)
+          : "";
+      const sku = typeof a.sku === "string" ? a.sku.trim().slice(0, 80) : "";
+      let site = typeof a.site === "string" ? a.site.trim().slice(0, 80) : "";
+      ensure(
+        (project && productName) || (site && sku),
+        "请选择项目名称和产品",
+      );
+      if (!site && sku) {
+        const matched = s.items.find((i) => i.sku === sku);
+        if (matched) site = matched.site;
+      }
+      const matchedItem =
+        site && sku
+          ? s.items.find((i) => i.site === site && i.sku === sku) || null
+          : null;
+      if (!project && !productName)
+        ensure(matchedItem, "仓库中没有该编码 " + sku);
+      if (a.startDate !== undefined && a.startDate !== "") date(a.startDate);
+      if (a.due !== undefined && a.due !== "") date(a.due);
+      const startDate = date(a.startDate || a.due);
+      const rawId =
+        typeof a.id === "string" && a.id.trim()
+          ? a.id.trim()
+          : "PP-" +
+            Date.now().toString().slice(-7) +
+            (s.plans.length ? "-" + (s.plans.length + 1) : "");
+      const planId = unique(s.plans, rawId);
+      const planOwner =
+        typeof a.owner === "string" && a.owner.trim()
+          ? word(a.owner)
+          : word(user.name || "计划员");
+      const finalName = productName || matchedItem?.name || sku;
       s.plans.push({
-        id: unique(s.plans, a.id),
-        sku: a.sku,
-        site: a.site,
+        id: planId,
+        project,
+        productName: finalName,
+        customerCode,
+        sku,
+        site,
         qty: num(a.qty),
-        due: date(a.due),
-        owner: word(a.owner),
+        startDate,
+        due: startDate,
+        owner: planOwner,
         done: 0,
       });
+      note = [project, finalName, "开工日 " + startDate]
+        .filter(Boolean)
+        .join(" · ");
       break;
+    }
     case "revise": {
       const p = s.plans.find((p) => p.id === a.id);
       ensure(p && p.done < p.qty, "计划已完成或不存在");
-      note = p.due + " → " + date(a.due) + " · " + word(a.ref);
-      p.due = a.due;
+      const prevDate = p.startDate || p.due || "";
+      if (a.startDate !== undefined && a.startDate !== "") date(a.startDate);
+      if (a.due !== undefined && a.due !== "") date(a.due);
+      const nextDate = date(a.startDate || a.due);
+      note = prevDate + " → " + nextDate + " · " + word(a.ref);
+      p.startDate = nextDate;
+      p.due = nextDate;
       break;
     }
     case "finish": {
       const p = analyze(s).plans.find((p) => p.id === a.id);
-      ensure(p && num(a.qty) <= p.ready, "超过齐套可生产数量");
+      ensure(p && p.item, "该计划尚未关联仓库与内部编码，暂不可完工入库");
+      ensure(num(a.qty) <= p.ready, "超过齐套可生产数量");
       for (const m of p.parts) m.material.stock -= m.rate * a.qty;
       p.item.stock += a.qty;
       s.plans.find((r) => r.id === a.id).done += a.qty;

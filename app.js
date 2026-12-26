@@ -1,5 +1,11 @@
 import { mountPackaging } from "./packaging-view.mjs";
 import { normalizeBomRow, samplePackagingBom } from "./packaging.mjs";
+import { mountProductBom } from "./product-bom-view.mjs";
+import {
+  buildProductBomCatalog,
+  normalizeProductBomRow,
+  sampleProductBom,
+} from "./product-bom.mjs";
 import { openMatrix } from "./matrix.mjs";
 import readXlsxFile, { readSheetNames } from "read-excel-file";
 import { instantPreview, exportTime } from "./instant.mjs";
@@ -192,7 +198,7 @@ const types = {
   batch: "拆分交付",
   reviseBatch: "调整交付批次",
   plan: "新增生产计划",
-  revise: "调整完工日",
+  revise: "调整开工日",
   item: "建立库存档案",
   lead: "调整采购周期",
   count: "更新库存",
@@ -219,6 +225,7 @@ let periodMode = "",
   demandView = "board",
   demandKind = "",
   demandProject = "",
+  planView = "plans",
   whTab = "",
   s,
   d,
@@ -475,6 +482,130 @@ function createPackagingApi() {
       }),
   };
 }
+const prodBomStorageKey = "ways-product-bom-v1";
+let productBomRows = null;
+function createProductBomApi() {
+  if (offline) {
+    const read = () => {
+      try {
+        const raw = localStorage.getItem(prodBomStorageKey);
+        if (raw) return JSON.parse(raw);
+      } catch {}
+      const seed = sampleProductBom();
+      localStorage.setItem(prodBomStorageKey, JSON.stringify(seed));
+      return seed;
+    };
+    const write = (rows) =>
+      localStorage.setItem(prodBomStorageKey, JSON.stringify(rows));
+    const dupKey = (r) =>
+      JSON.stringify([
+        r.project,
+        r.sku,
+        String(r.component_sku || "").toUpperCase(),
+      ]);
+    const nowText = () =>
+      new Date().toISOString().slice(0, 19).replace("T", " ");
+    return {
+      async list() {
+        const rows = read();
+        productBomRows = rows;
+        return { rows };
+      },
+      async create(payload) {
+        const rows = read();
+        const item = normalizeProductBomRow(payload);
+        if (rows.some((r) => dupKey(r) === dupKey(item)))
+          throw Error("同一项目与产品编码下已存在相同子件记录");
+        const id = rows.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0) + 1;
+        const row = {
+          id,
+          ...item,
+          updated_at: nowText(),
+          updated_by: s?.user?.name || "演示管理员",
+        };
+        rows.push(row);
+        write(rows);
+        productBomRows = rows;
+        return { row };
+      },
+      async update(id, payload) {
+        const rows = read();
+        const idx = rows.findIndex((r) => Number(r.id) === Number(id));
+        if (idx < 0) throw Error("产品 BOM 记录不存在");
+        const item = normalizeProductBomRow(payload);
+        if (rows.some((r, i) => i !== idx && dupKey(r) === dupKey(item)))
+          throw Error("同一项目与产品编码下已存在相同子件记录");
+        const row = {
+          id: rows[idx].id,
+          ...item,
+          updated_at: nowText(),
+          updated_by: s?.user?.name || "演示管理员",
+        };
+        rows[idx] = row;
+        write(rows);
+        productBomRows = rows;
+        return { row };
+      },
+      async remove(id) {
+        const rows = read();
+        const next = rows.filter((r) => Number(r.id) !== Number(id));
+        if (next.length === rows.length) throw Error("产品 BOM 记录不存在");
+        write(next);
+        productBomRows = next;
+        return { ok: true, id: Number(id) };
+      },
+      async batchDelete(ids) {
+        const removeSet = new Set(ids.map(Number));
+        const rows = read();
+        const next = rows.filter((r) => !removeSet.has(Number(r.id)));
+        write(next);
+        productBomRows = next;
+        return { ok: true, deleted: rows.length - next.length };
+      },
+    };
+  }
+  async function request(path = "", options = {}) {
+    const r = await fetch("/api/product-bom" + path, {
+      ...options,
+      headers: {
+        Authorization: authorization(),
+        ...(options.body ? { "Content-Type": "application/json" } : {}),
+        ...(options.headers || {}),
+      },
+    });
+    const data = await r.json().catch(() => ({}));
+    if (r.status === 401) {
+      sessionStorage.removeItem(sessionKey);
+      login(new URLSearchParams(location.search).get("activate") === "1");
+      throw Error("请重新登录");
+    }
+    if (!r.ok) throw Error(data.error || "服务暂不可用");
+    return data;
+  }
+  return {
+    list: () => request(""),
+    create: (payload) =>
+      request("", { method: "POST", body: JSON.stringify(payload) }),
+    update: (id, payload) =>
+      request("/" + encodeURIComponent(id), {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      }),
+    remove: (id) =>
+      request("/" + encodeURIComponent(id), { method: "DELETE" }),
+    batchDelete: (ids) =>
+      request("/batch-delete", {
+        method: "POST",
+        body: JSON.stringify({ ids }),
+      }),
+  };
+}
+async function ensureProductBomRows(force = false) {
+  if (!force && Array.isArray(productBomRows)) return productBomRows;
+  const res = await createProductBomApi().list();
+  productBomRows = Array.isArray(res?.rows) ? res.rows : [];
+  return productBomRows;
+}
 function login(activate = false) {
   for (const selector of ["article", "header", "nav", "#quick", "#side"])
     $(selector).replaceChildren();
@@ -653,13 +784,19 @@ function calculate() {
       "production:" + m.p.id,
     );
   for (const p of plans.filter(
-    (p) => p.left && (!p.parts.length || p.due < day()),
+    (p) =>
+      p.left &&
+      (p.unlinked || !p.parts.length || (p.startDate || p.due) < day()),
   ))
     risk(
       "red",
       ShieldAlert,
-      !p.parts.length ? "未维护 BOM" : "生产计划延期",
-      p.id + " · " + p.item.name,
+      p.unlinked
+        ? "待关联仓库编码"
+        : !p.parts.length
+          ? "未维护 BOM"
+          : "已过开工日",
+      p.id + " · " + (p.project ? p.project + " / " : "") + p.productName,
       "production:" + p.id,
     );
   for (const b of batches.filter((b) => !b.late && b.gap))
@@ -734,7 +871,7 @@ const opt = (v, label, selected) =>
 function render() {
   calculate();
   if (page === 2) batches = batches.filter((b) => within(b.when));
-  if (page === 3) plans = plans.filter((p) => within(p.due));
+  if (page === 3) plans = plans.filter((p) => within(p.startDate || p.due));
   const navigation = [0, 1, 2, 3, 4, 5, 6, 9, 7, 8];
   $("nav").innerHTML = navigation
     .map(
@@ -821,7 +958,7 @@ function render() {
         " 批往期交付逾期",
       "仅支持人工录入（来源：SRM / 邮件）；当月正式订单可分解至交付计划，未来 3 月预测按时间轴滚动对比",
       "按主机厂要求到货时间排序 · 北京时间",
-      "按完工日期优先分配物料，支持半成品与备货计划",
+      "按项目名称、产品、数量和开工日排产，自动联动产品 BOM 数据库与物料齐套",
       "按单层 BOM 汇总，按同仓剩余库存计算齐套数量",
       "同仓台账数量直接参与交付分配和生产齐套计算",
       "库位档案、货位库存、扫码快速出入库，并与库存管理台账实时联动",
@@ -846,7 +983,10 @@ function render() {
         btn("件号映射", "mappings", "", Boxes) +
         act("order", "", "primary", "新增需求", Plus)
       : page === 3
-        ? act("plan", "", "primary", "新增计划", Plus)
+        ? planView === "bom"
+          ? btn("返回生产计划", "planView:plans", "", ChevronLeft)
+          : btn("产品 BOM", "planView:bom", "", Boxes) +
+            act("plan", "", "primary", "新增计划", Plus)
         : page === 5
           ? act("importStock", "", "primary", "导入库存", Upload) +
             act("item", "", "", "新增物料", Plus)
@@ -862,6 +1002,28 @@ function render() {
                 : ""
               : "") +
     '</div></div><div id="body"></div>';
+  if (page === 3 && planView === "bom")
+    return mountProductBom($("#body"), {
+      esc,
+      opt,
+      btn,
+      tag,
+      show,
+      field,
+      optField,
+      notice,
+      toast,
+      canEdit: allow("bom"),
+      api: createProductBomApi(),
+      sites: [...new Set(s.items.map((x) => x.site).filter(Boolean))],
+      onBack: () => {
+        planView = "plans";
+        render();
+      },
+      onChange: (rows) => {
+        productBomRows = rows;
+      },
+    });
   if (page === 9)
     return mountPackaging($("#body"), {
       esc,
@@ -973,8 +1135,10 @@ function lookup() {
       "production:" + p.id,
       "生产",
       p.id,
-      p.item.name,
-      p.site,
+      p.project || "",
+      p.productName,
+      p.sku || "",
+      p.site || "",
       p.owner,
     ]),
     ...s.items.map((i, n) => ["stock:" + n, "库存", i.sku, i.name, i.site]),
@@ -1849,22 +2013,24 @@ function listing(p, short = false) {
         "</div>",
     ]);
   } else if (p === 3) {
-    heads = "计划单号 仓库 产品 计划完工 数量 完工进度 齐套可做 负责人";
+    heads = "计划单号 项目名称 产品 数量 开工日 完工进度 齐套可做 负责人";
     rows = plans
       .filter((p) => !filter || p.left)
       .map((p) => [
         "production:" + p.id,
         esc(p.id),
-        esc(p.site),
-        esc(p.item.name),
-        p.due,
+        esc(p.project || "—"),
+        esc(p.productName) + (p.sku ? " <small>" + esc(p.sku) + "</small>" : ""),
         fmt(p.qty),
+        p.startDate || p.due,
         progress(p.done, p.qty),
         !p.left
           ? tag("已完成", "green")
-          : !p.parts.length
-            ? tag("无 BOM", "red")
-            : tag(fmt(p.ready), p.ready < p.left ? "orange" : "green"),
+          : p.unlinked
+            ? tag("待关联仓库", "orange")
+            : !p.parts.length
+              ? tag("无 BOM", "red")
+              : tag(fmt(p.ready), p.ready < p.left ? "orange" : "green"),
         esc(p.owner),
       ]);
   } else if (p === 4) {
@@ -2807,67 +2973,159 @@ function command(type, id) {
             : ""),
       );
     }
-    case "batch":
-    case "plan":
+    case "batch": {
       if (!s.items.length) return show("请先建档", btn("打开库存管理", "go:5"));
-      if (type === "batch") {
-        const preferred = o.deliverableMappings?.[0];
-        const preferredIdx = preferred
-          ? s.items.findIndex(
-              (x) => x.site === preferred.site && x.sku === preferred.sku,
-            )
-          : -1;
-        return edit(
-          notice(
-            esc(
-              o.id +
-                " · " +
-                o.customer +
-                " · " +
-                o.part +
-                "（" +
-                o.rawPeriod +
-                "）",
-            ) +
-              "<br>有效总量 " +
-              fmt(o.qty) +
-              " 件，已分批 " +
-              fmt(o.allocated) +
-              " 件，剩余可分 " +
-              fmt(o.balance) +
-              " 件。请确认适用内部编码版本可交付。" +
-              (o.granularity === "month"
-                ? "<br>当前追加 " +
-                  fmt(o.extra) +
-                  " 件。超出剩余量的部分自动记为追加，归入原需求月份。"
-                : ""),
-          ) +
-            idField("批次编号", "DL") +
-            choose(o.mappings, preferredIdx) +
-            field("主机厂收货地点", "dest", "text", o.dest || "") +
-            field(
-              "要求到货时间（北京时间）",
-              "when",
-              "datetime-local",
-              (o.rawPeriod === monthKey() ? day() : o.period) + "T09:00",
-            ) +
-            number("本次下推数量", "qty", o.balance || ""),
-          (a) => ({ ...skuData(a), po: id }),
-        );
-      }
+      const preferred = o.deliverableMappings?.[0];
+      const preferredIdx = preferred
+        ? s.items.findIndex(
+            (x) => x.site === preferred.site && x.sku === preferred.sku,
+          )
+        : -1;
       return edit(
-        idField("计划单号", "PP") +
-          choose() +
-          pair(
-            number("生产数量", "qty"),
-            field("计划完工日", "due", "date", day()),
+        notice(
+          esc(
+            o.id +
+              " · " +
+              o.customer +
+              " · " +
+              o.part +
+              "（" +
+              o.rawPeriod +
+              "）",
           ) +
-          owner() +
-          notice(
-            "独立登记成品或半成品计划。请先核对已有计划，未完工数量不计入可发库存。",
-          ),
-        skuData,
+            "<br>有效总量 " +
+            fmt(o.qty) +
+            " 件，已分批 " +
+            fmt(o.allocated) +
+            " 件，剩余可分 " +
+            fmt(o.balance) +
+            " 件。请确认适用内部编码版本可交付。" +
+            (o.granularity === "month"
+              ? "<br>当前追加 " +
+                fmt(o.extra) +
+                " 件。超出剩余量的部分自动记为追加，归入原需求月份。"
+              : ""),
+        ) +
+          idField("批次编号", "DL") +
+          choose(o.mappings, preferredIdx) +
+          field("主机厂收货地点", "dest", "text", o.dest || "") +
+          field(
+            "要求到货时间（北京时间）",
+            "when",
+            "datetime-local",
+            (o.rawPeriod === monthKey() ? day() : o.period) + "T09:00",
+          ) +
+          number("本次下推数量", "qty", o.balance || ""),
+        (a) => ({ ...skuData(a), po: id }),
       );
+    }
+    case "plan": {
+      const renderPlanForm = (bomRows) => {
+        const catalog = buildProductBomCatalog(bomRows);
+        if (!catalog.projects.length) {
+          return show(
+            "新增生产计划",
+            notice(
+              "产品 BOM 数据库暂无可选的项目与产品，请先在「产品 BOM」中维护。",
+            ) + btn("打开产品 BOM", "planView:bom", "primary", Boxes),
+          );
+        }
+        const firstProject = catalog.projects[0];
+        const buildProductOptions = (proj) =>
+          (catalog.byProject.get(proj) || [])
+            .map((prod) =>
+              opt(
+                prod.key,
+                prod.product_name +
+                  " · " +
+                  prod.sku +
+                  (prod.customer_code ? "（" + prod.customer_code + "）" : ""),
+              ),
+            )
+            .join("");
+        edit(
+          select(
+            "项目名称",
+            "project",
+            catalog.projects.map((proj) => opt(proj, proj, firstProject)).join(""),
+          ) +
+            select("产品", "productKey", buildProductOptions(firstProject)) +
+            pair(
+              number("数量", "qty"),
+              field("开工日", "startDate", "date", day()),
+            ) +
+            '<div id="planBomHint" role="status"></div>',
+          (a) => {
+            const chosen = catalog.byKey.get(a.productKey);
+            if (!chosen) throw Error("请选择有效产品");
+            let mappedSite = chosen.site || "";
+            if (!mappedSite) {
+              const pm = (s.partMappings || []).find(
+                (m) =>
+                  m.canProduce !== false &&
+                  (m.sku === chosen.sku ||
+                    (chosen.customer_code && m.part === chosen.customer_code)),
+              );
+              if (pm?.site) mappedSite = pm.site;
+              else {
+                const it = s.items.find((i) => i.sku === chosen.sku);
+                if (it?.site) mappedSite = it.site;
+              }
+            }
+            return {
+              project: chosen.project,
+              productName: chosen.product_name,
+              customerCode: chosen.customer_code || "",
+              sku: chosen.sku,
+              site: mappedSite,
+              qty: Number(a.qty),
+              startDate: a.startDate,
+            };
+          },
+        );
+        const projEl = modal.querySelector('select[name="project"]');
+        const prodEl = modal.querySelector('select[name="productKey"]');
+        const hintEl = modal.querySelector("#planBomHint");
+        const updateHint = () => {
+          const chosen = catalog.byKey.get(prodEl?.value);
+          if (!hintEl || !chosen) return;
+          const siteLabel =
+            chosen.site ||
+            (s.items.find((i) => i.sku === chosen.sku)?.site ?? "");
+          const linked =
+            siteLabel &&
+            s.items.some((i) => i.site === siteLabel && i.sku === chosen.sku);
+          const partsText = chosen.bom.length
+            ? `已配置 ${chosen.bom.length} 项子件 BOM`
+            : "待补充子件 BOM";
+          hintEl.innerHTML = notice(
+            linked
+              ? `自动关联仓库：${esc(siteLabel)} / ${esc(chosen.sku)} · ${partsText}`
+              : `产品编码：${esc(chosen.sku)} · ${partsText}（暂未关联仓库库存，仍可先行排产）`,
+          );
+        };
+        if (projEl && prodEl) {
+          projEl.onchange = () => {
+            prodEl.innerHTML = buildProductOptions(projEl.value);
+            updateHint();
+          };
+          prodEl.onchange = updateHint;
+          updateHint();
+        }
+      };
+      if (Array.isArray(productBomRows)) return renderPlanForm(productBomRows);
+      show("新增生产计划", notice("正在加载产品 BOM 数据库…"));
+      ensureProductBomRows()
+        .then((rows) => renderPlanForm(rows))
+        .catch((err) =>
+          show(
+            "新增生产计划",
+            notice(esc(err.message || "加载产品 BOM 数据库失败")) +
+              btn("打开产品 BOM", "planView:bom", "", Boxes),
+          ),
+        );
+      return;
+    }
     case "reviseDemand": {
       const defSource = demandSources.includes(o.source)
         ? o.source
@@ -3222,11 +3480,18 @@ function command(type, id) {
     case "production":
       return show(
         esc(id),
-        info(p.item) +
+        (p.item
+          ? info(p.item)
+          : detail(
+              ["项目名称", p.project || "—"],
+              ["产品", p.productName + (p.sku ? " / " + p.sku : "")],
+              ["客户件号", p.customerCode || "—"],
+            ) + notice("该计划暂未关联仓库库存，请联系技术岗或管理员在库存管理建档并匹配仓库。")) +
           detail(
-            ["完工日", p.due],
+            ...(p.item && p.project ? [["项目名称", p.project]] : []),
+            ["开工日", p.startDate || p.due],
             ["计划 / 已完成", p.qty + " / " + p.done],
-            ["当前可做", p.ready],
+            ["当前可做", p.unlinked ? "待关联仓库" : p.ready],
           ) +
           (p.parts
             .map((m) =>
@@ -3235,8 +3500,11 @@ function command(type, id) {
                 "stock:" + s.items.indexOf(m.material),
               ),
             )
-            .join("") || notice("暂无 BOM，请由技术人员维护。")) +
-          btn("查看产出物料", "stock:" + s.items.indexOf(p.item)) +
+            .join("") ||
+            (p.item ? notice("暂无 BOM，请由技术人员维护。") : "")) +
+          (p.item
+            ? btn("查看产出物料", "stock:" + s.items.indexOf(p.item))
+            : "") +
           (p.left && p.parts.length
             ? act("whPickCreate", "plan:" + p.id, "", "下发领料单")
             : "") +
@@ -3244,10 +3512,13 @@ function command(type, id) {
           (p.left ? act("revise", id, "") : ""),
       );
     case "revise":
-      return edit(field("新完工日期", "due", "date", p.due) + ref(), (a) => ({
-        ...a,
-        id,
-      }));
+      return edit(
+        field("新开工日期", "startDate", "date", p.startDate || p.due) + ref(),
+        (a) => ({
+          ...a,
+          id,
+        }),
+      );
     case "item": {
       const sites = [...new Set(s.items.map((x) => x.site).filter(Boolean))];
       return edit(
@@ -4065,6 +4336,12 @@ document.addEventListener("click", (e) => {
       break;
     case "demandView":
       demandView = id;
+      render();
+      break;
+    case "planView":
+      if (modal.open) modal.close();
+      page = 3;
+      planView = id === "bom" ? "bom" : "plans";
       render();
       break;
     case "demandMonth":
