@@ -56,6 +56,7 @@ import {
   day,
   monthKey,
   isoWeekPeriod,
+  parsePeriod,
   demandTier,
   sample,
   apply,
@@ -272,12 +273,17 @@ function show(title, html, submit, label = "保存") {
         "</button></form>"
       : '<div class="stack">' + html + "</div>");
   if (modal.querySelector("#itemFilter")) setupItemFilter();
+  if (modal.querySelector(".tone-dropzone")) setupDropzones(modal);
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
   if (submit) modal.querySelector("input,select,textarea")?.focus();
   else if (s)
     modal.querySelector("[data-a=close]")?.focus({ preventScroll: true });
-  if (submit)
+  if (submit) {
+    $("form").addEventListener("input", (ev) => {
+      if (ev.target?.getAttribute?.("aria-invalid") === "true")
+        ev.target.removeAttribute("aria-invalid");
+    });
     $("form").onsubmit = async (e) => {
       e.preventDefault();
       if (busy) return;
@@ -300,6 +306,7 @@ function show(title, html, submit, label = "保存") {
         busy = false;
       }
     };
+  }
 }
 const sessionKey = "ways-session";
 if (!offline) sessionStorage.removeItem("ways");
@@ -863,6 +870,7 @@ function render() {
       tag,
       show,
       field,
+      optField,
       notice,
       detail,
       download,
@@ -2145,6 +2153,236 @@ const select = (t, n, opts) =>
 const pair = (a, b) => '<div class="pair">' + a + b + "</div>";
 const number = (t, n, v = "", min = 1) =>
   field(t, n, "number", v, 'min="' + min + '"');
+const unitField = (t, n, v = "", min = 1, unit = "件", step = 1) =>
+  '<label class="tone-field">' +
+  t +
+  '<div class="tone-input-group"><input class="tone-input" required name="' +
+  n +
+  '" type="number" value="' +
+  esc(v) +
+  '" min="' +
+  min +
+  '" step="' +
+  step +
+  '"><span class="tone-input-group-addon">' +
+  esc(unit) +
+  "</span></div></label>";
+const segRadio = (n, items, checkedVal, extra = "") =>
+  '<div class="seg-control full" role="radiogroup" ' +
+  extra +
+  ">" +
+  items
+    .map(
+      ([v, label]) =>
+        '<label><input type="radio" name="' +
+        n +
+        '" value="' +
+        esc(v) +
+        '"' +
+        (String(v) === String(checkedVal) ? " checked" : "") +
+        ">" +
+        esc(label) +
+        "</label>",
+    )
+    .join("") +
+  "</div>";
+const fileField = (t, n, accept, hint = "点击或拖拽文件到此处") =>
+  '<div class="tone-field"><span class="tone-label">' +
+  esc(t) +
+  '</span><div class="tone-dropzone">' +
+  '<input required name="' +
+  n +
+  '" type="file" accept="' +
+  esc(accept) +
+  '" aria-label="' +
+  esc(t) +
+  '">' +
+  '<span class="tone-dropzone-title">' +
+  esc(hint) +
+  '</span><span class="tone-dropzone-meta" data-file-meta>支持格式：' +
+  esc(accept) +
+  "</span></div></div>";
+const fmtFileSize = (bytes) =>
+  bytes >= 1048576
+    ? (bytes / 1048576).toFixed(2) + " MB"
+    : bytes >= 1024
+      ? (bytes / 1024).toFixed(1) + " KB"
+      : bytes + " B";
+function setupDropzones(root) {
+  for (const zone of root.querySelectorAll(".tone-dropzone")) {
+    const input = zone.querySelector('input[type="file"]');
+    const title = zone.querySelector(".tone-dropzone-title");
+    const meta = zone.querySelector("[data-file-meta]");
+    if (!input) continue;
+    const defaultTitle = title?.textContent || "";
+    const defaultMeta = meta?.textContent || "";
+    const syncFileUi = () => {
+      const f = input.files?.[0];
+      zone.classList.toggle("has-file", Boolean(f));
+      if (f) {
+        if (title) title.textContent = f.name;
+        if (meta) meta.textContent = fmtFileSize(f.size) + " · 点击或拖入可更换";
+      } else {
+        if (title) title.textContent = defaultTitle;
+        if (meta) meta.textContent = defaultMeta;
+      }
+    };
+    input.addEventListener("change", syncFileUi);
+    for (const ev of ["dragenter", "dragover"]) {
+      zone.addEventListener(ev, (e) => {
+        e.preventDefault();
+        zone.classList.add("is-dragover");
+      });
+    }
+    for (const ev of ["dragleave", "drop"]) {
+      zone.addEventListener(ev, (e) => {
+        e.preventDefault();
+        zone.classList.remove("is-dragover");
+      });
+    }
+    zone.addEventListener("drop", (e) => {
+      const files = e.dataTransfer?.files;
+      if (files?.length) {
+        try {
+          input.files = files;
+        } catch {}
+        syncFileUi();
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    });
+  }
+}
+const periodMeta = {
+  day: { label: "日", type: "date", ph: "YYYY-MM-DD" },
+  month: { label: "月", type: "month", ph: "YYYY-MM" },
+  week: { label: "周", type: "week", ph: "YYYY-Www" },
+};
+const detectGranularity = (raw, fallback = "month") =>
+  /^\d{4}-\d\d-\d\d$/.test(raw || "")
+    ? "day"
+    : /^\d{4}-[Ww]\d\d$/.test(raw || "")
+      ? "week"
+      : /^\d{4}-\d\d$/.test(raw || "")
+        ? "month"
+        : fallback;
+const periodPickerHtml = (idPrefix, label, initialRaw, allowed = ["day", "month", "week"]) => {
+  const g = allowed.includes(detectGranularity(initialRaw, allowed[0]))
+    ? detectGranularity(initialRaw, allowed[0])
+    : allowed[0];
+  return (
+    '<div class="tone-field period-picker" id="' +
+    idPrefix +
+    'Wrap">' +
+    '<span class="tone-label">' +
+    esc(label) +
+    "</span>" +
+    '<div class="period-picker-row">' +
+    '<div class="seg-control" role="radiogroup" aria-label="期间粒度">' +
+    ["day", "month", "week"]
+      .map(
+        (k) =>
+          '<label><input type="radio" name="' +
+          idPrefix +
+          'Gran" value="' +
+          k +
+          '"' +
+          (k === g ? " checked" : "") +
+          (allowed.includes(k) ? "" : " disabled") +
+          ">" +
+          periodMeta[k].label +
+          "</label>",
+      )
+      .join("") +
+    "</div>" +
+    '<input class="tone-input" type="' +
+    periodMeta[g].type +
+    '" id="' +
+    idPrefix +
+    'Control" value="' +
+    esc(initialRaw || "") +
+    '" placeholder="' +
+    periodMeta[g].ph +
+    '" required>' +
+    "</div>" +
+    '<input type="hidden" name="rawPeriod" id="' +
+    idPrefix +
+    'Hidden" value="' +
+    esc(initialRaw || "") +
+    '">' +
+    '<span class="period-preview" id="' +
+    idPrefix +
+    'Preview" aria-live="polite"></span>' +
+    "</div>"
+  );
+};
+function bindPeriodPicker(idPrefix, initialRaw = "") {
+  const wrap = $("#" + idPrefix + "Wrap");
+  if (!wrap) return null;
+  const ctrl = $("#" + idPrefix + "Control");
+  const hidden = $("#" + idPrefix + "Hidden");
+  const preview = $("#" + idPrefix + "Preview");
+  const radios = [...wrap.querySelectorAll('input[type="radio"]')];
+  const defaultFor = (g) =>
+    g === "day"
+      ? day()
+      : g === "week"
+        ? isoWeekPeriod(Date.now() + 28800000 + 7 * 86400000)
+        : monthKey();
+  const updatePreview = () => {
+    const val = String(ctrl.value || "").trim();
+    hidden.value = val;
+    if (!val) {
+      preview.textContent = "";
+      preview.classList.remove("is-error");
+      ctrl.removeAttribute("aria-invalid");
+      return;
+    }
+    try {
+      const p = parsePeriod(val);
+      preview.textContent =
+        p.granularity === "day"
+          ? "交付日期：" + p.period
+          : "覆盖区间：" + p.period + " ~ " + p.periodEnd;
+      preview.classList.remove("is-error");
+      ctrl.removeAttribute("aria-invalid");
+    } catch (err) {
+      preview.textContent = err.message;
+      preview.classList.add("is-error");
+      ctrl.setAttribute("aria-invalid", "true");
+    }
+  };
+  const setGranularity = (g, nextVal) => {
+    const m = periodMeta[g] || periodMeta.month;
+    for (const r of radios) r.checked = r.value === g;
+    ctrl.type = m.type;
+    ctrl.placeholder = m.ph;
+    if (nextVal !== undefined) ctrl.value = nextVal;
+    else if (detectGranularity(ctrl.value, "") !== g)
+      ctrl.value = defaultFor(g);
+    updatePreview();
+  };
+  const setAllowed = (allowed, suggested) => {
+    for (const r of radios) r.disabled = !allowed.includes(r.value);
+    const cur = radios.find((r) => r.checked)?.value;
+    const nextG =
+      suggested && allowed.includes(detectGranularity(suggested, allowed[0]))
+        ? detectGranularity(suggested, allowed[0])
+        : allowed.includes(cur)
+          ? cur
+          : allowed[0];
+    setGranularity(nextG, suggested);
+  };
+  for (const r of radios) {
+    r.onchange = () => {
+      if (r.checked) setGranularity(r.value);
+    };
+  }
+  ctrl.oninput = updatePreview;
+  ctrl.onchange = updatePreview;
+  if (initialRaw) hidden.value = initialRaw;
+  updatePreview();
+  return { setGranularity, setAllowed, updatePreview };
+}
 const notice = (html) => '<div class="notice">' + html + "</div>";
 const detail = (...rows) =>
   notice(
@@ -2316,15 +2554,10 @@ function command(type, id) {
           '<div class="notice" id="customerInfoPreview"></div>' +
           pair(
             select("需求类型", "kind", kinds.map((k) => opt(k, k)).join("")),
-            number("需求数量（件）", "qty"),
+            unitField("需求数量", "qty", "", 1, "件"),
           ) +
+          periodPickerHtml("orderPeriod", "需求期间", monthKey(), ["day", "month"]) +
           pair(
-            field(
-              "时间（YYYY-MM-DD / YYYY-MM / YYYY-Www）",
-              "rawPeriod",
-              "text",
-              monthKey(),
-            ),
             select(
               "需求来源（已默认）",
               "source",
@@ -2334,17 +2567,17 @@ function command(type, id) {
                 )
                 .join(""),
             ),
-          ) +
-          field("需求编号（自动生成，可改）", "id", "text", autoId),
+            field("需求编号（自动生成，可改）", "id", "text", autoId),
+          ),
         (a) => ({ rows: [{ ...a, owner: s.user.name }] }),
       );
       const infoSelect = modal.querySelector("[name=customerInfoId]");
       const previewEl = $("#customerInfoPreview");
       const kindSelect = modal.querySelector("[name=kind]");
-      const periodInput = modal.querySelector("[name=rawPeriod]");
       const sourceSelect = modal.querySelector("[name=source]");
       const idInput = modal.querySelector("[name=id]");
       const hintEl = $("#orderPeriodHint");
+      const picker = bindPeriodPicker("orderPeriod", monthKey());
       const renderInfoPreview = () => {
         const info = profiles.find((c) => c.id === infoSelect.value);
         if (!info) {
@@ -2387,11 +2620,13 @@ function command(type, id) {
       const defaultsByKind = {
         [kinds[0]]: [
           monthKey(),
-          "当期正式订单，保存并映射编码后可分解至交付计划（支持 YYYY-MM-DD 或 YYYY-MM）",
+          ["day", "month"],
+          "当期正式订单，保存并映射编码后可分解至交付计划（可选日或月）",
         ],
         [kinds[1]]: [
           monthKey(1),
-          "未来 3 个月月度预测（必填 YYYY-MM，如 " +
+          ["month"],
+          "未来 3 个月月度预测（请选择月份，如 " +
             monthKey(1) +
             " ~ " +
             monthKey(3) +
@@ -2399,22 +2634,24 @@ function command(type, id) {
         ],
         [kinds[2]]: [
           isoWeekPeriod(Date.now() + 28800000 + 7 * 86400000),
-          "周滚动计划须填写 ISO 周次（格式 YYYY-Www，如 " +
+          ["week"],
+          "周滚动计划须选择 ISO 周次（如 " +
             isoWeekPeriod(Date.now() + 28800000 + 7 * 86400000) +
             "）",
         ],
-        [kinds[3]]: [day(), "每日要货须填写具体日期（格式 YYYY-MM-DD）"],
+        [kinds[3]]: [day(), ["day"], "每日要货须选择具体日期"],
       };
       let lastAutoPeriod = defaultsByKind[kinds[0]][0];
       kindSelect.onchange = () => {
-        const [suggested, hint] = defaultsByKind[kindSelect.value] || [
+        const [suggested, allowed, hint] = defaultsByKind[kindSelect.value] || [
           day(),
+          ["day", "month", "week"],
           "",
         ];
         hintEl.textContent = hint;
-        if (!periodInput.value || periodInput.value === lastAutoPeriod) {
-          periodInput.value = suggested;
-        }
+        const curVal = $("#orderPeriodHidden")?.value || "";
+        const nextVal = !curVal || curVal === lastAutoPeriod ? suggested : undefined;
+        picker?.setAllowed(allowed, nextVal);
         lastAutoPeriod = suggested;
         const nextId = makeDemandId(kindSelect.value);
         if (!idInput.value || idInput.value === autoId) {
@@ -2635,6 +2872,14 @@ function command(type, id) {
       const defSource = demandSources.includes(o.source)
         ? o.source
         : demandSources[0];
+      const allowedGran =
+        o.kind === kinds[1]
+          ? ["month"]
+          : o.kind === kinds[2]
+            ? ["week"]
+            : o.kind === kinds[3]
+              ? ["day"]
+              : ["day", "month"];
       edit(
         notice(
           esc(o.id + " · " + o.kind + " · " + o.customer + " · " + o.part) +
@@ -2644,23 +2889,18 @@ function command(type, id) {
             esc(o.rawPeriod) +
             "）。若变更与已分批/已发数量冲突，将转入待确认冲突。",
         ) +
+          '<div class="tone-field"><span class="tone-label">变更类型</span>' +
+          segRadio("opType", [["update", "调整数量或期间"], ["cancel", "取消该需求"]], "update") +
+          "</div>" +
           pair(
             select(
               "需求来源",
               "source",
               demandSources.map((v) => opt(v, v, defSource)).join(""),
             ),
-            select(
-              "变更类型",
-              "opType",
-              opt("update", "调整数量或期间", "update") +
-                opt("cancel", "取消该需求"),
-            ),
+            unitField("新数量", "qty", o.qty, 0, "件"),
           ) +
-          pair(
-            number("新数量（件）", "qty", o.qty, 0),
-            field("新期间", "rawPeriod", "text", o.rawPeriod),
-          ) +
+          periodPickerHtml("revPeriod", "新期间", o.rawPeriod, allowedGran) +
           optField("默认收货点（可选）", "dest", "text", o.dest || "") +
           field(
             "变更依据（SRM 单号或邮件主题）",
@@ -2678,14 +2918,18 @@ function command(type, id) {
           ref: a.ref,
         }),
       );
-      const opSelect = modal.querySelector("[name=opType]");
+      bindPeriodPicker("revPeriod", o.rawPeriod);
+      const opRadios = [...modal.querySelectorAll('[name="opType"]')];
       const qtyInput = modal.querySelector("[name=qty]");
-      opSelect.onchange = () => {
-        const isCancel = opSelect.value === "cancel";
-        qtyInput.disabled = isCancel;
-        if (isCancel) qtyInput.value = 0;
-        else if (qtyInput.value === "0") qtyInput.value = o.qty;
-      };
+      for (const r of opRadios) {
+        r.onchange = () => {
+          const isCancel =
+            opRadios.find((x) => x.checked)?.value === "cancel";
+          qtyInput.disabled = isCancel;
+          if (isCancel) qtyInput.value = 0;
+          else if (qtyInput.value === "0") qtyInput.value = o.qty;
+        };
+      }
       return;
     }
     case "reviseBatch":
@@ -2807,19 +3051,37 @@ function command(type, id) {
             (x) => x.site === editing.site && x.sku === editing.sku,
           )
         : -1;
+      const custList = [
+        ...new Set([
+          ...(s.customerInfos || []).map((c) => c.customer),
+          ...(s.partMappings || []).map((m) => m.customer),
+        ].filter(Boolean)),
+      ];
+      const partList = [
+        ...new Set([
+          ...(s.customerInfos || []).map((c) => c.part),
+          ...(s.partMappings || []).map((m) => m.part),
+        ].filter(Boolean)),
+      ];
       return edit(
-        idField("映射编号", "PM").replace(
-          'value="' + esc("PM-" + Date.now().toString().slice(-7)) + '"',
-          'value="' +
-            esc(editing?.id || "PM-" + Date.now().toString().slice(-7)) +
-            '"',
-        ) +
+        '<datalist id="mapCustList">' +
+          custList.map((v) => '<option value="' + esc(v) + '"></option>').join("") +
+          '</datalist><datalist id="mapPartList">' +
+          partList.map((v) => '<option value="' + esc(v) + '"></option>').join("") +
+          "</datalist>" +
+          idField("映射编号", "PM").replace(
+            'value="' + esc("PM-" + Date.now().toString().slice(-7)) + '"',
+            'value="' +
+              esc(editing?.id || "PM-" + Date.now().toString().slice(-7)) +
+              '"',
+          ) +
           pair(
             field(
               "客户（* 表示通用）",
               "customer",
               "text",
               editing?.customer || "",
+              'list="mapCustList"',
             ),
             optField(
               "客户基地（可选）",
@@ -2829,7 +3091,13 @@ function command(type, id) {
             ),
           ) +
           pair(
-            field("客户件号", "part", "text", editing?.part || ""),
+            field(
+              "客户件号",
+              "part",
+              "text",
+              editing?.part || "",
+              'list="mapPartList"',
+            ),
             field(
               "工程方案/版本",
               "scheme",
@@ -2980,16 +3248,27 @@ function command(type, id) {
         ...a,
         id,
       }));
-    case "item":
+    case "item": {
+      const sites = [...new Set(s.items.map((x) => x.site).filter(Boolean))];
       return edit(
-        field("工厂及仓库名称", "site", "text", site) +
+        '<datalist id="itemSitesList">' +
+          sites.map((v) => '<option value="' + esc(v) + '"></option>').join("") +
+          "</datalist>" +
+          field(
+            "工厂及仓库名称",
+            "site",
+            "text",
+            site,
+            'list="itemSitesList" placeholder="选择已有仓库或输入新仓库"',
+          ) +
           pair(field("内部物料编码", "sku"), field("物料名称", "name")) +
           pair(
-            number("台账数量", "stock", 0, 0),
-            number("采购周期（天）", "lead", 0, 0),
+            unitField("台账数量", "stock", 0, 0, "件"),
+            unitField("采购周期", "lead", 0, 0, "天"),
           ) +
           notice("保存后，台账数量将直接参与同仓库存分配。"),
       );
+    }
     case "stock":
       return show(
         "库存详情",
@@ -3017,7 +3296,7 @@ function command(type, id) {
       );
     case "lead":
       return edit(
-        info(i) + number("采购周期（天）", "lead", i.lead, 0),
+        info(i) + unitField("采购周期", "lead", i.lead, 0, "天"),
         (a) => ({ ...a, site: i.site, sku: i.sku }),
       );
     case "count":
@@ -3032,32 +3311,139 @@ function command(type, id) {
                   "。",
               )
             : "") +
-          number("新台账数量", "stock", i.stock, 0) +
+          unitField("新台账数量", "stock", i.stock, 0, "件") +
           ref(),
         (a) => ({ ...a, site: i.site, sku: i.sku }),
       );
-    case "bom":
-      return edit(
-        info(i) +
-          '<label>同仓物料，每行填写「内部编码,单件用量」<textarea class="tone-textarea" name="bom" rows="6">' +
-          esc(i.bom.map((m) => m.sku + "," + m.rate).join("\n")) +
-          "</textarea></label>" +
-          notice("保存将替换当前清单，影响全部未完成计划。留空将清除用料。"),
-        (a) => ({
-          site: i.site,
-          sku: i.sku,
-          bom: a.bom.trim()
-            ? a.bom
-                .trim()
-                .split(/\r?\n/)
-                .map((line) => {
-                  const [sku, n, ...extra] = line.split(/[,，]/);
-                  if (extra.length) throw Error("请检查格式");
-                  return { sku: sku.trim(), rate: Number(n) };
-                })
-            : [],
-        }),
+    case "bom": {
+      const candidates = s.items.filter(
+        (x) => x.site === i.site && x.sku !== i.sku,
       );
+      const bomOpts = (selectedSku = "") =>
+        '<option value="">选择子件物料</option>' +
+        candidates
+          .map((x) =>
+            opt(x.sku, `${x.sku} · ${x.name}`, selectedSku),
+          )
+          .join("");
+      edit(
+        info(i) +
+          '<div class="row-editor" id="bomEditor">' +
+          '<div class="row-editor-head"><span class="tone-label">同仓子件用料</span><div class="row-editor-tools">' +
+          '<button type="button" class="tone-btn flat" data-variant="ghost" id="bomPasteToggle">从表格粘贴</button>' +
+          '<button type="button" class="tone-btn flat" data-variant="ghost" id="bomClearRows">清空</button>' +
+          '<button type="button" class="tone-btn" data-variant="secondary" id="bomAddRow">添加子件</button>' +
+          "</div></div>" +
+          '<div class="row-editor-paste" id="bomPasteBox" hidden>' +
+          '<textarea class="tone-input pack-textarea" id="bomPasteInput" rows="3" placeholder="每行一条：内部编码,单件用量&#10;RM-101,2"></textarea>' +
+          '<div class="row"><button type="button" class="tone-btn" data-variant="secondary" id="bomPasteApply">解析并填入明细行</button></div>' +
+          "</div>" +
+          '<div class="row-editor-list" id="bomRows"></div>' +
+          '<p class="tone-field-error row-editor-err" id="bomErr" role="alert"></p>' +
+          "</div>" +
+          notice("保存将替换当前清单，影响全部未完成计划。清空全部行将清除用料。"),
+        () => {
+          const bom = [];
+          const seen = new Set();
+          for (const el of modal.querySelectorAll("#bomRows .row-editor-line")) {
+            const sku = el.querySelector("select")?.value?.trim() || "";
+            const rawRate = el.querySelector("input[type=number]")?.value;
+            const rate = Number(rawRate);
+            if (!sku && !rawRate) continue;
+            if (!sku) throw Error("请选择子件物料，或移除空白行");
+            if (!Number.isFinite(rate) || rate <= 0)
+              throw Error(`子件 ${sku} 的单件用量须大于 0`);
+            if (seen.has(sku)) throw Error(`用料清单存在重复子件：${sku}`);
+            seen.add(sku);
+            bom.push({ sku, rate });
+          }
+          return { site: i.site, sku: i.sku, bom };
+        },
+      );
+      const rowsWrap = modal.querySelector("#bomRows");
+      const errEl = modal.querySelector("#bomErr");
+      const addRowBtn = modal.querySelector("#bomAddRow");
+      const clearBtn = modal.querySelector("#bomClearRows");
+      const pasteToggle = modal.querySelector("#bomPasteToggle");
+      const pasteBox = modal.querySelector("#bomPasteBox");
+      const pasteInput = modal.querySelector("#bomPasteInput");
+      const pasteApply = modal.querySelector("#bomPasteApply");
+      const appendBomRow = (sku = "", rate = "") => {
+        if (!rowsWrap) return;
+        const line = document.createElement("div");
+        line.className = "row-editor-line";
+        line.innerHTML =
+          `<select class="tone-input" aria-label="选择子件物料">${bomOpts(sku)}</select>` +
+          `<div class="tone-input-group"><input class="tone-input" type="number" min="0.0001" step="any" placeholder="用量" aria-label="单件用量" value="${esc(rate)}"><span class="tone-input-group-addon">用量</span></div>` +
+          '<button type="button" class="tone-btn flat" data-variant="ghost" data-rm-row>移除</button>';
+        rowsWrap.append(line);
+      };
+      const validateBom = () => {
+        if (!errEl || !rowsWrap) return;
+        const seen = new Set();
+        for (const el of rowsWrap.querySelectorAll(".row-editor-line")) {
+          const sku = el.querySelector("select")?.value || "";
+          if (!sku) continue;
+          if (seen.has(sku)) {
+            errEl.textContent = `存在重复子件：${sku}，请合并用量或移除重复行`;
+            return;
+          }
+          seen.add(sku);
+        }
+        errEl.textContent = "";
+      };
+      if (i.bom?.length) {
+        for (const m of i.bom) appendBomRow(m.sku, m.rate);
+      } else {
+        appendBomRow();
+      }
+      if (addRowBtn) addRowBtn.onclick = () => appendBomRow();
+      if (clearBtn)
+        clearBtn.onclick = () => {
+          rowsWrap?.replaceChildren();
+          validateBom();
+        };
+      if (rowsWrap) {
+        rowsWrap.onclick = (e) => {
+          const rm = e.target.closest("[data-rm-row]");
+          if (!rm) return;
+          rm.closest(".row-editor-line")?.remove();
+          validateBom();
+        };
+        rowsWrap.onchange = validateBom;
+      }
+      if (pasteToggle && pasteBox) {
+        pasteToggle.onclick = () => {
+          pasteBox.hidden = !pasteBox.hidden;
+          if (!pasteBox.hidden) pasteInput?.focus();
+        };
+      }
+      if (pasteApply && pasteInput && rowsWrap) {
+        pasteApply.onclick = () => {
+          try {
+            const parsed = String(pasteInput.value || "")
+              .trim()
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .map((line) => {
+                const [sku, n, ...extra] = line.split(/[,，\t]/);
+                if (extra.length) throw Error("请检查粘贴格式（每行：编码,用量）");
+                return { sku: sku.trim(), rate: n?.trim() || "" };
+              });
+            if (!parsed.length) return;
+            rowsWrap.replaceChildren();
+            for (const p of parsed) appendBomRow(p.sku, p.rate);
+            pasteBox.hidden = true;
+            pasteInput.value = "";
+            validateBom();
+          } catch (err) {
+            if (errEl) errEl.textContent = err.message;
+          }
+        };
+      }
+      return;
+    }
   }
 }
 const beijing = (time) =>
@@ -3099,7 +3485,7 @@ function instantImport() {
         "。同仓同编码汇总，保留批次和货主。" +
         (allow("item") ? "新物料台账初始为 0。" : "仅可更新已建档物料。"),
     ) +
-      field("金蝶即时库存 Excel", "file", "file", "", 'accept=".xlsx"') +
+      fileField("金蝶即时库存 Excel", "file", ".xlsx", "点击或拖拽 .xlsx 文件到此处") +
       field(
         "快照时间（北京时间，可根据文件名自动填写）",
         "at",
@@ -3237,7 +3623,7 @@ function importStock() {
         "请替换示例行，另存为 CSV UTF-8。每批最多 500 行，数量填实际总数。按仓库和编码匹配，未列出的物料不变。" +
           (site ? "<br>当前仅导入 " + esc(site) : ""),
       ) +
-      field("库存文件", "file", "file", "", 'accept=".csv"') +
+      fileField("库存文件", "file", ".csv", "点击或拖拽 .csv 文件到此处") +
       select("导入方式", "mode", modes) +
       ref(),
     async ({ file, mode, ref }) => {
@@ -3304,7 +3690,7 @@ function stockImport() {
         "按模板整理金蝶导出的 UTF-8 CSV，每批最多 500 行。按仓库和编码匹配已建档物料，余额填非负整数。未列出的物料保持原值。",
       ) +
       field("金蝶快照时间（北京时间）", "at", "datetime-local", "", "step=1") +
-      field("库存文件", "file", "file", "", 'accept=".csv"'),
+      fileField("库存文件", "file", ".csv", "点击或拖拽 .csv 文件到此处"),
     async ({ file, at }) => {
       const parsed = Papa.parse(await file.text(), {
         skipEmptyLines: "greedy",

@@ -46,16 +46,22 @@ export function warehouseStatus({ s, site, fmt }) {
   const ledgerTotal = items.reduce((n, i) => n + (i.stock || 0), 0);
   const unbinned = Math.max(0, ledgerTotal - binTotal);
   const today = day();
-  const todayDocs = s.whDocs.filter(
-    (doc) => (!site || doc.site === site) && (doc.time || "").slice(0, 10) === today,
+  const allDocs = s.whDocs.filter((doc) => !site || doc.site === site);
+  const todayDocs = allDocs.filter(
+    (doc) => (doc.time || "").slice(0, 10) === today,
   );
   return (
-    '<section class="stats">' +
-    `<div class="tone-card box stat"><small>库位档案</small><b>${activeLocs}</b><span>共 ${locs.length} 个货位</span></div>` +
-    `<div class="tone-card box stat"><small>库位库存</small><b>${fmt(binTotal)}</b><span>台账总计 ${fmt(ledgerTotal)}</span></div>` +
-    `<div class="tone-card box stat"><small>未上架台账</small><b>${fmt(unbinned)}</b><span>${unbinned ? "可通过「入库上架」分配库位" : "台账已全部对应库位"}</span></div>` +
-    `<div class="tone-card box stat"><small>今日仓储单据</small><b>${todayDocs.length}</b><span>累计流水 ${s.whDocs.filter((doc) => !site || doc.site === site).length} 笔</span></div>` +
-    "</section>"
+    '<div class="pack-meta wh-meta" aria-label="仓储数据概览">' +
+    `<span class="pack-meta-item" title="启用库位 / 共 ${locs.length} 个货位">库位 <b>${activeLocs}</b>/${locs.length}</span>` +
+    '<span class="pack-meta-sep" aria-hidden="true">·</span>' +
+    `<span class="pack-meta-item" title="库位库存 / 台账总计 ${fmt(ledgerTotal)}">库存 <b>${fmt(binTotal)}</b>/${fmt(ledgerTotal)}</span>` +
+    '<span class="pack-meta-sep" aria-hidden="true">·</span>' +
+    (unbinned
+      ? `<span class="pack-meta-item pack-meta-warn" title="可通过「入库上架」分配库位"><i></i>未上架 <b>${fmt(unbinned)}</b></span>`
+      : '<span class="pack-meta-item pack-meta-ok" title="台账已全部对应库位"><i></i>已全部上架</span>') +
+    '<span class="pack-meta-sep" aria-hidden="true">·</span>' +
+    `<span class="pack-meta-item" title="累计流水 ${allDocs.length} 笔">今日单据 <b>${todayDocs.length}</b></span>` +
+    "</div>"
   );
 }
 
@@ -212,32 +218,80 @@ export function openWarehouseModal(t, id, ctx) {
       )
       .join("");
 
+  const segRadio = (name, items, checkedVal, extra = "") =>
+    `<div class="seg-control full" role="radiogroup" ${extra}>` +
+    items
+      .map(
+        ([v, label]) =>
+          `<label><input type="radio" name="${name}" value="${esc(v)}"${String(v) === String(checkedVal) ? " checked" : ""}>${esc(label)}</label>`,
+      )
+      .join("") +
+    "</div>";
+  const qtyGroup = (label, name, val, min = 1, unit = "件", step = 1) =>
+    `<label class="tone-field">${label}<div class="tone-input-group">` +
+    `<input class="tone-input" required name="${name}" type="number" value="${esc(val)}" min="${min}" step="${step}">` +
+    `<span class="tone-input-group-addon">${esc(unit)}</span>` +
+    "</div></label>";
+  const attachSelectFilter = (sel, placeholder = "输入关键词筛选…") => {
+    if (!sel || sel.options.length <= 8) return;
+    const label = sel.closest("label");
+    if (!label) return;
+    const wrap = sel.ownerDocument.createElement("div");
+    wrap.className = "field-filter-wrap";
+    const filter = sel.ownerDocument.createElement("input");
+    filter.type = "search";
+    filter.className = "tone-input";
+    filter.placeholder = placeholder;
+    filter.autocomplete = "off";
+    filter.setAttribute("aria-label", placeholder);
+    let snapshot = [...sel.options].map((o) => o.cloneNode(true));
+    const rebuild = () => {
+      const terms = filter.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const cur = sel.value;
+      const matches = snapshot.filter((o) =>
+        terms.every((term) => o.textContent.toLowerCase().includes(term)),
+      );
+      sel.replaceChildren(...matches.map((o) => o.cloneNode(true)));
+      if (matches.some((o) => o.value === cur)) sel.value = cur;
+      sel.dispatchEvent(new Event("change"));
+    };
+    filter.oninput = rebuild;
+    sel.parentNode.insertBefore(wrap, sel);
+    wrap.append(filter, sel);
+    return () => {
+      snapshot = [...sel.options].map((o) => o.cloneNode(true));
+      filter.value = "";
+    };
+  };
+
   switch (t) {
     case "whLocation": {
       const editing = id ? s.whLocations.find((l) => l.id === id) : null;
       if (!sites.length && !editing)
         return show("请先在库存管理建档", notice("需先在「库存管理」建立仓库及物料档案，再维护库位。") + btn("打开库存管理", "go:5"));
+      const existingZones = [...new Set(s.whLocations.map((l) => l.zone).filter(Boolean))];
       show(
         editing ? `编辑库位 · ${esc(editing.code)}` : "新增库位",
-        (editing
-          ? notice(`仓库：${esc(editing.site)} · 库位编码：${esc(editing.id)} · 货位号：${esc(editing.code)}`)
-          : `<label>所属仓库<select class="tone-input" name="site">${sites
-              .map((v) => opt(v, v, site || sites[0]))
-              .join("")}</select></label>` +
-            '<div class="pair">' +
-            field("货位号（如 A-01-03）", "code", "text", "") +
-            optField("条码编号（留空自动生成）", "id", "text", "", "如 LOC-1A03") +
-            "</div>") +
+        `<datalist id="whZonesList">${existingZones.map((z) => `<option value="${esc(z)}"></option>`).join("")}</datalist>` +
+          (editing
+            ? notice(`仓库：${esc(editing.site)} · 库位编码：${esc(editing.id)} · 货位号：${esc(editing.code)}`)
+            : `<label class="tone-field">所属仓库<select class="tone-input" name="site">${sites
+                .map((v) => opt(v, v, site || sites[0]))
+                .join("")}</select></label>` +
+              '<div class="pair">' +
+              field("货位号（如 A-01-03）", "code", "text", "") +
+              optField("条码编号（留空自动生成）", "id", "text", "", 'placeholder="如 LOC-1A03"') +
+              "</div>") +
           '<div class="pair">' +
-          field("库区（如 A区 · 成品区）", "zone", "text", editing?.zone || "A区 · 成品区") +
-          `<label>库位类型<select class="tone-input" name="locType">${locationTypes
+          field("库区（如 A区 · 成品区）", "zone", "text", editing?.zone || "A区 · 成品区", 'list="whZonesList"') +
+          `<label class="tone-field">库位类型<select class="tone-input" name="locType">${locationTypes
             .map((v) => opt(v, v, editing?.type || locationTypes[0]))
             .join("")}</select></label>` +
           "</div>" +
           '<div class="pair">' +
-          number("容量上限（0 为不限）", "capacity", 0, editing?.capacity ?? 0) +
+          qtyGroup("容量上限（0 为不限）", "capacity", editing?.capacity ?? 0, 0, "件") +
           (editing
-            ? `<label>状态<select class="tone-input" name="active">${opt("1", "启用", editing.active ? "1" : "")}${opt("0", "停用", editing.active ? "" : "0")}</select></label>`
+            ? `<div class="tone-field"><span class="tone-label">状态</span>${segRadio("active", [["1", "启用"], ["0", "停用"]], editing.active ? "1" : "0")}</div>`
             : optField("备注", "note", "text", "")) +
           "</div>" +
           (editing ? optField("备注", "note", "text", editing.note || "") : ""),
@@ -352,11 +406,11 @@ export function openWarehouseModal(t, id, ctx) {
       show(
         "入库上架",
         notice("「台账分配上架」将现有未上架台账分配到库位（不重复增加总台账）；「采购/完工/退货入库」将同步增加库存管理台账。") +
-          `<label>入库类型<select class="tone-input" name="bizType">${inboundTypes
+          `<label class="tone-field">入库类型<select class="tone-input" name="bizType">${inboundTypes
             .map((v) => opt(v, v))
             .join("")}</select></label>` +
-          `<label>目标库位<select class="tone-input" name="locId" id="whInLoc">${locOptions(site, selLoc.id)}</select></label>` +
-          `<label>物料编码<select class="tone-input" name="sku" id="whInSku">${siteItems
+          `<label class="tone-field">目标库位<select class="tone-input" name="locId" id="whInLoc">${locOptions(site, selLoc.id)}</select></label>` +
+          `<label class="tone-field">物料编码<select class="tone-input" name="sku" id="whInSku">${siteItems
             .map((i) => {
               const unbinned = Math.max(0, i.stock - binStockTotal(s, i.site, i.sku));
               return opt(
@@ -367,8 +421,8 @@ export function openWarehouseModal(t, id, ctx) {
             })
             .join("")}</select></label>` +
           '<div class="pair">' +
-          number("入库数量", "qty", 1, 1) +
-          optField("批次号（可选）", "batchNo", "text", "", "如 LOT-261223") +
+          qtyGroup("入库数量", "qty", 1, 1, "件") +
+          optField("批次号（可选）", "batchNo", "text", "", 'placeholder="如 LOT-261223"') +
           "</div>" +
           field("依据单号 / 备注", "ref", "text", "上架单"),
         (a) =>
@@ -385,6 +439,8 @@ export function openWarehouseModal(t, id, ctx) {
       );
       const locSel = modal.querySelector("#whInLoc");
       const skuSel = modal.querySelector("#whInSku");
+      attachSelectFilter(locSel, "筛选库位…");
+      const refreshInSkuFilter = attachSelectFilter(skuSel, "输入物料编码或名称筛选…");
       if (locSel && skuSel) {
         locSel.onchange = () => {
           const chosen = s.whLocations.find((l) => l.id === locSel.value);
@@ -399,6 +455,7 @@ export function openWarehouseModal(t, id, ctx) {
               );
             })
             .join("");
+          refreshInSkuFilter?.();
         };
       }
       return true;
@@ -439,22 +496,22 @@ export function openWarehouseModal(t, id, ctx) {
       show(
         "出库拣货",
         notice("出库将同步扣减对应仓库的「库存管理」台账；选择「交付拣货」并关联交付批次时，将同步登记批次发货数量。") +
-          `<label>出库类型<select class="tone-input" name="bizType" id="whOutType">${outboundTypes
+          `<label class="tone-field">出库类型<select class="tone-input" name="bizType" id="whOutType">${outboundTypes
             .map((v) => opt(v, v))
             .join("")}</select></label>` +
-          `<label>拣货库位<select class="tone-input" name="locId" id="whOutLoc">${stockLocs
+          `<label class="tone-field">拣货库位<select class="tone-input" name="locId" id="whOutLoc">${stockLocs
             .map((l) => opt(l.id, `${l.site} · ${l.code}（${l.zone}）`, selLoc.id))
             .join("")}</select></label>` +
-          `<label>物料编码<select class="tone-input" name="sku" id="whOutSku">${initialItems
+          `<label class="tone-field">物料编码<select class="tone-input" name="sku" id="whOutSku">${initialItems
             .map(([k, q]) => {
               const it = s.items.find((i) => i.site === selLoc.site && i.sku === k);
               return opt(k, `${k} · ${it?.name || ""}（库位可用 ${fmt(q)}）`, selSku);
             })
             .join("")}</select></label>` +
-          `<label id="whOutBatchWrap">关联交付批次（可选，联动发货）<select class="tone-input" name="batchId" id="whOutBatch">${opt("", "不关联交付批次（仅扣减台账）")}${openBatches(selLoc.site, selSku)
+          `<label class="tone-field" id="whOutBatchWrap">关联交付批次（可选，联动发货）<select class="tone-input" name="batchId" id="whOutBatch">${opt("", "不关联交付批次（仅扣减台账）")}${openBatches(selLoc.site, selSku)
             .map((b) => opt(b.id, `${b.id} · ${b.dest} · 可发 ${fmt(b.ready)}`))
             .join("")}</select></label>` +
-          number("出库数量", "qty", 1, 1) +
+          qtyGroup("出库数量", "qty", 1, 1, "件") +
           field("拣货/出库单号", "ref", "text", "拣货出库"),
         (a) =>
           sync({
@@ -473,6 +530,8 @@ export function openWarehouseModal(t, id, ctx) {
       const skuSel = modal.querySelector("#whOutSku");
       const batchSel = modal.querySelector("#whOutBatch");
       const batchWrap = modal.querySelector("#whOutBatchWrap");
+      attachSelectFilter(locSel, "筛选库位…");
+      const refreshOutSkuFilter = attachSelectFilter(skuSel, "输入物料编码或名称筛选…");
       const refreshBatches = () => {
         const chosen = s.whLocations.find((l) => l.id === locSel.value);
         if (!chosen || !batchSel) return;
@@ -496,6 +555,7 @@ export function openWarehouseModal(t, id, ctx) {
               return opt(k, `${k} · ${it?.name || ""}（库位可用 ${fmt(q)}）`);
             })
             .join("");
+          refreshOutSkuFilter?.();
           refreshBatches();
         };
         skuSel.onchange = refreshBatches;
@@ -540,16 +600,16 @@ export function openWarehouseModal(t, id, ctx) {
 
       show(
         "库位移动",
-        `<label>源库位<select class="tone-input" name="locId" id="whMovFrom">${stockLocs
+        `<label class="tone-field">源库位<select class="tone-input" name="locId" id="whMovFrom">${stockLocs
           .map((l) => opt(l.id, `${l.site} · ${l.code}（${l.zone}）`, selLoc.id))
           .join("")}</select></label>` +
-          `<label>物料编码<select class="tone-input" name="sku" id="whMovSku">${initialItems
+          `<label class="tone-field">物料编码<select class="tone-input" name="sku" id="whMovSku">${initialItems
             .map(([k, q]) => opt(k, `${k}（可用 ${fmt(q)}）`, selSku))
             .join("")}</select></label>` +
-          `<label>目标库位<select class="tone-input" name="toLocId" id="whMovTo">${tList
+          `<label class="tone-field">目标库位<select class="tone-input" name="toLocId" id="whMovTo">${tList
             .map((l) => opt(l.id, `${l.site} · ${l.code}（${l.zone}）`))
             .join("")}</select></label>` +
-          number("移动数量", "qty", 1, 1) +
+          qtyGroup("移动数量", "qty", 1, 1, "件") +
           field("移库说明", "ref", "text", "库位整理移库"),
         (a) =>
           sync({
@@ -565,6 +625,9 @@ export function openWarehouseModal(t, id, ctx) {
       const fromSel = modal.querySelector("#whMovFrom");
       const skuSel = modal.querySelector("#whMovSku");
       const toSel = modal.querySelector("#whMovTo");
+      attachSelectFilter(fromSel, "筛选源库位…");
+      const refreshMovSkuFilter = attachSelectFilter(skuSel, "筛选物料编码…");
+      const refreshMovToFilter = attachSelectFilter(toSel, "筛选目标库位…");
       if (fromSel && skuSel && toSel) {
         fromSel.onchange = () => {
           const chosen = s.whLocations.find((l) => l.id === fromSel.value);
@@ -575,6 +638,8 @@ export function openWarehouseModal(t, id, ctx) {
           toSel.innerHTML = targetLocs(chosen)
             .map((l) => opt(l.id, `${l.site} · ${l.code}（${l.zone}）`))
             .join("");
+          refreshMovSkuFilter?.();
+          refreshMovToFilter?.();
         };
       }
       return true;
@@ -866,16 +931,29 @@ export function openWarehouseModal(t, id, ctx) {
       const openPlans = (d.plans || []).filter((p) => p.left > 0 && p.parts?.length);
       if (!sites.length)
         return show("请先在库存管理建档", notice("需先在「库存管理」建立仓库及物料档案。"));
+      const initialSite = site || sites[0];
+      const defaultMode = openPlans.length && presetPlanId ? "plan" : "manual";
+      const pickItemOpts = (siteName, selectedSku = "") => {
+        const list = s.items.filter((i) => i.site === siteName);
+        return (
+          '<option value="">选择物料</option>' +
+          list
+            .map((i) =>
+              opt(
+                i.sku,
+                `${i.sku} · ${i.name}（台账 ${fmt(i.stock)}）`,
+                selectedSku,
+              ),
+            )
+            .join("")
+        );
+      };
       show(
         "下发领料单（推送至 PDA）",
         notice("下发后，PDA 端「备料任务」列表将实时接收全部领料明细；每完成一项拣料，对应任务自动消除。") +
-          `<label>下发方式<select class="tone-input" name="mode" id="whPickMode">${
-            openPlans.length
-              ? opt("plan", "按生产计划 BOM 一键下发", presetPlanId ? "plan" : "manual")
-              : ""
-          }${opt("manual", "手工填写领料明细", presetPlanId ? "" : "manual")}</select></label>` +
           (openPlans.length
-            ? `<label id="whPickPlanWrap">选择生产计划<select class="tone-input" name="planId" id="whPickPlan">${openPlans
+            ? `<div class="tone-field"><span class="tone-label">下发方式</span>${segRadio("mode", [["plan", "按生产计划 BOM"], ["manual", "手工填写明细"]], defaultMode, 'id="whPickMode"')}</div>` +
+              `<label class="tone-field" id="whPickPlanWrap">选择生产计划<select class="tone-input" name="planId" id="whPickPlan">${openPlans
                 .map((p) =>
                   opt(
                     p.id,
@@ -884,14 +962,24 @@ export function openWarehouseModal(t, id, ctx) {
                   ),
                 )
                 .join("")}</select></label>`
-            : "") +
+            : '<input type="hidden" name="mode" value="manual">') +
           `<div id="whPickManualWrap" class="stack">` +
-          `<label>领料仓库<select class="tone-input" name="site">${sites
-            .map((v) => opt(v, v, site || sites[0]))
+          `<label class="tone-field">领料仓库<select class="tone-input" name="site" id="whPickSite">${sites
+            .map((v) => opt(v, v, initialSite))
             .join("")}</select></label>` +
-          `<label>领料明细（每行：物料编码,数量，如 MD-3107,80）<textarea class="tone-input" name="lines" rows="4" placeholder="MD-3107,80&#10;CN-3108,60"></textarea></label>` +
+          `<div class="row-editor" id="whPickEditor">` +
+          `<div class="row-editor-head"><span class="tone-label">领料明细</span><div class="row-editor-tools">` +
+          `<button type="button" class="tone-btn flat" data-variant="ghost" id="whPickPasteToggle">从表格粘贴</button>` +
+          `<button type="button" class="tone-btn" data-variant="secondary" id="whPickAddRow">添加物料</button>` +
+          `</div></div>` +
+          `<div class="row-editor-paste" id="whPickPasteBox" hidden>` +
+          `<textarea class="tone-input pack-textarea" id="whPickPasteInput" rows="3" placeholder="每行一条：物料编码,数量&#10;MD-3107,80&#10;CN-3108,60"></textarea>` +
+          `<div class="row"><button type="button" class="tone-btn" data-variant="secondary" id="whPickPasteApply">解析并填入明细行</button></div>` +
           `</div>` +
-          optField("领料单说明 / 领料班组", "title", "text", "", "如：一线总装领料"),
+          `<div class="row-editor-list" id="whPickRows"></div>` +
+          `<p class="tone-field-error row-editor-err" id="whPickErr" role="alert"></p>` +
+          `</div></div>` +
+          optField("领料单说明 / 领料班组", "title", "text", "", 'placeholder="如：一线总装领料"'),
         (a) => {
           if (a.mode === "plan" && a.planId) {
             return sync({
@@ -900,14 +988,21 @@ export function openWarehouseModal(t, id, ctx) {
               title: a.title,
             });
           }
-          const items = String(a.lines || "")
-            .split(/\r?\n/)
-            .map((row) => row.trim())
-            .filter(Boolean)
-            .map((row) => {
-              const [sku, qty] = row.split(/[,，\s]+/).map((x) => x.trim());
-              return { sku, qty: Number(qty) };
-            });
+          const rowEls = [...modal.querySelectorAll("#whPickRows .row-editor-line")];
+          const items = [];
+          const seen = new Set();
+          for (const el of rowEls) {
+            const sku = el.querySelector("select")?.value?.trim() || "";
+            const qty = Number(el.querySelector("input[type=number]")?.value);
+            if (!sku && !qty) continue;
+            if (!sku) throw Error("请选择领料物料，或移除空白行");
+            if (!Number.isFinite(qty) || qty <= 0)
+              throw Error(`物料 ${sku} 的领料数量须大于 0`);
+            if (seen.has(sku)) throw Error(`领料明细存在重复物料：${sku}`);
+            seen.add(sku);
+            items.push({ sku, qty });
+          }
+          if (!items.length) throw Error("请至少添加一条领料明细");
           return sync({
             type: "whPickCreate",
             site: a.site,
@@ -917,18 +1012,97 @@ export function openWarehouseModal(t, id, ctx) {
         },
         "下发至 PDA",
       );
-      const modeSel = modal.querySelector("#whPickMode");
+      const modeRadios = [...modal.querySelectorAll('input[name="mode"]')];
       const planWrap = modal.querySelector("#whPickPlanWrap");
       const manualWrap = modal.querySelector("#whPickManualWrap");
+      const siteSel = modal.querySelector("#whPickSite");
+      const rowsWrap = modal.querySelector("#whPickRows");
+      const errEl = modal.querySelector("#whPickErr");
+      const addRowBtn = modal.querySelector("#whPickAddRow");
+      const pasteToggle = modal.querySelector("#whPickPasteToggle");
+      const pasteBox = modal.querySelector("#whPickPasteBox");
+      const pasteInput = modal.querySelector("#whPickPasteInput");
+      const pasteApply = modal.querySelector("#whPickPasteApply");
+
+      const currentSite = () => siteSel?.value || initialSite;
+      const appendPickRow = (sku = "", qty = "") => {
+        if (!rowsWrap) return;
+        const line = modal.ownerDocument.createElement("div");
+        line.className = "row-editor-line";
+        line.innerHTML =
+          `<select class="tone-input" aria-label="选择领料物料">${pickItemOpts(currentSite(), sku)}</select>` +
+          `<div class="tone-input-group"><input class="tone-input" type="number" min="1" step="1" placeholder="数量" aria-label="领料数量" value="${esc(qty)}"><span class="tone-input-group-addon">件</span></div>` +
+          `<button type="button" class="tone-btn flat" data-variant="ghost" data-rm-row>移除</button>`;
+        rowsWrap.append(line);
+      };
+      const validatePickRows = () => {
+        if (!errEl || !rowsWrap) return;
+        const seen = new Set();
+        for (const el of rowsWrap.querySelectorAll(".row-editor-line")) {
+          const sku = el.querySelector("select")?.value || "";
+          if (!sku) continue;
+          if (seen.has(sku)) {
+            errEl.textContent = `存在重复物料：${sku}，请合并数量或移除重复行`;
+            return;
+          }
+          seen.add(sku);
+        }
+        errEl.textContent = "";
+      };
+      appendPickRow();
+      if (addRowBtn) addRowBtn.onclick = () => appendPickRow();
+      if (rowsWrap) {
+        rowsWrap.onclick = (e) => {
+          const rm = e.target.closest("[data-rm-row]");
+          if (!rm) return;
+          rm.closest(".row-editor-line")?.remove();
+          if (!rowsWrap.children.length) appendPickRow();
+          validatePickRows();
+        };
+        rowsWrap.onchange = validatePickRows;
+      }
+      if (siteSel) {
+        siteSel.onchange = () => {
+          if (!rowsWrap) return;
+          for (const sel of rowsWrap.querySelectorAll("select")) {
+            const cur = sel.value;
+            sel.innerHTML = pickItemOpts(currentSite(), cur);
+          }
+          validatePickRows();
+        };
+      }
+      if (pasteToggle && pasteBox) {
+        pasteToggle.onclick = () => {
+          pasteBox.hidden = !pasteBox.hidden;
+          if (!pasteBox.hidden) pasteInput?.focus();
+        };
+      }
+      if (pasteApply && pasteInput && rowsWrap) {
+        pasteApply.onclick = () => {
+          const parsed = String(pasteInput.value || "")
+            .split(/\r?\n/)
+            .map((r) => r.trim())
+            .filter(Boolean)
+            .map((r) => {
+              const [sku, qty] = r.split(/[,，\t\s]+/).map((x) => x.trim());
+              return { sku, qty };
+            });
+          if (!parsed.length) return;
+          rowsWrap.replaceChildren();
+          for (const p of parsed) appendPickRow(p.sku, p.qty);
+          pasteBox.hidden = true;
+          pasteInput.value = "";
+          validatePickRows();
+        };
+      }
       const syncPickMode = () => {
-        const isPlan = modeSel?.value === "plan";
+        const checked = modeRadios.find((r) => r.checked)?.value || "manual";
+        const isPlan = checked === "plan";
         if (planWrap) planWrap.style.display = isPlan ? "" : "none";
         if (manualWrap) manualWrap.style.display = isPlan ? "none" : "";
       };
-      if (modeSel) {
-        modeSel.onchange = syncPickMode;
-        syncPickMode();
-      }
+      for (const r of modeRadios) r.onchange = syncPickMode;
+      syncPickMode();
       return true;
     }
 
@@ -981,7 +1155,7 @@ export function openWarehouseModal(t, id, ctx) {
           `<div class="between"><span>领料单</span><b>${esc(task.id)} · ${esc(line.lineId)}</b></div>` +
             `<div class="between"><span>待拣数量</span><b>${fmt(remaining)}</b></div>`,
         ) +
-          `<label>取货库位<select class="tone-input" name="locId">${siteLocs
+          `<label class="tone-field">取货库位<select class="tone-input" name="locId">${siteLocs
             .map((l) => {
               const qtyInBin = s.whStocks
                 .filter((w) => w.locId === l.id && w.sku === line.sku)
@@ -993,7 +1167,7 @@ export function openWarehouseModal(t, id, ctx) {
               );
             })
             .join("")}</select></label>` +
-          number("本次拣料数量", "qty", 1, remaining),
+          qtyGroup("本次拣料数量", "qty", remaining, 1, "件"),
         (a) =>
           sync({
             type: "whPickDo",

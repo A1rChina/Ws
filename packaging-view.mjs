@@ -50,8 +50,26 @@ let viewState = {
 
 export function mountPackaging(
   root,
-  { esc, opt, btn, tag, show, field, notice, detail, download, toast, canEdit, api },
+  {
+    esc,
+    opt,
+    btn,
+    tag,
+    show,
+    field,
+    optField,
+    notice,
+    detail,
+    download,
+    toast,
+    canEdit,
+    api,
+  },
 ) {
+  const optionalField =
+    optField ||
+    ((t, n, type = "text", v = "", extra = "") =>
+      `<label class="tone-field">${t}<input class="tone-input" name="${n}" type="${type}" value="${esc(v)}" ${extra}></label>`);
   const doc = root.ownerDocument;
   const dialog = doc.querySelector("dialog");
   const closeDialog = () => dialog?.open && dialog.close();
@@ -119,14 +137,24 @@ export function mountPackaging(
     catalog = buildPackagingCatalog(rows);
   }
 
-  function statsHtml() {
+  function metaHtml() {
+    if ((loading && !rows.length) || loadError) return "";
+    const warnCount = catalog.warnings.length;
+    const statusHtml = warnCount
+      ? viewState.tab !== "bom"
+        ? `<button type="button" class="pack-meta-item pack-meta-warn" data-a="packTab:bom" title="存在 ${warnCount} 项数据告警，点击前往 BOM 管理修复"><i></i>${warnCount} 项告警</button>`
+        : `<span class="pack-meta-item pack-meta-warn" title="存在 ${warnCount} 项数据告警，请展开下方详情查看"><i></i>${warnCount} 项告警</span>`
+      : `<span class="pack-meta-item pack-meta-ok" title="BOM 明细共 ${rows.length} 行，数据校验正常"><i></i>校验正常</span>`;
     return (
-      '<section class="stats">' +
-      `<div class="tone-card box stat"><small>项目数量</small><b>${catalog.projects.length}</b><span>来自数据库 BOM 表</span></div>` +
-      `<div class="tone-card box stat"><small>产品方案</small><b>${catalog.products.size}</b><span>按项目/客户码/内部码区分</span></div>` +
-      `<div class="tone-card box stat"><small>包材种类</small><b>${catalog.count}</b><span>唯一包装编码数</span></div>` +
-      `<div class="tone-card box stat"><small>BOM 明细行</small><b>${rows.length}</b><span>${catalog.warnings.length ? `存在 ${catalog.warnings.length} 项数据告警` : "数据校验正常"}</span></div>` +
-      "</section>"
+      '<div class="pack-meta" aria-label="BOM 数据概览">' +
+      `<span class="pack-meta-item" title="项目数量：来自数据库 BOM 表">项目 <b>${catalog.projects.length}</b></span>` +
+      '<span class="pack-meta-sep" aria-hidden="true">·</span>' +
+      `<span class="pack-meta-item" title="产品方案：按项目 / 客户码 / 内部码区分">方案 <b>${catalog.products.size}</b></span>` +
+      '<span class="pack-meta-sep" aria-hidden="true">·</span>' +
+      `<span class="pack-meta-item" title="包材种类：唯一包装编码数">包材 <b>${catalog.count}</b></span>` +
+      '<span class="pack-meta-sep" aria-hidden="true">·</span>' +
+      statusHtml +
+      "</div>"
     );
   }
 
@@ -143,11 +171,16 @@ export function mountPackaging(
   }
 
   function tabsHtml() {
+    const bomLabel =
+      rows.length || !loading
+        ? `包装 BOM 管理 <b>${rows.length}</b>`
+        : "包装 BOM 管理";
     const items = [
       ["calc", "配料计算"],
-      ["bom", `包装 BOM 管理（${rows.length}）`],
+      ["bom", bomLabel],
     ];
     return (
+      '<div class="pack-head">' +
       '<div class="tabs pack-tabs" role="tablist">' +
       items
         .map(
@@ -155,22 +188,65 @@ export function mountPackaging(
             `<button type="button" role="tab" aria-selected="${viewState.tab === key}" data-a="packTab:${key}" class="tone-btn ${viewState.tab === key ? "selected" : ""}" data-variant="ghost">${label}</button>`,
         )
         .join("") +
+      "</div>" +
+      metaHtml() +
       "</div>"
     );
   }
 
   function selectHtml(key, items, value, label) {
     return (
-      `<label>${label}<select class="tone-input" data-key="${key}">` +
+      `<label class="tone-field">${label}<select class="tone-input" data-key="${key}">` +
       items.map(([v, t]) => opt(v, t, value)).join("") +
       "</select></label>"
     );
   }
 
-  function planLineHtml(p, i) {
-    const choices = [...catalog.products.values()].filter(
-      (x) => !p.project || x.project === p.project,
+  function formatProductText(x, projectFilter) {
+    return (
+      (x.errors.length ? "[异常] " : "") +
+      x.name +
+      " ｜ " +
+      x.customer +
+      " / " +
+      x.sku +
+      (!projectFilter ? "（" + x.project + "）" : "")
     );
+  }
+
+  function productChoices(projectFilter, query = "") {
+    const terms = String(query || "")
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    return [...catalog.products.values()].filter((x) => {
+      if (projectFilter && x.project !== projectFilter) return false;
+      if (!terms.length) return true;
+      const hay = `${x.name} ${x.customer} ${x.sku} ${x.project}`.toLowerCase();
+      return terms.every((t) => hay.includes(t));
+    });
+  }
+
+  function comboOptionsHtml(projectFilter, selectedId, query = "") {
+    const list = productChoices(projectFilter, query);
+    if (!list.length)
+      return '<div class="combo-empty">没有匹配的产品，请更换关键词或切换项目</div>';
+    return list
+      .slice(0, 80)
+      .map(
+        (x, idx) =>
+          `<button type="button" class="combo-opt${x.id === selectedId ? " is-selected" : ""}${idx === 0 ? " is-active" : ""}" role="option" aria-selected="${x.id === selectedId}" data-combo-pick="${esc(x.id)}">` +
+          `<span class="combo-opt-main">${x.errors.length ? '<span class="combo-opt-warn">[异常]</span>' : ""}<b>${esc(x.name)}</b> <span class="muted">${esc(x.customer)} / ${esc(x.sku)}</span></span>` +
+          (!projectFilter ? `<small>${esc(x.project)}</small>` : "") +
+          "</button>",
+      )
+      .join("");
+  }
+
+  function planLineHtml(p, i) {
+    const selected = p.id ? catalog.products.get(p.id) : null;
+    const displayText = selected ? formatProductText(selected, p.project) : "";
     return (
       `<div class="pack-line" data-index="${i}">` +
       selectHtml(
@@ -179,25 +255,19 @@ export function mountPackaging(
         p.project,
         `项目 ${i + 1}`,
       ) +
-      selectHtml(
-        "id",
-        [
-          ["", "选择产品"],
-          ...choices.map((x) => [
-            x.id,
-            (x.errors.length ? "[异常] " : "") +
-              x.name +
-              " ｜ " +
-              x.customer +
-              " / " +
-              x.sku +
-              (!p.project ? "（" + x.project + "）" : ""),
-          ]),
-        ],
-        p.id,
-        "产品名称 · 客户编码 / 内部编码",
-      ) +
-      `<label>计划数量（件）<input class="tone-input" type="number" min="0" step="1" placeholder="请输入" value="${p.qty == null ? "" : esc(p.qty)}"></label>` +
+      `<div class="tone-field"><span class="tone-label">产品名称 · 客户编码 / 内部编码</span>` +
+      `<div class="combo" data-combo-index="${i}">` +
+      `<div class="combo-wrap">` +
+      `<input class="tone-input combo-input" type="text" data-combo="search" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off" placeholder="输入产品名 / 客户码 / 内部码搜索" value="${esc(displayText)}">` +
+      `<button type="button" class="combo-clear" data-a="packComboClear:${i}" aria-label="清空所选产品" ${selected ? "" : "hidden"}>×</button>` +
+      `</div>` +
+      `<div class="combo-list" role="listbox" hidden></div>` +
+      `</div></div>` +
+      `<label class="tone-field">计划数量` +
+      `<div class="tone-input-group">` +
+      `<input class="tone-input" type="number" data-key="qty" min="0" step="1" placeholder="请输入" value="${p.qty == null ? "" : esc(p.qty)}">` +
+      `<span class="tone-input-group-addon">件</span>` +
+      `</div></label>` +
       btn("移除", "packRemove:" + i, "flat") +
       "</div>"
     );
@@ -463,12 +533,11 @@ export function mountPackaging(
         `<div>${btn("重试加载", "packReload", "primary")}</div></section>`;
     } else {
       bodyHtml =
-        statsHtml() +
         warningsHtml() +
         (viewState.tab === "bom" ? drawBomTab() : drawCalcTab());
     }
 
-    root.innerHTML = `<div class="stack">${tabsHtml()}${bodyHtml}</div>`;
+    root.innerHTML = `<div class="stack pack-root">${tabsHtml()}${bodyHtml}</div>`;
     if (!loading && !loadError && viewState.tab === "calc" && rows.length) {
       updateCalcResult();
     }
@@ -506,10 +575,10 @@ export function mountPackaging(
       field("产品名称", "product_name", "text", v.product_name, "required") +
       field("包装编码", "package_code", "text", isClone ? "" : v.package_code, "required") +
       field("包装名称", "package_name", "text", isClone ? "" : v.package_name, "required") +
-      field("包装类别（选填）", "category", "text", v.category, 'list="packCategoriesList"') +
-      field("包装规格（选填）", "spec", "text", v.spec) +
-      field("单箱包装数量", "capacity", "number", v.capacity, 'min="0.0001" step="any" required') +
-      field("使用数量", "usage", "number", v.usage, 'min="0" step="any" required') +
+      optionalField("包装类别（选填）", "category", "text", v.category, 'list="packCategoriesList"') +
+      optionalField("包装规格（选填）", "spec", "text", v.spec) +
+      `<label class="tone-field">单箱包装数量<div class="tone-input-group"><input class="tone-input" name="capacity" type="number" value="${esc(v.capacity)}" min="0.0001" step="any" required><span class="tone-input-group-addon">件/箱</span></div></label>` +
+      `<label class="tone-field">使用数量<div class="tone-input-group"><input class="tone-input" name="usage" type="number" value="${esc(v.usage)}" min="0" step="any" required><span class="tone-input-group-addon">个</span></div></label>` +
       "</div>" +
       '<div id="packRulePreview" class="notice">填写单箱包装数量和使用数量后，自动预览计料方式与示例用量。</div>';
 
@@ -598,7 +667,7 @@ export function mountPackaging(
       notice(
         "每行一条计划，支持从表格复制粘贴（制表符或逗号分隔）：<br>• 2 列：<code>内部编码或客户编码, 数量</code><br>• 3 列：<code>项目名称, 编码, 数量</code><br>• 4 列：<code>项目名称, 客户编码, 内部编码, 数量</code>",
       ) +
-        '<label>计划明细<textarea class="tone-input pack-textarea" name="raw" rows="8" placeholder="AF-3101, 120&#10;AF-3102, 50"></textarea></label>',
+        '<label class="tone-field">计划明细<textarea class="tone-input pack-textarea" name="raw" rows="8" placeholder="AF-3101, 120&#10;AF-3102, 50"></textarea></label>',
       async ({ raw }) => {
         const nextPlans = parsePastedPlans(catalog, raw);
         viewState.plans = nextPlans;
@@ -723,6 +792,13 @@ export function mountPackaging(
   }
 
   root.onclick = (e) => {
+    const pickBtn = e.target.closest("[data-combo-pick]");
+    if (pickBtn) {
+      const combo = pickBtn.closest(".combo");
+      const i = Number(combo?.dataset.comboIndex);
+      if (Number.isInteger(i)) selectComboProduct(i, pickBtn.dataset.comboPick);
+      return;
+    }
     const [action, arg] =
       e.target.closest("[data-a]")?.dataset.a?.split(":") || [];
     if (!action) return;
@@ -734,11 +810,24 @@ export function mountPackaging(
     } else if (action === "packAdd") {
       viewState.plans.push(blankPlan());
       draw();
-      root.querySelector(".pack-line:last-child select")?.focus();
+      root.querySelector(".pack-line:last-child .combo-input")?.focus();
     } else if (action === "packRemove") {
       viewState.plans.splice(Number(arg), 1);
       if (!viewState.plans.length) viewState.plans.push(blankPlan());
       draw();
+    } else if (action === "packComboClear") {
+      const i = Number(arg);
+      if (Number.isInteger(i) && viewState.plans[i]) {
+        viewState.plans[i].id = "";
+        const lineEl = root.querySelector(`.pack-line[data-index="${i}"]`);
+        if (lineEl) {
+          lineEl.outerHTML = planLineHtml(viewState.plans[i], i);
+          root
+            .querySelector(`.pack-line[data-index="${i}"] .combo-input`)
+            ?.focus();
+        }
+        updateCalcResult();
+      }
     } else if (action === "packClear") {
       viewState.plans = [blankPlan()];
       draw();
@@ -768,8 +857,120 @@ export function mountPackaging(
     }
   };
 
+  function openCombo(combo, query) {
+    const i = Number(combo.dataset.comboIndex);
+    const p = viewState.plans[i];
+    if (!p) return;
+    for (const other of root.querySelectorAll(".combo")) {
+      if (other !== combo) closeCombo(other, false);
+    }
+    const list = combo.querySelector(".combo-list");
+    const input = combo.querySelector(".combo-input");
+    if (!list || !input) return;
+    list.innerHTML = comboOptionsHtml(p.project, p.id, query);
+    list.hidden = false;
+    input.setAttribute("aria-expanded", "true");
+  }
+
+  function closeCombo(combo, restoreText = true) {
+    const list = combo.querySelector(".combo-list");
+    const input = combo.querySelector(".combo-input");
+    if (list) list.hidden = true;
+    if (input) {
+      input.setAttribute("aria-expanded", "false");
+      if (restoreText) {
+        const p = viewState.plans[Number(combo.dataset.comboIndex)];
+        const selected = p?.id ? catalog.products.get(p.id) : null;
+        input.value = selected ? formatProductText(selected, p.project) : "";
+      }
+    }
+  }
+
+  function selectComboProduct(i, productId) {
+    const p = viewState.plans[i];
+    if (!p) return;
+    const selected = catalog.products.get(productId);
+    p.id = productId;
+    if (selected && !p.project) p.project = selected.project;
+    const lineEl = root.querySelector(`.pack-line[data-index="${i}"]`);
+    if (lineEl) {
+      lineEl.outerHTML = planLineHtml(p, i);
+      root
+        .querySelector(`.pack-line[data-index="${i}"] input[data-key="qty"]`)
+        ?.focus();
+    }
+    updateCalcResult();
+  }
+
+  root.onmousedown = (e) => {
+    if (e.target.closest("[data-combo-pick]")) e.preventDefault();
+  };
+
+  root.onfocusin = ({ target }) => {
+    if (target.dataset?.combo === "search") {
+      const combo = target.closest(".combo");
+      if (combo) {
+        target.select?.();
+        openCombo(combo, "");
+      }
+    }
+  };
+
+  root.onfocusout = ({ target }) => {
+    if (target.dataset?.combo === "search") {
+      const combo = target.closest(".combo");
+      if (combo) setTimeout(() => closeCombo(combo, true), 120);
+    }
+  };
+
+  root.onkeydown = (e) => {
+    if (e.target.dataset?.combo !== "search") return;
+    const combo = e.target.closest(".combo");
+    const list = combo?.querySelector(".combo-list");
+    if (!combo || !list) return;
+    if (e.key === "Escape") {
+      closeCombo(combo, true);
+      e.target.blur();
+      return;
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (list.hidden) {
+        openCombo(combo, e.target.value);
+        return;
+      }
+      const opts = [...list.querySelectorAll("[data-combo-pick]")];
+      if (!opts.length) return;
+      const cur = opts.findIndex((el) => el.classList.contains("is-active"));
+      const next =
+        e.key === "ArrowDown"
+          ? (cur + 1) % opts.length
+          : (cur - 1 + opts.length) % opts.length;
+      if (cur >= 0) opts[cur].classList.remove("is-active");
+      opts[next].classList.add("is-active");
+      opts[next].scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (e.key === "Enter" && !list.hidden) {
+      const active = list.querySelector(".combo-opt.is-active[data-combo-pick]");
+      if (active) {
+        e.preventDefault();
+        selectComboProduct(
+          Number(combo.dataset.comboIndex),
+          active.dataset.comboPick,
+        );
+      }
+    }
+  };
+
   root.oninput = ({ target }) => {
     if (target.tagName !== "INPUT") return;
+    if (target.dataset?.combo === "search") {
+      const combo = target.closest(".combo");
+      if (combo) openCombo(combo, target.value);
+      return;
+    }
+    if (target.dataset?.key !== "qty") return;
     const lineEl = target.closest(".pack-line");
     if (!lineEl) return;
     viewState.plans[Number(lineEl.dataset.index)].qty =
@@ -785,15 +986,8 @@ export function mountPackaging(
     if (target.dataset.key === "project") {
       viewState.plans[i] = { ...blankPlan(), project: target.value };
       lineEl.outerHTML = planLineHtml(viewState.plans[i], i);
-    } else if (target.dataset.key === "id") {
-      const selected = catalog.products.get(target.value);
-      viewState.plans[i].id = target.value;
-      if (selected && !viewState.plans[i].project) {
-        viewState.plans[i].project = selected.project;
-        lineEl.outerHTML = planLineHtml(viewState.plans[i], i);
-      }
+      updateCalcResult();
     }
-    updateCalcResult();
   };
 
   reload(false);
