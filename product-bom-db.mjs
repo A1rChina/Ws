@@ -4,11 +4,15 @@ import {
   sampleProductBom,
 } from "./product-bom.mjs";
 
-const SELECT_COLS = `id, project, COALESCE(customer_code, '') AS customer_code,
+const SELECT_COLS = `id, seq, project, COALESCE(customer_code, '') AS customer_code,
   sku, product_name, COALESCE(site, '') AS site,
   COALESCE(component_sku, '') AS component_sku,
   COALESCE(component_name, '') AS component_name,
-  qty_per_unit, COALESCE(unit, '') AS unit, COALESCE(note, '') AS note,
+  COALESCE(spec, '') AS spec,
+  COALESCE(material_attr, '') AS material_attr,
+  COALESCE(unit, '') AS unit,
+  numerator, denominator,
+  COALESCE(note, '') AS note,
   COALESCE(updated_at, '') AS updated_at, COALESCE(updated_by, '') AS updated_by`;
 
 function httpError(message, status = 400) {
@@ -19,15 +23,9 @@ function httpError(message, status = 400) {
 
 function mapDbError(err) {
   const msg = String(err?.message || "");
-  if (msg.includes("UNIQUE constraint failed")) {
-    return httpError(
-      "同一项目与产品编码下已存在相同子件记录（或重复的空子件建档行）",
-      409,
-    );
-  }
   if (msg.includes("CHECK constraint failed")) {
     return httpError(
-      "字段校验未通过，请核对项目名称、产品名称、内部编码及子件用量",
+      "字段校验未通过，请核对项目、产品编码、产品名称、分子用量（>=0）与分母用量（>0）",
       400,
     );
   }
@@ -44,16 +42,19 @@ function summarize(rows) {
   const projects = new Set();
   const products = new Set();
   const components = new Set();
+  let boxLines = 0;
   for (const r of rows) {
     projects.add(r.project);
-    products.add(JSON.stringify([r.project, r.sku]));
+    products.add(JSON.stringify([r.project, r.customer_code, r.sku]));
     if (r.component_sku) components.add(r.component_sku.toUpperCase());
+    if (r.denominator > 1) boxLines++;
   }
   return {
     total: rows.length,
     projects: projects.size,
     products: products.size,
     components: components.size,
+    boxLines,
   };
 }
 
@@ -67,14 +68,14 @@ export async function listProductBomD1(db, { project = "", q = "" } = {}) {
   if (q) {
     const like = `%${q.trim().toLowerCase()}%`;
     where.push(
-      `(lower(project) LIKE ? OR lower(COALESCE(customer_code, '')) LIKE ? OR lower(sku) LIKE ? OR lower(product_name) LIKE ? OR lower(COALESCE(site, '')) LIKE ? OR lower(COALESCE(component_sku, '')) LIKE ? OR lower(COALESCE(component_name, '')) LIKE ?)`,
+      `(lower(project) LIKE ? OR lower(COALESCE(customer_code, '')) LIKE ? OR lower(sku) LIKE ? OR lower(product_name) LIKE ? OR lower(COALESCE(site, '')) LIKE ? OR lower(COALESCE(component_sku, '')) LIKE ? OR lower(COALESCE(component_name, '')) LIKE ? OR lower(COALESCE(spec, '')) LIKE ?)`,
     );
-    params.push(like, like, like, like, like, like, like);
+    params.push(like, like, like, like, like, like, like, like);
   }
   const sql =
     `SELECT ${SELECT_COLS} FROM product_bom` +
     (where.length ? ` WHERE ${where.join(" AND ")}` : "") +
-    ` ORDER BY project, product_name, sku, component_sku, id`;
+    ` ORDER BY project, sku, customer_code, seq, id`;
   const stmt = params.length ? db.prepare(sql).bind(...params) : db.prepare(sql);
   const { results } = await stmt.all();
   const rows = (results || []).map(normalizeProductBomDbRow);
@@ -88,12 +89,14 @@ export async function createProductBomD1(db, payload, user) {
     const inserted = await db
       .prepare(
         `INSERT INTO product_bom
-         (project, customer_code, sku, product_name, site, component_sku,
-          component_name, qty_per_unit, unit, note, updated_at, updated_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?)
+         (seq, project, customer_code, sku, product_name, site, component_sku,
+          component_name, spec, material_attr, unit, numerator, denominator,
+          note, updated_at, updated_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?)
          RETURNING ${SELECT_COLS}`,
       )
       .bind(
+        row.seq,
         row.project,
         row.customer_code,
         row.sku,
@@ -101,8 +104,11 @@ export async function createProductBomD1(db, payload, user) {
         row.site,
         row.component_sku,
         row.component_name,
-        row.qty_per_unit,
+        row.spec,
+        row.material_attr,
         row.unit,
+        row.numerator,
+        row.denominator,
         row.note,
         updatedBy,
       )
@@ -121,13 +127,15 @@ export async function updateProductBomD1(db, rawId, payload, user) {
     const updated = await db
       .prepare(
         `UPDATE product_bom SET
-          project = ?, customer_code = ?, sku = ?, product_name = ?, site = ?,
-          component_sku = ?, component_name = ?, qty_per_unit = ?, unit = ?,
+          seq = ?, project = ?, customer_code = ?, sku = ?, product_name = ?,
+          site = ?, component_sku = ?, component_name = ?, spec = ?,
+          material_attr = ?, unit = ?, numerator = ?, denominator = ?,
           note = ?, updated_at = datetime('now'), updated_by = ?
          WHERE id = ?
          RETURNING ${SELECT_COLS}`,
       )
       .bind(
+        row.seq,
         row.project,
         row.customer_code,
         row.sku,
@@ -135,14 +143,17 @@ export async function updateProductBomD1(db, rawId, payload, user) {
         row.site,
         row.component_sku,
         row.component_name,
-        row.qty_per_unit,
+        row.spec,
+        row.material_attr,
         row.unit,
+        row.numerator,
+        row.denominator,
         row.note,
         updatedBy,
         id,
       )
       .first();
-    if (!updated) throw httpError("产品 BOM 记录不存在或已被删除", 404);
+    if (!updated) throw httpError("BOM 记录不存在或已被删除", 404);
     return { row: normalizeProductBomDbRow(updated) };
   } catch (err) {
     throw mapDbError(err);
@@ -155,8 +166,7 @@ export async function deleteProductBomD1(db, rawId) {
     .prepare("DELETE FROM product_bom WHERE id = ?")
     .bind(id)
     .run();
-  if (!result.meta?.changes)
-    throw httpError("产品 BOM 记录不存在或已被删除", 404);
+  if (!result.meta?.changes) throw httpError("BOM 记录不存在或已被删除", 404);
   return { ok: true, id };
 }
 
@@ -178,12 +188,19 @@ export async function batchDeleteProductBomD1(db, rawIds) {
 }
 
 /**
- * Durable Object SQLite storage used strictly in DEMO mode so `npm run dev`
- * works end-to-end with CRUD without requiring D1 migrations.
+ * Durable Object SQLite storage used strictly in DEMO mode.
  */
 export function ensureDemoProductBomTable(sql) {
+  const existingCols = sql
+    .exec("PRAGMA table_info(demo_product_bom)")
+    .toArray()
+    .map((c) => c.name);
+  if (existingCols.length && !existingCols.includes("numerator")) {
+    sql.exec("DROP TABLE demo_product_bom");
+  }
   sql.exec(`CREATE TABLE IF NOT EXISTS demo_product_bom (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    seq INTEGER NOT NULL DEFAULT 0,
     project TEXT NOT NULL CHECK(length(trim(project)) > 0),
     customer_code TEXT NOT NULL DEFAULT '',
     sku TEXT NOT NULL CHECK(length(trim(sku)) > 0),
@@ -191,28 +208,31 @@ export function ensureDemoProductBomTable(sql) {
     site TEXT NOT NULL DEFAULT '',
     component_sku TEXT NOT NULL DEFAULT '',
     component_name TEXT NOT NULL DEFAULT '',
-    qty_per_unit REAL NOT NULL DEFAULT 0 CHECK(qty_per_unit >= 0),
+    spec TEXT NOT NULL DEFAULT '',
+    material_attr TEXT NOT NULL DEFAULT '',
     unit TEXT NOT NULL DEFAULT '',
+    numerator REAL NOT NULL DEFAULT 0 CHECK(numerator >= 0),
+    denominator REAL NOT NULL DEFAULT 1 CHECK(denominator > 0),
     note TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_by TEXT NOT NULL DEFAULT '',
     CHECK(
-      (length(trim(component_sku)) = 0 AND qty_per_unit = 0)
-      OR (length(trim(component_sku)) > 0 AND qty_per_unit > 0)
+      (length(trim(component_sku)) = 0 AND numerator = 0)
+      OR (length(trim(component_sku)) > 0 AND numerator > 0)
     )
   )`);
-  sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_demo_product_bom_unique
-    ON demo_product_bom(project, sku, upper(component_sku))`);
   const seeded = sql
     .exec("SELECT COUNT(*) AS n FROM demo_product_bom")
     .one().n;
   if (!seeded) {
     for (const r of sampleProductBom()) {
       sql.exec(
-        `INSERT OR IGNORE INTO demo_product_bom
-         (project, customer_code, sku, product_name, site, component_sku,
-          component_name, qty_per_unit, unit, note, updated_at, updated_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO demo_product_bom
+         (seq, project, customer_code, sku, product_name, site, component_sku,
+          component_name, spec, material_attr, unit, numerator, denominator,
+          note, updated_at, updated_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        r.seq,
         r.project,
         r.customer_code,
         r.sku,
@@ -220,8 +240,11 @@ export function ensureDemoProductBomTable(sql) {
         r.site,
         r.component_sku,
         r.component_name,
-        r.qty_per_unit,
+        r.spec,
+        r.material_attr,
         r.unit,
+        r.numerator,
+        r.denominator,
         r.note,
         r.updated_at,
         r.updated_by,
@@ -236,7 +259,7 @@ export function handleDemoProductBomSql(sql, op, payload, user) {
     sql
       .exec(
         `SELECT ${SELECT_COLS} FROM demo_product_bom
-         ORDER BY project, product_name, sku, component_sku, id`,
+         ORDER BY project, sku, customer_code, seq, id`,
       )
       .toArray()
       .map(normalizeProductBomDbRow);
@@ -252,10 +275,12 @@ export function handleDemoProductBomSql(sql, op, payload, user) {
       const inserted = sql
         .exec(
           `INSERT INTO demo_product_bom
-           (project, customer_code, sku, product_name, site, component_sku,
-            component_name, qty_per_unit, unit, note, updated_at, updated_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?)
+           (seq, project, customer_code, sku, product_name, site, component_sku,
+            component_name, spec, material_attr, unit, numerator, denominator,
+            note, updated_at, updated_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?)
            RETURNING ${SELECT_COLS}`,
+          row.seq,
           row.project,
           row.customer_code,
           row.sku,
@@ -263,8 +288,11 @@ export function handleDemoProductBomSql(sql, op, payload, user) {
           row.site,
           row.component_sku,
           row.component_name,
-          row.qty_per_unit,
+          row.spec,
+          row.material_attr,
           row.unit,
+          row.numerator,
+          row.denominator,
           row.note,
           updatedBy,
         )
@@ -281,11 +309,13 @@ export function handleDemoProductBomSql(sql, op, payload, user) {
       const rows = sql
         .exec(
           `UPDATE demo_product_bom SET
-            project = ?, customer_code = ?, sku = ?, product_name = ?, site = ?,
-            component_sku = ?, component_name = ?, qty_per_unit = ?, unit = ?,
+            seq = ?, project = ?, customer_code = ?, sku = ?, product_name = ?,
+            site = ?, component_sku = ?, component_name = ?, spec = ?,
+            material_attr = ?, unit = ?, numerator = ?, denominator = ?,
             note = ?, updated_at = datetime('now'), updated_by = ?
            WHERE id = ?
            RETURNING ${SELECT_COLS}`,
+          row.seq,
           row.project,
           row.customer_code,
           row.sku,
@@ -293,14 +323,17 @@ export function handleDemoProductBomSql(sql, op, payload, user) {
           row.site,
           row.component_sku,
           row.component_name,
-          row.qty_per_unit,
+          row.spec,
+          row.material_attr,
           row.unit,
+          row.numerator,
+          row.denominator,
           row.note,
           updatedBy,
           id,
         )
         .toArray();
-      if (!rows.length) throw httpError("产品 BOM 记录不存在或已被删除", 404);
+      if (!rows.length) throw httpError("BOM 记录不存在或已被删除", 404);
       return { row: normalizeProductBomDbRow(rows[0]) };
     } catch (err) {
       throw mapDbError(err);
@@ -311,8 +344,7 @@ export function handleDemoProductBomSql(sql, op, payload, user) {
     const deleted = sql
       .exec("DELETE FROM demo_product_bom WHERE id = ? RETURNING id", id)
       .toArray();
-    if (!deleted.length)
-      throw httpError("产品 BOM 记录不存在或已被删除", 404);
+    if (!deleted.length) throw httpError("BOM 记录不存在或已被删除", 404);
     return { ok: true, id };
   }
   if (op === "batchDelete") {

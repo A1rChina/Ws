@@ -1,5 +1,3 @@
-import { mountPackaging } from "./packaging-view.mjs";
-import { normalizeBomRow, samplePackagingBom } from "./packaging.mjs";
 import { mountProductBom } from "./product-bom-view.mjs";
 import {
   buildProductBomCatalog,
@@ -173,7 +171,7 @@ const pages = [
   "仓储作业",
   "异常中心",
   "操作记录",
-  "包装配料",
+  "BOM 与配料",
 ];
 const icons = [
   LayoutDashboard,
@@ -188,7 +186,7 @@ const icons = [
   PackageOpen,
 ];
 const types = {
-  packaging: "维护包装 BOM",
+  packaging: "维护统一 BOM",
   order: "新增需求",
   reviseDemand: "变更需求",
   confirmDemand: "确认需求变更",
@@ -366,123 +364,7 @@ async function sync(a) {
           : types[a.type] + "已保存",
     );
 }
-const packStorageKey = "ways-packaging-bom-v1";
-function createPackagingApi() {
-  if (offline) {
-    const read = () => {
-      try {
-        const raw = localStorage.getItem(packStorageKey);
-        if (raw) return JSON.parse(raw);
-      } catch {}
-      const seed = samplePackagingBom();
-      localStorage.setItem(packStorageKey, JSON.stringify(seed));
-      return seed;
-    };
-    const write = (rows) =>
-      localStorage.setItem(packStorageKey, JSON.stringify(rows));
-    const dupKey = (r) =>
-      JSON.stringify([
-        r.project,
-        r.customer_code,
-        r.sku,
-        r.package_code.toUpperCase(),
-      ]);
-    const nowText = () =>
-      new Date().toISOString().slice(0, 19).replace("T", " ");
-    return {
-      async list() {
-        return { rows: read() };
-      },
-      async create(payload) {
-        const rows = read();
-        const item = normalizeBomRow(payload);
-        if (rows.some((r) => dupKey(r) === dupKey(item)))
-          throw Error("同一产品方案下已存在相同包装编码");
-        const id = rows.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0) + 1;
-        const row = {
-          id,
-          ...item,
-          updated_at: nowText(),
-          updated_by: s?.user?.name || "演示管理员",
-        };
-        rows.push(row);
-        write(rows);
-        return { row };
-      },
-      async update(id, payload) {
-        const rows = read();
-        const idx = rows.findIndex((r) => Number(r.id) === Number(id));
-        if (idx < 0) throw Error("包装 BOM 记录不存在");
-        const item = normalizeBomRow(payload);
-        if (
-          rows.some(
-            (r, i) => i !== idx && dupKey(r) === dupKey(item),
-          )
-        )
-          throw Error("同一产品方案下已存在相同包装编码");
-        const row = {
-          id: rows[idx].id,
-          ...item,
-          updated_at: nowText(),
-          updated_by: s?.user?.name || "演示管理员",
-        };
-        rows[idx] = row;
-        write(rows);
-        return { row };
-      },
-      async remove(id) {
-        const rows = read();
-        const next = rows.filter((r) => Number(r.id) !== Number(id));
-        if (next.length === rows.length) throw Error("包装 BOM 记录不存在");
-        write(next);
-        return { ok: true, id: Number(id) };
-      },
-      async batchDelete(ids) {
-        const removeSet = new Set(ids.map(Number));
-        const rows = read();
-        const next = rows.filter((r) => !removeSet.has(Number(r.id)));
-        write(next);
-        return { ok: true, deleted: rows.length - next.length };
-      },
-    };
-  }
-  async function request(path = "", options = {}) {
-    const r = await fetch("/api/packaging-bom" + path, {
-      ...options,
-      headers: {
-        Authorization: authorization(),
-        ...(options.body ? { "Content-Type": "application/json" } : {}),
-        ...(options.headers || {}),
-      },
-    });
-    const data = await r.json().catch(() => ({}));
-    if (r.status === 401) {
-      sessionStorage.removeItem(sessionKey);
-      login(new URLSearchParams(location.search).get("activate") === "1");
-      throw Error("请重新登录");
-    }
-    if (!r.ok) throw Error(data.error || "服务暂不可用");
-    return data;
-  }
-  return {
-    list: () => request(""),
-    create: (payload) =>
-      request("", { method: "POST", body: JSON.stringify(payload) }),
-    update: (id, payload) =>
-      request("/" + encodeURIComponent(id), {
-        method: "PUT",
-        body: JSON.stringify(payload),
-      }),
-    remove: (id) =>
-      request("/" + encodeURIComponent(id), { method: "DELETE" }),
-    batchDelete: (ids) =>
-      request("/batch-delete", {
-        method: "POST",
-        body: JSON.stringify({ ids }),
-      }),
-  };
-}
-const prodBomStorageKey = "ways-product-bom-v1";
+const prodBomStorageKey = "ways-product-bom-v2";
 let productBomRows = null;
 function createProductBomApi() {
   if (offline) {
@@ -497,12 +379,6 @@ function createProductBomApi() {
     };
     const write = (rows) =>
       localStorage.setItem(prodBomStorageKey, JSON.stringify(rows));
-    const dupKey = (r) =>
-      JSON.stringify([
-        r.project,
-        r.sku,
-        String(r.component_sku || "").toUpperCase(),
-      ]);
     const nowText = () =>
       new Date().toISOString().slice(0, 19).replace("T", " ");
     return {
@@ -514,8 +390,6 @@ function createProductBomApi() {
       async create(payload) {
         const rows = read();
         const item = normalizeProductBomRow(payload);
-        if (rows.some((r) => dupKey(r) === dupKey(item)))
-          throw Error("同一项目与产品编码下已存在相同子件记录");
         const id = rows.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0) + 1;
         const row = {
           id,
@@ -531,10 +405,8 @@ function createProductBomApi() {
       async update(id, payload) {
         const rows = read();
         const idx = rows.findIndex((r) => Number(r.id) === Number(id));
-        if (idx < 0) throw Error("产品 BOM 记录不存在");
+        if (idx < 0) throw Error("BOM 记录不存在");
         const item = normalizeProductBomRow(payload);
-        if (rows.some((r, i) => i !== idx && dupKey(r) === dupKey(item)))
-          throw Error("同一项目与产品编码下已存在相同子件记录");
         const row = {
           id: rows[idx].id,
           ...item,
@@ -964,7 +836,7 @@ function render() {
       "库位档案、货位库存、扫码快速出入库，并与库存管理台账实时联动",
       "按交付、生产、库存和订单逐项核查",
       "记录各岗位提交的业务变更",
-      "基于数据库包装 BOM 表自动计算用量 · 支持网页端增删改查 · 结果可导出 CSV",
+      "统一 BOM 数据库（不再区分包装与生产用料）· 分母 > 1 按整箱向上取整（⌈数量 ÷ 分母⌉ × 分子）",
     ][page] +
     '</p></div><div class="row">' +
     (!page
@@ -985,7 +857,7 @@ function render() {
       : page === 3
         ? planView === "bom"
           ? btn("返回生产计划", "planView:plans", "", ChevronLeft)
-          : btn("产品 BOM", "planView:bom", "", Boxes) +
+          : btn("BOM 数据库", "planView:bom", "", Boxes) +
             act("plan", "", "primary", "新增计划", Plus)
         : page === 5
           ? act("importStock", "", "primary", "导入库存", Upload) +
@@ -1002,7 +874,7 @@ function render() {
                 : ""
               : "") +
     '</div></div><div id="body"></div>';
-  if (page === 3 && planView === "bom")
+  if ((page === 3 && planView === "bom") || page === 9)
     return mountProductBom($("#body"), {
       esc,
       opt,
@@ -1012,33 +884,22 @@ function render() {
       field,
       optField,
       notice,
+      download,
       toast,
-      canEdit: allow("bom"),
+      canEdit: allow("bom") || allow("packaging"),
       api: createProductBomApi(),
       sites: [...new Set(s.items.map((x) => x.site).filter(Boolean))],
-      onBack: () => {
-        planView = "plans";
-        render();
-      },
+      initialTab: page === 9 ? "calc" : "bom",
+      onBack:
+        page === 3
+          ? () => {
+              planView = "plans";
+              render();
+            }
+          : null,
       onChange: (rows) => {
         productBomRows = rows;
       },
-    });
-  if (page === 9)
-    return mountPackaging($("#body"), {
-      esc,
-      opt,
-      btn,
-      tag,
-      show,
-      field,
-      optField,
-      notice,
-      detail,
-      download,
-      toast,
-      canEdit: allow("packaging"),
-      api: createPackagingApi(),
     });
   $("#body").innerHTML =
     page === 0 ? home() : page === 7 ? riskList() : listing(page);

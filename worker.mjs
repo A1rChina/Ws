@@ -3,14 +3,6 @@ import { enabled, pull } from "./kingdee.mjs";
 import { recordInventory, blank, sample, apply, can } from "./domain.mjs";
 import { login, session } from "./auth.mjs";
 import {
-  listPackagingBomD1,
-  createPackagingBomD1,
-  updatePackagingBomD1,
-  deletePackagingBomD1,
-  batchDeletePackagingBomD1,
-  handleDemoPackagingSql,
-} from "./packaging-db.mjs";
-import {
   listProductBomD1,
   createProductBomD1,
   updateProductBomD1,
@@ -76,16 +68,6 @@ export class Ledger extends DurableObject {
       autoSync: enabled(this.env),
     });
   }
-  demoPackaging(op, payload, user) {
-    try {
-      return reply(
-        handleDemoPackagingSql(this.sql, op, payload, user),
-        op === "create" ? 201 : 200,
-      );
-    } catch (e) {
-      return reply({ error: e.message }, e.status || 400);
-    }
-  }
   demoProductBom(op, payload, user) {
     try {
       return reply(
@@ -143,102 +125,20 @@ export class Ledger extends DurableObject {
   }
 }
 
-async function handlePackagingBom(req, env, user, url) {
-  const path = url.pathname;
-  const method = req.method;
-  const idMatch = /^\/api\/packaging-bom\/(\d+)$/.exec(path);
-  const isBase = path === "/api/packaging-bom";
-  const isBatchDelete = path === "/api/packaging-bom/batch-delete";
-
-  if (!isBase && !idMatch && !isBatchDelete) return reply({}, 404);
-
-  const isRead = isBase && method === "GET";
-  if (!isRead && !can(user.role, "packaging")) {
-    return reply({ error: "当前岗位无包装 BOM 维护权限" }, 403);
-  }
-
-  // DEMO mode uses an isolated Durable Object SQLite table so local dev works without D1 migrations.
-  if (env.DEMO === "yes") {
-    const stub = env.STORE.getByName("demo-v2");
-    try {
-      if (isRead) return await stub.demoPackaging("list", null, user);
-      if (isBase && method === "POST")
-        return await stub.demoPackaging("create", await readJson(req), user);
-      if (idMatch && method === "PUT")
-        return await stub.demoPackaging(
-          "update",
-          { ...(await readJson(req)), id: idMatch[1] },
-          user,
-        );
-      if (idMatch && method === "DELETE")
-        return await stub.demoPackaging("delete", { id: idMatch[1] }, user);
-      if (isBatchDelete && method === "POST")
-        return await stub.demoPackaging(
-          "batchDelete",
-          await readJson(req),
-          user,
-        );
-      return reply({}, 405);
-    } catch (e) {
-      return reply({ error: e.message }, e.status || 400);
-    }
-  }
-
-  try {
-    if (isRead) {
-      return reply(
-        await listPackagingBomD1(env.DB, {
-          project: url.searchParams.get("project") || "",
-          category: url.searchParams.get("category") || "",
-          q: url.searchParams.get("q") || "",
-        }),
-      );
-    }
-    if (isBase && method === "POST") {
-      return reply(
-        await createPackagingBomD1(env.DB, await readJson(req), user),
-        201,
-      );
-    }
-    if (idMatch && method === "PUT") {
-      return reply(
-        await updatePackagingBomD1(
-          env.DB,
-          idMatch[1],
-          await readJson(req),
-          user,
-        ),
-      );
-    }
-    if (idMatch && method === "DELETE") {
-      return reply(await deletePackagingBomD1(env.DB, idMatch[1]));
-    }
-    if (isBatchDelete && method === "POST") {
-      const body = await readJson(req);
-      return reply(await batchDeletePackagingBomD1(env.DB, body?.ids));
-    }
-    return reply({}, 405);
-  } catch (e) {
-    if (e.status) return reply({ error: e.message }, e.status);
-    return reply(
-      { error: "包装 BOM 数据库暂不可用，请检查 D1 绑定和 0005 迁移" },
-      503,
-    );
-  }
-}
-
 async function handleProductBom(req, env, user, url) {
   const path = url.pathname;
   const method = req.method;
-  const idMatch = /^\/api\/product-bom\/(\d+)$/.exec(path);
-  const isBase = path === "/api/product-bom";
-  const isBatchDelete = path === "/api/product-bom/batch-delete";
+  // Treat /api/packaging-bom as an alias to the single unified product_bom table.
+  const normalized = path.replace(/^\/api\/packaging-bom(?=\/|$)/, "/api/product-bom");
+  const idMatch = /^\/api\/product-bom\/(\d+)$/.exec(normalized);
+  const isBase = normalized === "/api/product-bom";
+  const isBatchDelete = normalized === "/api/product-bom/batch-delete";
 
   if (!isBase && !idMatch && !isBatchDelete) return reply({}, 404);
 
   const isRead = isBase && method === "GET";
-  if (!isRead && !can(user.role, "bom")) {
-    return reply({ error: "当前岗位无产品 BOM 维护权限" }, 403);
+  if (!isRead && !can(user.role, "bom") && !can(user.role, "packaging")) {
+    return reply({ error: "当前岗位无 BOM 维护权限" }, 403);
   }
 
   if (env.DEMO === "yes") {
@@ -303,7 +203,7 @@ async function handleProductBom(req, env, user, url) {
   } catch (e) {
     if (e.status) return reply({ error: e.message }, e.status);
     return reply(
-      { error: "产品 BOM 数据库暂不可用，请检查 D1 绑定和 0006 迁移" },
+      { error: "BOM 数据库暂不可用，请检查 D1 绑定和 0007 迁移" },
       503,
     );
   }
@@ -316,19 +216,15 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     const path = url.pathname;
-    const isPackaging =
-      path === "/api/packaging-bom" || path.startsWith("/api/packaging-bom/");
-    const isProductBom =
-      path === "/api/product-bom" || path.startsWith("/api/product-bom/");
-    if (
-      !["/api", "/api/login", "/api/logout"].includes(path) &&
-      !isPackaging &&
-      !isProductBom
-    )
+    const isBom =
+      path === "/api/product-bom" ||
+      path.startsWith("/api/product-bom/") ||
+      path === "/api/packaging-bom" ||
+      path.startsWith("/api/packaging-bom/");
+    if (!["/api", "/api/login", "/api/logout"].includes(path) && !isBom)
       return env.ASSETS.fetch(req);
     if (
-      !isPackaging &&
-      !isProductBom &&
+      !isBom &&
       req.method !== "POST" &&
       !(path === "/api" && req.method === "GET")
     )
@@ -336,8 +232,7 @@ export default {
 
     let user = { name: "演示管理员", role: "管理员" };
     if (env.DEMO === "yes") {
-      if (path !== "/api" && !isPackaging && !isProductBom)
-        return reply({}, 404);
+      if (path !== "/api" && !isBom) return reply({}, 404);
     } else {
       if (!env.DB) return reply({ error: "未绑定 D1 数据库" }, 503);
       try {
@@ -367,8 +262,7 @@ export default {
       }
     }
 
-    if (isPackaging) return handlePackagingBom(req, env, user, url);
-    if (isProductBom) return handleProductBom(req, env, user, url);
+    if (isBom) return handleProductBom(req, env, user, url);
 
     let a;
     if (req.method === "POST") {

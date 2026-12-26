@@ -590,12 +590,11 @@ test("D1 登录、动态权限、会话撤销和过期", async (t) => {
     role: "管理员",
   });
   assert.match((await denied.json()).error, /权限/);
-  const migration5 = readFileSync("migrations/0005_packaging_bom.sql", "utf8");
-  for (const statement of migration5
-    .split(";")
-    .map((s) => s.trim())
-    .filter(Boolean))
-    await db.prepare(statement).run();
+  const migration7 = readFileSync("migrations/0007_unified_bom.sql", "utf8")
+    .split(/\r?\n/)
+    .filter((line) => !line.trim().startsWith("--"))
+    .join(" ");
+  await db.exec(migration7);
   const packReq = (sub = "", method = "GET", data) =>
     mf.dispatchFetch("http://localhost/api/packaging-bom" + sub, {
       method,
@@ -610,12 +609,12 @@ test("D1 登录、动态权限、会话撤销和过期", async (t) => {
     customer_code: "A",
     sku: "X",
     product_name: "左灯",
-    package_code: "P",
-    package_name: "隔板",
-    category: "纸板",
+    component_sku: "P",
+    component_name: "隔板",
     spec: "大",
-    capacity: 100,
-    usage: 8,
+    unit: "Pcs",
+    denominator: 100,
+    numerator: 8,
   };
   // 只读 role can list but cannot mutate.
   assert.equal((await packReq()).status, 200);
@@ -624,30 +623,27 @@ test("D1 登录、动态权限、会话撤销和过期", async (t) => {
   const createdRes = await packReq("", "POST", sampleRow);
   assert.equal(createdRes.status, 201);
   const { row: created } = await createdRes.json();
-  assert.equal(created.package_code, "P");
+  assert.equal(created.component_sku, "P");
+  assert.equal(created.denominator, 100);
+  assert.equal(created.numerator, 8);
   assert.equal(created.updated_by, "测试");
-  // Duplicate (case-insensitive package_code) rejected with 409.
-  assert.equal(
-    (await packReq("", "POST", { ...sampleRow, package_code: "p" })).status,
-    409,
-  );
   // Update row.
   const updatedRes = await packReq("/" + created.id, "PUT", {
     ...sampleRow,
-    usage: 10,
+    numerator: 10,
   });
   assert.equal(updatedRes.status, 200);
-  assert.equal((await updatedRes.json()).row.usage, 10);
+  assert.equal((await updatedRes.json()).row.numerator, 10);
   // Create second row & verify filter + list.
   const created2Res = await packReq("", "POST", {
     ...sampleRow,
     project: "乙",
     customer_code: "B",
     sku: "Y",
-    package_code: "Q",
-    package_name: "PE袋",
-    capacity: 50,
-    usage: 50,
+    component_sku: "Q",
+    component_name: "PE袋",
+    denominator: 50,
+    numerator: 50,
   });
   assert.equal(created2Res.status, 201);
   const { row: created2 } = await created2Res.json();
@@ -656,7 +652,7 @@ test("D1 登录、动态权限、会话撤销和过期", async (t) => {
   assert.equal(listed.summary.projects, 2);
   const filtered = await (await packReq("?project=" + encodeURIComponent("乙"))).json();
   assert.equal(filtered.rows.length, 1);
-  assert.equal(filtered.rows[0].package_code, "Q");
+  assert.equal(filtered.rows[0].component_sku, "Q");
   // Delete & batch-delete + 404 check.
   assert.equal((await packReq("/" + created.id, "DELETE")).status, 200);
   assert.equal((await packReq("/" + created.id, "DELETE")).status, 404);
@@ -1879,61 +1875,99 @@ test("重复包装仅告警并阻止受影响产品计算，不阻断整页加�
 
 import {
   buildProductBomCatalog,
+  calculateUnifiedBom,
+  computeBomLineNeed,
   normalizeProductBomRow,
   sampleProductBom,
 } from "./product-bom.mjs";
 
-test("产品 BOM 校验与项目/产品目录分组", () => {
+test("统一 BOM 分子/分母校验与计料规则（按整箱 / 按件直耗 / 重复行汇总）", () => {
   const row = normalizeProductBomRow({
-    project: "C10左舵",
+    project: "C10",
     product_name: "左仪表台氛围灯",
     sku: "AA02-01FL101-02",
     customer_code: "8041150-BA01",
-    site: "",
     component_sku: "",
-    qty_per_unit: "",
+    numerator: "",
+    denominator: "",
   });
   assert.equal(row.component_sku, "");
-  assert.equal(row.qty_per_unit, 0);
+  assert.equal(row.numerator, 0);
+  assert.equal(row.denominator, 1);
+
   assert.throws(
     () =>
       normalizeProductBomRow({
-        project: "C10左舵",
+        project: "C10",
         product_name: "左仪表台氛围灯",
         sku: "AA02-01FL101-02",
         component_sku: "AA02-01FL101-02",
-        qty_per_unit: 1,
+        numerator: 1,
+        denominator: 1,
       }),
     /自身/,
   );
   assert.throws(
     () =>
       normalizeProductBomRow({
-        project: "C10左舵",
+        project: "C10",
         product_name: "左仪表台氛围灯",
         sku: "AA02-01FL101-02",
         component_sku: "MD-01",
-        qty_per_unit: 0,
+        numerator: 0,
+        denominator: 1,
       }),
     /大于 0/,
   );
   assert.throws(
     () =>
       normalizeProductBomRow({
-        project: "C10左舵",
+        project: "C10",
         product_name: "左仪表台氛围灯",
         sku: "AA02-01FL101-02",
         component_sku: "",
-        qty_per_unit: 2,
+        numerator: 2,
+        denominator: 1,
       }),
-    /子件编码/,
+    /子项物料编码/,
   );
+
+  // 包装类：分母=整箱数，分子=每箱用量
+  assert.equal(
+    computeBomLineNeed({ numerator: 4, denominator: 72, unit: "Pcs" }, 100).need,
+    8, // ceil(100/72)=2箱 × 4 = 8
+  );
+  assert.equal(
+    computeBomLineNeed({ numerator: 12, denominator: 4800, unit: "Pcs" }, 5000).need,
+    24, // ceil(5000/4800)=2箱 × 12 = 24
+  );
+  // 连续计量单位（M / KG）：分母=1 按件保留小数
+  assert.equal(
+    computeBomLineNeed({ numerator: 0.252, denominator: 1, unit: "M" }, 100).need,
+    25.2,
+  );
+  assert.equal(
+    computeBomLineNeed({ numerator: 0.0005, denominator: 1, unit: "KG" }, 100).need,
+    0.05,
+  );
+
   const catalog = buildProductBomCatalog(sampleProductBom());
   assert.ok(catalog.projects.includes("X1 平台"));
   const x1Products = catalog.byProject.get("X1 平台");
   assert.equal(x1Products.length, 2);
   const star = x1Products.find((p) => p.sku === "AF-3101");
-  assert.equal(star.bom.length, 2);
+  assert.equal(star.bom.length, 4);
+
+  // 重复电线行自动累加
+  const harness = catalog.byProject.get("L5 轿跑")[0];
+  const calc = calculateUnifiedBom(catalog, [
+    { key: star.key, qty: 100 },
+    { key: harness.key, qty: 100 },
+  ]);
+  const totals = new Map(calc.totals.map((t) => [t.code, t.need]));
+  assert.equal(totals.get("EX11-23XX102-01"), 2); // ceil(100/72)*1
+  assert.equal(totals.get("GA05-26XX012-01"), 8); // ceil(100/72)*4
+  assert.equal(totals.get("EX03-23XX001-01"), 37.4); // 100*(0.252+0.122)
 });
 
 test("生产计划按项目、产品、数量、开工日录入并支持改期", () => {
@@ -1993,7 +2027,7 @@ test("生产计划按项目、产品、数量、开工日录入并支持改期",
   assert.equal(after[1].due, day(5));
 });
 
-test("D1 product_bom 迁移与 /api/product-bom 增删改查", async (t) => {
+test("D1 统一 product_bom 迁移与 /api/product-bom 增删改查（支持重复子件行）", async (t) => {
   const mf = new Miniflare(
     convertV4MiniflareOptions({
       workers: [
@@ -2031,7 +2065,9 @@ test("D1 product_bom 迁移与 /api/product-bom 增删改查", async (t) => {
     "migrations/0002_planning_roles.sql",
     "migrations/0003_legacy.sql",
     "migrations/0004_admin_activation.sql",
+    "migrations/0005_packaging_bom.sql",
     "migrations/0006_product_bom.sql",
+    "migrations/0007_unified_bom.sql",
   ]) {
     const sql = readFileSync(file, "utf8")
       .split(/\r?\n/)
@@ -2066,59 +2102,84 @@ test("D1 product_bom 迁移与 /api/product-bom 增删改查", async (t) => {
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
 
+  // 确认 packaging_bom 已被移除，统一为 product_bom
+  const tables = await db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='packaging_bom'")
+    .all();
+  assert.equal(tables.results.length, 0);
+
   // 计划员无写入权限
   const forbid = await req("/api/product-bom", "POST", planToken, {
-    project: "C10左舵",
+    project: "C10",
     product_name: "左仪表台氛围灯",
     sku: "AA02-01FL101-02",
   });
   assert.equal(forbid.status, 403);
 
-  // 技术员新增空子件产品建档行
-  const createdRes = await req("/api/product-bom", "POST", techToken, {
-    project: "C10左舵",
-    product_name: "左仪表台氛围灯",
-    sku: "AA02-01FL101-02",
+  // 技术员新增两条相同子件电线行（不同裁线长度）
+  const wire1 = await req("/api/product-bom", "POST", techToken, {
+    seq: 8,
+    project: "C10",
     customer_code: "8041150-BA01",
-    site: "一厂 · 主仓",
-  });
-  assert.equal(createdRes.status, 201);
-  const { row } = await createdRes.json();
-  assert.equal(row.project, "C10左舵");
-  assert.equal(row.component_sku, "");
-
-  // 重复空子件建档行返回 409
-  const dupRes = await req("/api/product-bom", "POST", techToken, {
-    project: "C10左舵",
-    product_name: "左仪表台氛围灯",
     sku: "AA02-01FL101-02",
+    product_name: "左仪表台氛围灯",
+    component_sku: "EX03-23XX001-01",
+    component_name: "电线（红-原料）",
+    unit: "M",
+    numerator: 0.252,
+    denominator: 1,
   });
-  assert.equal(dupRes.status, 409);
+  assert.equal(wire1.status, 201);
+  const { row } = await wire1.json();
 
-  // 更新补充子件 BOM
+  const wire2 = await req("/api/product-bom", "POST", techToken, {
+    seq: 9,
+    project: "C10",
+    customer_code: "8041150-BA01",
+    sku: "AA02-01FL101-02",
+    product_name: "左仪表台氛围灯",
+    component_sku: "EX03-23XX001-01",
+    component_name: "电线（红-原料）",
+    unit: "M",
+    numerator: 0.122,
+    denominator: 1,
+  });
+  assert.equal(wire2.status, 201);
+
+  // 包装行：分子 4，分母 72
+  const packRes = await req("/api/product-bom", "POST", techToken, {
+    seq: 35,
+    project: "C10",
+    customer_code: "8041150-BA01",
+    sku: "AA02-01FL101-02",
+    product_name: "左仪表台氛围灯",
+    component_sku: "GA05-26XX012-01",
+    component_name: "珍珠棉",
+    unit: "Pcs",
+    numerator: 4,
+    denominator: 72,
+  });
+  assert.equal(packRes.status, 201);
+
+  // 计划员可读列表（/api/packaging-bom 别名也返回同一张表）
+  const list = await (await req("/api/product-bom", "GET", planToken)).json();
+  assert.equal(list.rows.length, 3);
+  assert.equal(list.summary.boxLines, 1);
+  const aliasList = await (await req("/api/packaging-bom", "GET", planToken)).json();
+  assert.equal(aliasList.rows.length, 3);
+
+  // 更新 & 删除
   const updRes = await req(`/api/product-bom/${row.id}`, "PUT", techToken, {
     ...row,
-    component_sku: "MD-01",
-    component_name: "发光模组",
-    qty_per_unit: 2,
-    unit: "件",
+    numerator: 0.3,
   });
   assert.equal(updRes.status, 200);
-  const updated = (await updRes.json()).row;
-  assert.equal(updated.qty_per_unit, 2);
+  assert.equal((await updRes.json()).row.numerator, 0.3);
 
-  // 计划员可读列表
-  const listRes = await req("/api/product-bom", "GET", planToken);
-  assert.equal(listRes.status, 200);
-  const list = await listRes.json();
-  assert.equal(list.rows.length, 1);
-  assert.equal(list.summary.products, 1);
-
-  // 删除
   const delRes = await req(`/api/product-bom/${row.id}`, "DELETE", techToken);
   assert.equal(delRes.status, 200);
   const listAfter = await (await req("/api/product-bom", "GET", planToken)).json();
-  assert.equal(listAfter.rows.length, 0);
+  assert.equal(listAfter.rows.length, 2);
 });
 
 
