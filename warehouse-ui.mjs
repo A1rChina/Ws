@@ -94,7 +94,9 @@ export function warehouseRows({ s, whTab, site, esc, fmt, tag }) {
           esc(l.site),
           tag(l.type, "purple"),
           l.capacity ? fmt(l.capacity) : "不限",
-          fmt(used),
+          l.capacity > 0 && used > l.capacity
+            ? tag(fmt(used) + " 超容", "red")
+            : fmt(used),
           tag(l.active ? "启用" : "停用", l.active ? "green" : "orange"),
           esc(l.note || "—"),
         ];

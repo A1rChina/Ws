@@ -299,9 +299,12 @@ function show(title, html, submit, label = "保存") {
     (submit
       ? "<form>" +
         html +
-        '<div role="alert" class="error tone-field-error"></div><button class="primary tone-btn" data-variant="primary">' +
+        '<div role="alert" class="error tone-field-error"></div>' +
+        '<div class="row" style="justify-content:flex-end">' +
+        (s ? btn("取消", "close", "") : "") +
+        '<button class="primary tone-btn" data-variant="primary">' +
         label +
-        "</button></form>"
+        "</button></div></form>"
       : '<div class="stack">' + html + "</div>");
   if (modal.querySelector("#itemFilter")) setupItemFilter();
   if (modal.querySelector(".tone-dropzone")) setupDropzones(modal);

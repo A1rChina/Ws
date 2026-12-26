@@ -538,8 +538,8 @@ export function mountProductBom(
                     `<small class="mono">${esc(pr.sku)}${pr.customer_code ? " · " + esc(pr.customer_code) : ""}</small></div>` +
                     `<div class="pbom-prod-badges">` +
                     (st.missingCount ? '<span class="combo-opt-warn" title="有待补子件">●</span>' : "") +
-                    (st.boxCount ? `<span title="含 ${st.boxCount} 项整箱料">箱${st.boxCount}</span>` : "") +
-                    `<span>${st.total}</span></div></button>`
+                    (st.boxCount ? `<span class="pbom-box-pill" title="含 ${st.boxCount} 项整箱料">箱${st.boxCount}</span>` : "") +
+                    `<span title="共 ${st.total} 行子件">${st.total}</span></div></button>`
                   );
                 })
                 .join("") +
@@ -728,8 +728,8 @@ export function mountProductBom(
     container.innerHTML =
       '<div class="between wrap" style="margin-top:14px;margin-bottom:10px">' +
       '<div class="switch">' +
-      `<button type="button" class="tone-btn ${store.subView === "flat" ? "selected" : ""}" data-variant="secondary" data-pbom-sub="flat">全部明细 (${rows.length})</button>` +
-      `<button type="button" class="tone-btn ${store.subView === "where" ? "selected" : ""}" data-variant="secondary" data-pbom-sub="where">物料反查（Where-Used）</button>` +
+      `<button type="button" class="tone-btn ${store.subView === "flat" ? "selected" : ""}" data-variant="ghost" data-pbom-sub="flat">全部明细 (${rows.length})</button>` +
+      `<button type="button" class="tone-btn ${store.subView === "where" ? "selected" : ""}" data-variant="ghost" data-pbom-sub="where">物料反查（Where-Used）</button>` +
       "</div>" +
       (canEdit
         ? '<button type="button" class="tone-btn primary" data-variant="primary" data-pbom-add>＋ 新增 BOM</button>'
@@ -745,7 +745,7 @@ export function mountProductBom(
     pane.innerHTML =
       '<div class="pbom-pane-bar">' +
       '<div class="row wrap">' +
-      `<input class="tone-input" id="pbomFlatSearch" type="search" aria-label="全表搜索 BOM" placeholder="搜索项目 / 产品 / 编码 / 子件 / 规格 / 备注" value="${esc(store.flatSearch)}">` +
+      `<input class="tone-input" id="pbomFlatSearch" type="search" aria-label="全表搜索 BOM" placeholder="搜索项目 / 产品 / 子件 / 规格" value="${esc(store.flatSearch)}">` +
       `<select class="tone-input" id="pbomFlatProj" aria-label="筛选项目">${opt("", "全部项目", store.flatProject)}${catalog.projects
         .map((p) => opt(p, p, store.flatProject))
         .join("")}</select>` +
@@ -971,7 +971,7 @@ export function mountProductBom(
 
     pane.innerHTML =
       '<div class="pbom-pane-bar">' +
-      `<input class="tone-input" id="pbomWhereSearch" type="search" aria-label="反查物料" placeholder="输入子件编码 / 名称 / 规格反查被哪些产品引用" value="${esc(store.whereSearch)}">` +
+      `<input class="tone-input" id="pbomWhereSearch" type="search" aria-label="反查物料" placeholder="搜索子件编码 / 名称 / 规格，反查引用" value="${esc(store.whereSearch)}">` +
       '<span class="muted" id="pbomWhereCount" style="font-size:12px"></span>' +
       "</div>" +
       '<div class="table-scroll"><table><thead><tr>' +
@@ -1390,17 +1390,17 @@ export function mountProductBom(
       (ledger.canPick && onOpenPick
         ? '<button type="button" class="tone-btn" data-variant="secondary" data-calc-go-pick>前往领料</button>'
         : "") +
-      '<button type="button" class="tone-btn primary" data-variant="primary" data-calc-export-totals>导出汇总 CSV</button>' +
+      '<button type="button" class="tone-btn primary" data-variant="primary" data-calc-export-totals>导出汇总</button>' +
       "</div></div>" +
       '<div class="table-scroll"><table><thead><tr>' +
-      "<th>物料（编码 / 名称 / 规格）</th>" +
+      "<th>物料 / 规格</th>" +
       '<th class="center-col">单位</th>' +
       '<th class="pbom-no-print">方式</th>' +
-      '<th class="num-col">应领总量</th>' +
-      '<th class="num-col pbom-no-print">理论 / 取整余量</th>' +
-      '<th class="num-col pbom-no-print">台账 / 可用</th>' +
-      '<th class="num-col pbom-no-print">预估缺口</th>' +
-      "<th>库位号</th>" +
+      '<th class="num-col">应领</th>' +
+      '<th class="num-col pbom-no-print">理论/余量</th>' +
+      '<th class="num-col pbom-no-print">台账/可用</th>' +
+      '<th class="num-col pbom-no-print">缺口</th>' +
+      "<th>库位</th>" +
       '<th class="num-col pbom-no-print">来源</th>' +
       '<th class="pbom-print-only">实发 / 已拣</th>' +
       "</tr></thead><tbody>" +
@@ -1587,9 +1587,9 @@ export function mountProductBom(
       optionalField("备注（线号/裁线说明）", "note", "text", base.note || "", 'placeholder="多段电线建议填段号/长度"') +
       "</div></div>" +
       '<div style="display:grid;gap:8px"><small class="muted"><strong>③ 计料规则</strong></small>' +
-      '<div class="seg-control" id="pbomRuleSeg">' +
-      `<button type="button" class="tone-btn ${initialMode === "piece" ? "selected" : ""}" data-variant="ghost" data-rule-pick="piece">按件直耗（分母 = 1）</button>` +
-      `<button type="button" class="tone-btn ${initialMode === "box" ? "selected" : ""}" data-variant="ghost" data-rule-pick="box">按整箱包装规则（分母 > 1）</button>` +
+      '<div class="seg-control full" id="pbomRuleSeg">' +
+      `<label><input type="radio" name="_ruleMode" value="piece" ${initialMode === "piece" ? "checked" : ""}>按件直耗（分母 = 1）</label>` +
+      `<label><input type="radio" name="_ruleMode" value="box" ${initialMode === "box" ? "checked" : ""}>按整箱包装规则（分母 &gt; 1）</label>` +
       "</div>" +
       '<div class="pair">' +
       `<label class="tone-field"><span id="pbomNumLabel">${initialMode === "box" ? "每箱耗用数量（分子）" : "单件耗用数量（分子）"}</span><input class="tone-input" name="numerator" type="number" min="0" step="any" value="${esc(base.numerator === "" ? "" : base.numerator)}"></label>` +
@@ -1670,12 +1670,10 @@ export function mountProductBom(
       }
     };
 
-    dialog.querySelectorAll("[data-rule-pick]").forEach((b) => {
-      b.onclick = () => {
-        curMode = b.dataset.rulePick;
-        dialog.querySelectorAll("[data-rule-pick]").forEach((x) =>
-          x.classList.toggle("selected", x === b),
-        );
+    dialog.querySelectorAll('input[name="_ruleMode"]').forEach((radio) => {
+      radio.addEventListener("change", () => {
+        if (!radio.checked) return;
+        curMode = radio.value;
         if (curMode === "box") {
           numLbl.textContent = "每箱耗用数量（分子）";
           denLbl.textContent = "每箱装产品数（分母 > 1）";
@@ -1688,7 +1686,7 @@ export function mountProductBom(
           denInp.readOnly = true;
         }
         updatePreview();
-      };
+      });
     });
 
     compInp?.addEventListener("change", () => {

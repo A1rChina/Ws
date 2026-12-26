@@ -250,6 +250,7 @@ export function buildProductBomCatalog(rows = []) {
         product_name: r.product_name || r.sku,
         name: r.product_name || r.sku,
         site: r.site || "",
+        lines: [],
         bom: [],
       };
       productMap.set(k, entry);
@@ -260,6 +261,7 @@ export function buildProductBomCatalog(rows = []) {
         entry.name = r.product_name;
       }
     }
+    entry.lines.push(r);
     if (r.component_sku && r.numerator > 0) {
       entry.bom.push({
         id: r.id,
