@@ -1933,14 +1933,20 @@ test("统一 BOM 分子/分母校验与计料规则（按整箱 / 按件直耗 /
     /子项物料编码/,
   );
 
-  // 纸箱识别：排除封箱胶带、箱贴等辅材
+  // 整箱包装识别：包含纸箱/外箱/吸塑盘/隔板/卡格，排除封箱胶带、箱贴等辅材
   assert.equal(isCartonMaterial({ component_name: "纸箱600×400×300" }), true);
   assert.equal(isCartonMaterial({ component_name: "外箱990×460×280" }), true);
+  assert.equal(isCartonMaterial({ component_name: "吸塑托盘" }), true);
+  assert.equal(isCartonMaterial({ component_name: "防静电吸塑托盘 (AU436)" }), true);
+  assert.equal(isCartonMaterial({ component_name: "706纸隔板（365×300）" }), true);
+  assert.equal(isCartonMaterial({ component_name: "运输用隔板" }), true);
+  assert.equal(isCartonMaterial({ component_name: "横卡格（565×55）" }), true);
   assert.equal(isCartonMaterial({ component_name: "珍珠棉" }), false);
   assert.equal(isCartonMaterial({ component_name: "封箱胶带" }), false);
   assert.equal(isCartonMaterial({ component_name: "外箱标签" }), false);
+  assert.equal(isCartonMaterial({ component_name: "电线（黑-原料）" }), false);
 
-  // 仅纸箱类按整箱向上取整
+  // 纸箱、吸塑盘、隔板按整箱向上取整
   assert.equal(
     computeBomLineNeed(
       { component_name: "外箱990×460×280", numerator: 4, denominator: 72, unit: "Pcs" },
@@ -1954,6 +1960,20 @@ test("统一 BOM 分子/分母校验与计料规则（按整箱 / 按件直耗 /
       5000,
     ).need,
     24, // ceil(5000/4800)=2箱 × 12 = 24
+  );
+  assert.equal(
+    computeBomLineNeed(
+      { component_name: "防静电吸塑托盘 (AU436)", numerator: 6, denominator: 60, unit: "Pcs" },
+      100,
+    ).need,
+    12, // ceil(100/60)=2箱 × 6 = 12
+  );
+  assert.equal(
+    computeBomLineNeed(
+      { component_name: "706纸隔板（365×300）", numerator: 4, denominator: 150, unit: "Pcs" },
+      200,
+    ).need,
+    8, // ceil(200/150)=2箱 × 4 = 8
   );
   // 非纸箱类即使分母 > 1 也按比例折算
   assert.equal(

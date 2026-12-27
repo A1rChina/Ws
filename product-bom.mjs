@@ -148,7 +148,8 @@ const isContinuousUnit = (unit = "") =>
   /^(m|mm|cm|kg|g|l|ml|米|千克|克|升|毫升)$/i.test(String(unit).trim());
 
 /**
- * Only carton/box materials round up by whole box (⌈qty ÷ denominator⌉ × numerator).
+ * Packaging materials that round up by whole box (⌈qty ÷ denominator⌉ × numerator):
+ * cartons, blister trays, dividers/partitions, and grid inserts.
  * Consumables that merely mention box/carton (e.g. 封箱胶带, 外箱标签, 箱贴) are excluded.
  */
 export function isCartonMaterial({
@@ -161,15 +162,17 @@ export function isCartonMaterial({
   if (!text) return false;
   if (/(胶带|标签|贴纸|箱贴|标识|装箱单|封箱|贴标|唛头)/.test(text))
     return false;
-  return /(纸箱|外箱|内箱|彩盒|卡通箱|瓦楞箱|包装箱)/.test(text);
+  return /(纸箱|外箱|内箱|彩盒|卡通箱|瓦楞箱|包装箱|吸塑|托盘|隔板|卡格)/.test(
+    text,
+  );
 }
 
 /**
  * Unified BOM calculation rule:
  * - numerator === 0: zero
- * - denominator > 1 AND carton/box material: whole-box ceiling rounding.
+ * - denominator > 1 AND whole-box packaging material (纸箱/吸塑盘/隔板等): whole-box ceiling rounding.
  *   boxes = ceil(qty / denominator), need = ceil(boxes * numerator) [or exact 4dp for continuous units].
- * - otherwise (denominator === 1, or non-carton denominator > 1): proportional per-piece usage.
+ * - otherwise (denominator === 1, or non-box denominator > 1): proportional per-piece usage.
  *   need = qty * numerator / denominator (4dp for M/KG, ceil for discrete Pcs when fractional).
  */
 export function inferBomRule({
@@ -194,7 +197,7 @@ export function inferBomRule({
       mode: "per_box",
       label: "按整箱",
       rate: num / den,
-      reason: `纸箱按整箱取整：每箱 ${fmtNum(den)} 件用 ${fmtNum(num)}${unit ? " " + unit : ""}`,
+      reason: `包装按整箱取整：每箱 ${fmtNum(den)} 件用 ${fmtNum(num)}${unit ? " " + unit : ""}`,
     };
   }
   if (den > 1) {
