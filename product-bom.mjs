@@ -167,6 +167,27 @@ export function isCartonMaterial({
   );
 }
 
+const PACKAGING_AUX_RE =
+  /(胶带|封箱|标签|贴纸|箱贴|标识|装箱单|贴标|唛头|缠绕膜|保护膜|缓冲|气泡|泡沫|海绵|护角|打包带|扎带|卡板|栈板|周转箱|周转筐|防尘袋|防潮|热缩|中空板|刀卡|内衬|保利龙)/i;
+
+/**
+ * Identifies all packaging-related BOM rows:
+ * - Whole-box packaging materials (isCartonMaterial: 纸箱/吸塑/托盘/隔板/卡格/珍珠棉/干燥剂/袋类)
+ * - Packaging consumables/accessories (胶带/标签/贴纸/装箱单/唛头等)
+ * - Any line configured with denominator > 1
+ * Note: whole-box ceiling rounding is still governed solely by isCartonMaterial().
+ */
+export function isPackagingMaterial(line = {}) {
+  if (!line) return false;
+  if (isCartonMaterial(line)) return true;
+  const den = Number(line.denominator ?? line.capacity);
+  if (Number.isFinite(den) && den > 1) return true;
+  const text =
+    `${line.component_name || line.name || ""} ${line.spec || ""} ${line.note || ""}`.trim();
+  if (!text) return false;
+  return PACKAGING_AUX_RE.test(text);
+}
+
 /**
  * Unified BOM calculation rule:
  * - numerator === 0: zero
@@ -260,6 +281,182 @@ export function computeBomLineNeed(line, qty) {
     theoretical: round4(theoretical),
     need,
     formula,
+  };
+}
+
+/**
+ * Matches a production plan to its BOM lines in a product_bom catalog.
+ */
+export function findBomForPlan(plan, bomCatalog) {
+  if (!plan || !bomCatalog?.products?.length) return null;
+  const proj = String(plan.project || "").trim();
+  const sku = String(plan.sku || "").trim();
+  const cust = String(plan.customerCode || plan.customer_code || "").trim();
+  const prodName = String(plan.productName || plan.product_name || "").trim();
+  const site = String(plan.site || "").trim();
+
+  if (sku) {
+    if (proj) {
+      const exact = bomCatalog.byKey.get(productKey(proj, sku, cust));
+      if (exact?.bom?.length) return exact.bom;
+    }
+    const projL = proj.toLowerCase();
+    const skuU = sku.toUpperCase();
+    const custU = cust.toUpperCase();
+
+    if (proj && cust) {
+      const m = bomCatalog.products.find(
+        (pr) =>
+          pr.bom?.length &&
+          pr.project.toLowerCase() === projL &&
+          pr.sku.toUpperCase() === skuU &&
+          pr.customer_code.toUpperCase() === custU,
+      );
+      if (m) return m.bom;
+    }
+    if (proj) {
+      const matches = bomCatalog.products.filter(
+        (pr) =>
+          pr.bom?.length &&
+          pr.project.toLowerCase() === projL &&
+          pr.sku.toUpperCase() === skuU,
+      );
+      if (matches.length) {
+        const sameSite = site && matches.find((pr) => pr.site === site);
+        return (sameSite || matches[0]).bom;
+      }
+    }
+    const skuMatches = bomCatalog.products.filter(
+      (pr) => pr.bom?.length && pr.sku.toUpperCase() === skuU,
+    );
+    if (skuMatches.length) {
+      const sameSite = site && skuMatches.find((pr) => pr.site === site);
+      return (sameSite || skuMatches[0]).bom;
+    }
+  }
+  if (prodName) {
+    const byName = bomCatalog.products.filter(
+      (pr) =>
+        pr.bom?.length &&
+        pr.product_name === prodName &&
+        (!proj || pr.project === proj),
+    );
+    if (byName.length) {
+      const sameSite = site && byName.find((pr) => pr.site === site);
+      return (sameSite || byName[0]).bom;
+    }
+  }
+  return null;
+}
+
+/**
+ * Computes packaging material needs directly from production plans using the unified product_bom catalog.
+ * Whole-box packaging materials (isCartonMaterial && denominator > 1) round up by full box;
+ * packaging consumables (tape, labels, etc.) calculate proportionally.
+ */
+export function calculatePackagingForPlans(catalog, plans = []) {
+  const details = [];
+  const totals = new Map();
+  const planResults = [];
+
+  for (const plan of plans) {
+    if (!plan) continue;
+    const rawQty =
+      plan.left !== undefined
+        ? Number(plan.left)
+        : Number(plan.qty) - Number(plan.done || 0);
+    const planQty =
+      Number.isFinite(rawQty) && rawQty > 0 ? Math.floor(rawQty) : 0;
+    const bomLines = findBomForPlan(plan, catalog) || [];
+    const packLines = bomLines.filter(isPackagingMaterial);
+    const lineDetails = [];
+
+    if (planQty > 0) {
+      for (const line of packLines) {
+        const calc = computeBomLineNeed(line, planQty);
+        const componentSku = line.sku || line.component_sku || "";
+        const componentName = line.name || line.component_name || componentSku;
+        const entry = {
+          planId: plan.id || "",
+          startDate: plan.startDate || plan.due || "",
+          site: plan.site || "",
+          project: plan.project || "",
+          customer_code: plan.customerCode || plan.customer_code || "",
+          sku: plan.sku || "",
+          product_name: plan.productName || plan.product_name || plan.sku || "",
+          planQty,
+          seq: line.seq || 0,
+          component_sku: componentSku,
+          component_name: componentName,
+          spec: line.spec || "",
+          unit: line.unit || "",
+          numerator: Number(line.numerator ?? line.rate) || 0,
+          denominator: Number(line.denominator) || 1,
+          note: line.note || "",
+          isBox: calc.rule === "per_box",
+          ...calc,
+        };
+        details.push(entry);
+        lineDetails.push(entry);
+        if (calc.need <= 0 || !componentSku) continue;
+        const key = componentSku.toUpperCase();
+        let agg = totals.get(key);
+        if (!agg) {
+          agg = {
+            key,
+            code: componentSku,
+            name: componentName,
+            spec: line.spec || "",
+            unit: line.unit || "",
+            need: 0,
+            theoretical: 0,
+            roundExtra: 0,
+            hasBox: false,
+            hasAux: false,
+            planIds: new Set(),
+            projects: new Set(),
+            sites: new Set(),
+            lines: 0,
+            details: [],
+          };
+          totals.set(key, agg);
+        }
+        agg.need = round4(agg.need + calc.need);
+        agg.theoretical = round4(agg.theoretical + calc.theoretical);
+        if (calc.rule === "per_box") agg.hasBox = true;
+        else agg.hasAux = true;
+        if (plan.id) agg.planIds.add(plan.id);
+        if (plan.project) agg.projects.add(plan.project);
+        if (plan.site) agg.sites.add(plan.site);
+        agg.lines += 1;
+        agg.details.push(entry);
+      }
+    }
+
+    planResults.push({
+      plan,
+      planQty,
+      hasBom: bomLines.length > 0,
+      packLineCount: packLines.length,
+      details: lineDetails,
+      boxLineCount: lineDetails.filter((d) => d.isBox).length,
+    });
+  }
+
+  return {
+    planResults,
+    details,
+    totals: [...totals.values()]
+      .map((t) => ({
+        ...t,
+        roundExtra: round4(Math.max(0, t.need - t.theoretical)),
+        ruleKind:
+          t.hasBox && t.hasAux ? "mixed" : t.hasBox ? "box" : "aux",
+        planIds: [...t.planIds],
+        projects: [...t.projects],
+        sites: [...t.sites],
+      }))
+      .sort((a, b) => a.code.localeCompare(b.code, "zh-CN")),
   };
 }
 

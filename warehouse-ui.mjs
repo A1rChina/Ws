@@ -115,8 +115,12 @@ export function warehouseRows({ s, whTab, site, esc, fmt, tag }) {
           "whPick:" + t.id,
           esc(t.id),
           esc(t.site),
-          esc(t.title),
-          esc(t.planId || "—"),
+          (t.category === "packaging" ? tag("包装", "green") + " " : "") + esc(t.title),
+          esc(
+            Array.isArray(t.planIds) && t.planIds.length > 1
+              ? `${t.planIds[0]} 等 ${t.planIds.length} 张`
+              : t.planId || "—",
+          ),
           `${leftCount} / ${totalCount}`,
           tag(
             t.status,
@@ -1127,18 +1131,23 @@ export function openWarehouseModal(t, id, ctx) {
           `<div class="between"><span>仓库</span><b>${esc(task.site)}</b></div>` +
             `<div class="between"><span>说明</span><b>${esc(task.title)}</b></div>` +
             `<div class="between"><span>状态 / 进度</span><b>${esc(task.status)}（${doneCount} / ${task.items.length} 项）</b></div>` +
-            (task.planId
-              ? `<div class="between"><span>关联生产计划</span><b>${esc(task.planId)}</b></div>`
-              : ""),
+            (task.category === "packaging"
+              ? `<div class="between"><span>任务类型</span><b>${tag("包装配料", "green")}（拣完自动标识生产计划「已配料」）</b></div>`
+              : "") +
+            (Array.isArray(task.planIds) && task.planIds.length
+              ? `<div class="between"><span>关联生产计划</span><b>${esc(task.planIds.join("、"))}</b></div>`
+              : task.planId
+                ? `<div class="between"><span>关联生产计划</span><b>${esc(task.planId)}</b></div>`
+                : ""),
         ) +
           '<div class="stack">' +
           task.items
             .map(
               (l) =>
                 `<div class="tone-card box whScanCard"><div class="between"><b>${esc(l.sku)} · ${esc(l.name || "")}</b>${tag(
-                  l.done ? "已消单" : `待拣 ${fmt(l.needQty - l.pickedQty)}`,
+                  l.done ? "已消单" : `待拣 ${fmt(Math.round((l.needQty - l.pickedQty) * 10000) / 10000)}${l.unit ? " " + l.unit : ""}`,
                   l.done ? "green" : "orange",
-                )}</div><div class="between"><small>推荐库位：${esc(l.locCode || l.locId || "待指定")} · 需领 ${fmt(l.needQty)} / 已拣 ${fmt(l.pickedQty)}</small>${
+                )}</div><div class="between"><small>推荐库位：${esc(l.locCode || l.locId || "待指定")} · 需领 ${fmt(l.needQty)}${l.unit ? " " + esc(l.unit) : ""} / 已拣 ${fmt(l.pickedQty)}</small>${
                   !l.done && task.status !== "已取消" && allow("whPickDo")
                     ? btn("完成拣料", `whPickDo:${encodeURIComponent(task.id)}|${encodeURIComponent(l.lineId)}`, "primary")
                     : ""
@@ -1158,13 +1167,14 @@ export function openWarehouseModal(t, id, ctx) {
       const task = (s.whPickTasks || []).find((t) => t.id === taskId);
       const line = task?.items?.find((l) => l.lineId === lineId);
       if (!task || !line) return true;
-      const remaining = line.needQty - line.pickedQty;
+      const remaining = Math.round((line.needQty - line.pickedQty) * 10000) / 10000;
+      const isInt = Number.isInteger(remaining);
       const siteLocs = s.whLocations.filter((l) => l.active && l.site === task.site);
       show(
         `完成拣料 · ${esc(line.sku)}`,
         notice(
           `<div class="between"><span>领料单</span><b>${esc(task.id)} · ${esc(line.lineId)}</b></div>` +
-            `<div class="between"><span>待拣数量</span><b>${fmt(remaining)}</b></div>`,
+            `<div class="between"><span>待拣数量</span><b>${fmt(remaining)}${line.unit ? " " + esc(line.unit) : ""}</b></div>`,
         ) +
           `<label class="tone-field">取货库位<select class="tone-input" name="locId">${siteLocs
             .map((l) => {
@@ -1178,7 +1188,7 @@ export function openWarehouseModal(t, id, ctx) {
               );
             })
             .join("")}</select></label>` +
-          qtyGroup("本次拣料数量", "qty", remaining, 1, "件"),
+          qtyGroup("本次拣料数量", "qty", remaining, isInt ? 1 : 0.0001, line.unit || "件", isInt ? 1 : "any"),
         (a) =>
           sync({
             type: "whPickDo",

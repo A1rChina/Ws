@@ -1875,9 +1875,11 @@ test("重复包装仅告警并阻止受影响产品计算，不阻断整页加�
 
 import {
   buildProductBomCatalog,
+  calculatePackagingForPlans,
   calculateUnifiedBom,
   computeBomLineNeed,
   isCartonMaterial,
+  isPackagingMaterial,
   normalizeProductBomRow,
   sampleProductBom,
 } from "./product-bom.mjs";
@@ -2316,5 +2318,197 @@ test("D1 统一 product_bom 迁移与 /api/product-bom 增删改查（支持重�
   const listAfter = await (await req("/api/product-bom", "GET", planToken)).json();
   assert.equal(listAfter.rows.length, 2);
 });
+
+test("包装配料口径筛选、基于生产计划计料与直接发料 / PDA 拣料自动标识已配料", () => {
+  // 1. 口径识别：整箱包材 + 包装辅材 + 分母>1，排除普通生产原料
+  assert.equal(isPackagingMaterial({ component_name: "外箱990×460×280", denominator: 72 }), true);
+  assert.equal(isPackagingMaterial({ component_name: "珍珠棉", denominator: 72 }), true);
+  assert.equal(isPackagingMaterial({ component_name: "封箱胶带", denominator: 1 }), true);
+  assert.equal(isPackagingMaterial({ component_name: "外箱标签", denominator: 1 }), true);
+  assert.equal(isPackagingMaterial({ component_name: "自定义共享辅料", denominator: 50 }), true);
+  assert.equal(isPackagingMaterial({ component_name: "电线（红-原料）", denominator: 1 }), false);
+  assert.equal(isPackagingMaterial({ component_name: "发光模组", denominator: 1 }), false);
+
+  const bomRows = [
+    { id: 1, seq: 1, project: "X1", sku: "AF-1", product_name: "灯具A", site: "主仓", component_sku: "MD-1", component_name: "发光模组", unit: "Pcs", numerator: 1, denominator: 1 },
+    { id: 2, seq: 2, project: "X1", sku: "AF-1", product_name: "灯具A", site: "主仓", component_sku: "CTN-1", component_name: "纸箱", unit: "Pcs", numerator: 1, denominator: 72 },
+    { id: 3, seq: 3, project: "X1", sku: "AF-1", product_name: "灯具A", site: "主仓", component_sku: "EPE-1", component_name: "珍珠棉", unit: "Pcs", numerator: 4, denominator: 72 },
+    { id: 4, seq: 4, project: "X1", sku: "AF-1", product_name: "灯具A", site: "主仓", component_sku: "TAPE-1", component_name: "封箱胶带", unit: "M", numerator: 1, denominator: 72 },
+    { id: 5, seq: 5, project: "X1", sku: "AF-1", product_name: "灯具A", site: "主仓", component_sku: "LBL-1", component_name: "外箱标签", unit: "Pcs", numerator: 2, denominator: 1 },
+  ];
+  const catalog = buildProductBomCatalog(bomRows);
+
+  // 2. 基于生产计划计算（使用剩余待产 qty - done，排除发光模组）
+  const calcRes = calculatePackagingForPlans(catalog, [
+    { id: "PP-1", project: "X1", sku: "AF-1", productName: "灯具A", site: "主仓", qty: 120, done: 20, startDate: day(1) },
+    { id: "PP-2", project: "X1", sku: "AF-1", productName: "灯具A", site: "主仓", qty: 50, done: 0, startDate: day(2) },
+  ]);
+  const totMap = new Map(calcRes.totals.map((t) => [t.code, t]));
+  assert.equal(totMap.has("MD-1"), false);
+  // PP-1 left=100 -> ceil(100/72)=2箱；PP-2 left=50 -> ceil(50/72)=1箱；合计 3 箱
+  assert.equal(totMap.get("CTN-1").need, 3);
+  assert.equal(totMap.get("CTN-1").ruleKind, "box");
+  assert.equal(totMap.get("EPE-1").need, 12); // (2+1)*4
+  // 胶带按比例折算：100/72 + 50/72 = 1.3889 + 0.6944 = 2.0833
+  assert.equal(totMap.get("TAPE-1").need, 2.0833);
+  assert.equal(totMap.get("TAPE-1").ruleKind, "aux");
+  // 标签按件：100*2 + 50*2 = 300
+  assert.equal(totMap.get("LBL-1").need, 300);
+
+  // 3. 直接发料 packIssue 扣减台账+库位并标识已配料
+  const s1 = blank();
+  s1.items.push(
+    { site: "主仓", sku: "AF-1", name: "灯具A", stock: 0, lead: 0, bom: [] },
+    { site: "主仓", sku: "CTN-1", name: "纸箱", stock: 5, lead: 7, bom: [] },
+    { site: "主仓", sku: "EPE-1", name: "珍珠棉", stock: 20, lead: 7, bom: [] },
+    { site: "主仓", sku: "TAPE-1", name: "封箱胶带", stock: 10, lead: 7, bom: [] },
+    // 故意不建 LBL-1 档案以验证未建档不阻塞发料
+  );
+  s1.whLocations.push({ id: "LOC-P1", site: "主仓", zone: "包材区", code: "P-01", type: "原料位", capacity: 0, active: true, note: "" });
+  s1.whStocks.push(
+    { site: "主仓", locId: "LOC-P1", sku: "CTN-1", qty: 5, batchNo: "", updatedAt: "" },
+    { site: "主仓", locId: "LOC-P1", sku: "EPE-1", qty: 20, batchNo: "", updatedAt: "" },
+    { site: "主仓", locId: "LOC-P1", sku: "TAPE-1", qty: 10, batchNo: "", updatedAt: "" },
+  );
+  apply(s1, { type: "plan", id: "PP-1", project: "X1", productName: "灯具A", sku: "AF-1", site: "主仓", qty: 100, startDate: day(1) }, { name: "计划员", role: "生产计划" });
+
+  // 只读角色不可发料
+  assert.throws(
+    () => apply(s1, { type: "packIssue", planIds: ["PP-1"] }, { name: "访客", role: "只读" }, { bomRows }),
+    /无操作权限/,
+  );
+
+  apply(
+    s1,
+    { type: "packIssue", planIds: ["PP-1"], ref: "PG-TEST-1", deductStock: true },
+    { name: "仓管员", role: "仓库" },
+    { bomRows },
+  );
+  const p1 = analyze(s1, bomRows).plans.find((p) => p.id === "PP-1");
+  assert.equal(p1.packStatus, "已配料");
+  assert.equal(p1.packRef, "PG-TEST-1");
+  assert.equal(p1.packedBy, "仓管员");
+  assert.equal(s1.items.find((i) => i.sku === "CTN-1").stock, 3);
+  assert.equal(s1.items.find((i) => i.sku === "EPE-1").stock, 12);
+  assert.equal(s1.items.find((i) => i.sku === "TAPE-1").stock, 8.6111);
+  assert.equal(s1.whDocs[0].bizType, "包装发料");
+
+  // 4. 库存不足时默认拒绝，勾选 allowShortage 可扣至 0 并标识已配料
+  apply(s1, { type: "plan", id: "PP-2", project: "X1", productName: "灯具A", sku: "AF-1", site: "主仓", qty: 500, startDate: day(2) }, { name: "计划员", role: "生产计划" });
+  assert.throws(
+    () => apply(s1, { type: "packIssue", planIds: ["PP-2"], deductStock: true }, { name: "仓管员", role: "仓库" }, { bomRows }),
+    /库存不足/,
+  );
+  apply(
+    s1,
+    { type: "packIssue", planIds: ["PP-2"], deductStock: true, allowShortage: true },
+    { name: "仓管员", role: "仓库" },
+    { bomRows },
+  );
+  assert.equal(s1.items.find((i) => i.sku === "CTN-1").stock, 0);
+  assert.equal(analyze(s1, bomRows).plans.find((p) => p.id === "PP-2").packStatus, "已配料");
+
+  // 5. PDA 包装领料单流程：下发 -> 待拣料 -> 取消重置 -> 重新下发 -> 全部拣完(含小数胶带)自动标识已配料
+  const s2 = blank();
+  s2.items.push(
+    { site: "主仓", sku: "AF-1", name: "灯具A", stock: 0, lead: 0, bom: [] },
+    { site: "主仓", sku: "CTN-1", name: "纸箱", stock: 10, lead: 7, bom: [] },
+    { site: "主仓", sku: "EPE-1", name: "珍珠棉", stock: 30, lead: 7, bom: [] },
+    { site: "主仓", sku: "TAPE-1", name: "封箱胶带", stock: 10, lead: 7, bom: [] },
+    { site: "主仓", sku: "LBL-1", name: "外箱标签", stock: 500, lead: 7, bom: [] },
+  );
+  s2.whLocations.push({ id: "LOC-P1", site: "主仓", zone: "包材区", code: "P-01", type: "原料位", capacity: 0, active: true, note: "" });
+  for (const [sku, qty] of [["CTN-1", 10], ["EPE-1", 30], ["TAPE-1", 10], ["LBL-1", 500]]) {
+    s2.whStocks.push({ site: "主仓", locId: "LOC-P1", sku, qty, batchNo: "", updatedAt: "" });
+  }
+  apply(s2, { type: "plan", id: "PP-A", project: "X1", productName: "灯具A", sku: "AF-1", site: "主仓", qty: 100, startDate: day(1) }, { name: "计划员", role: "生产计划" });
+  apply(s2, { type: "plan", id: "PP-B", project: "X1", productName: "灯具A", sku: "AF-1", site: "主仓", qty: 50, startDate: day(2) }, { name: "计划员", role: "生产计划" });
+
+  apply(
+    s2,
+    { type: "whPickCreate", scope: "packaging", id: "PK-PACK-1", planIds: ["PP-A", "PP-B"] },
+    { name: "计划员", role: "生产计划" },
+    { bomRows },
+  );
+  assert.equal(analyze(s2, bomRows).plans.find((p) => p.id === "PP-A").packStatus, "待拣料");
+  assert.equal(analyze(s2, bomRows).plans.find((p) => p.id === "PP-B").packStatus, "待拣料");
+
+  // 取消后恢复待配料
+  apply(s2, { type: "whPickCancel", taskId: "PK-PACK-1" }, { name: "计划员", role: "生产计划" });
+  assert.equal(analyze(s2, bomRows).plans.find((p) => p.id === "PP-A").packStatus, "待配料");
+
+  // 重新下发并逐项完成拣料（含小数胶带 2.0833 M）
+  apply(
+    s2,
+    { type: "whPickCreate", scope: "packaging", id: "PK-PACK-2", planIds: ["PP-A", "PP-B"] },
+    { name: "计划员", role: "生产计划" },
+    { bomRows },
+  );
+  const task = s2.whPickTasks.find((t) => t.id === "PK-PACK-2");
+  assert.equal(task.category, "packaging");
+  assert.equal(task.items.length, 4);
+  for (let i = 0; i < task.items.length; i++) {
+    const line = task.items[i];
+    apply(
+      s2,
+      { type: "whPickDo", taskId: task.id, lineId: line.lineId, locId: "LOC-P1", qty: line.needQty },
+      { name: "PDA仓管", role: "仓库" },
+    );
+    if (i < task.items.length - 1) {
+      assert.equal(analyze(s2, bomRows).plans.find((p) => p.id === "PP-A").packStatus, "待拣料");
+    }
+  }
+  assert.equal(task.status, "已完成");
+  assert.equal(analyze(s2, bomRows).plans.find((p) => p.id === "PP-A").packStatus, "已配料");
+  assert.equal(analyze(s2, bomRows).plans.find((p) => p.id === "PP-B").packStatus, "已配料");
+  assert.equal(analyze(s2, bomRows).plans.find((p) => p.id === "PP-A").packedBy, "PDA仓管");
+  assert.equal(s2.items.find((i) => i.sku === "TAPE-1").stock, 7.9167);
+});
+
+test("生产计划矩阵快捷修改：拖拽改期、变更数量（不低于已完工）、默认备注与重置待配料", () => {
+  const s = blank();
+  apply(
+    s,
+    { type: "plan", id: "PP-MX-1", project: "X1", productName: "灯具A", sku: "AF-1", site: "主仓", qty: 500, startDate: day(1) },
+    { name: "计划员", role: "生产计划" },
+  );
+  s.plans[0].done = 200;
+  s.plans[0].packStatus = "已配料";
+  s.plans[0].packRef = "PG-OLD";
+
+  // 1. 拖拽仅改期（不传 ref 使用默认备注）
+  apply(s, { type: "revise", id: "PP-MX-1", startDate: day(3) }, { name: "计划员", role: "生产计划" });
+  assert.equal(s.plans[0].startDate, day(3));
+  assert.equal(s.plans[0].qty, 500);
+  assert.equal(s.plans[0].packStatus, "已配料");
+  assert.match(s.logs[0].note, /开工日/);
+
+  // 2. 拒绝数量低于已完工数量
+  assert.throws(
+    () => apply(s, { type: "revise", id: "PP-MX-1", qty: 150 }, { name: "计划员", role: "生产计划" }),
+    /200/,
+  );
+
+  // 3. 拒绝无任何变更
+  assert.throws(
+    () => apply(s, { type: "revise", id: "PP-MX-1", startDate: day(3), qty: 500 }, { name: "计划员", role: "生产计划" }),
+    /未作任何变更/,
+  );
+
+  // 4. 同时改期+改数量并重置待配料
+  apply(
+    s,
+    { type: "revise", id: "PP-MX-1", startDate: day(4), qty: 640, resetPackStatus: true, ref: "客户加单" },
+    { name: "计划员", role: "生产计划" },
+  );
+  assert.equal(s.plans[0].startDate, day(4));
+  assert.equal(s.plans[0].due, day(4));
+  assert.equal(s.plans[0].qty, 640);
+  assert.equal(s.plans[0].packStatus, "");
+  assert.equal(s.plans[0].packRef, "");
+  assert.match(s.logs[0].note, /数量 500 → 640/);
+  assert.match(s.logs[0].note, /已重置为待配料/);
+});
+
 
 

@@ -1,3 +1,9 @@
+import {
+  computeBomLineNeed,
+  isPackagingMaterial,
+  round4,
+} from "./product-bom.mjs";
+
 export const locationTypes = [
   "成品位",
   "半成品位",
@@ -368,23 +374,108 @@ export function applyWarehouseAction(s, a, user, ctx) {
 
       let site = "";
       let planId = "";
+      let planIds = [];
+      let category = "production";
       let title = "";
       let lines = [];
 
-      if (a.planId) {
+      if (a.scope === "packaging" && Array.isArray(a.planIds) && a.planIds.length) {
+        category = "packaging";
+        const uniquePlanIds = [...new Set(a.planIds.map((x) => word(String(x))))];
+        ensure(uniquePlanIds.length > 0 && uniquePlanIds.length <= 200, "每次请选择 1–200 张生产计划");
+        const analyzedPlans = analyze(s).plans;
+        const targets = uniquePlanIds.map((pid) => {
+          const p = analyzedPlans.find((x) => x.id === pid);
+          ensure(p && p.left > 0, `生产计划不存在或已全部完工：${pid}`);
+          return p;
+        });
+        const sitesSet = new Set(targets.map((p) => p.site).filter(Boolean));
+        ensure(sitesSet.size <= 1, "所选计划分属不同仓库，请按同一仓库分别下发包装领料单");
+        site = a.site ? word(a.site) : [...sitesSet][0] || "";
+        ensure(site, "所选生产计划尚未关联仓库，无法下发 PDA 领料单");
+        planIds = targets.map((p) => p.id);
+        planId = planIds[0];
+
+        const agg = new Map();
+        for (const plan of targets) {
+          for (const part of plan.parts || []) {
+            const subLines = Array.isArray(part.lines) && part.lines.length ? part.lines : [part];
+            const packSubs = subLines.filter(isPackagingMaterial);
+            if (!packSubs.length) continue;
+            const need = round4(
+              packSubs.reduce((sum, sub) => sum + computeBomLineNeed(sub, plan.left).need, 0),
+            );
+            if (need <= 0) continue;
+            const skuKey = String(part.sku || "").toUpperCase();
+            if (!agg.has(skuKey)) {
+              agg.set(skuKey, {
+                sku: part.sku,
+                name: part.material?.name || part.name || part.sku,
+                unit: part.unit || part.material?.unit || "",
+                ruleLabel: part.ruleLabel || "",
+                needQty: 0,
+              });
+            }
+            const cur = agg.get(skuKey);
+            cur.needQty = round4(cur.needQty + need);
+          }
+        }
+        ensure(agg.size > 0, "所选生产计划暂未维护包装物料 BOM");
+        const missingSkus = [];
+        for (const entry of agg.values()) {
+          const matched = s.items.find(
+            (i) => i.site === site && String(i.sku || "").toUpperCase() === String(entry.sku || "").toUpperCase(),
+          );
+          if (!matched) missingSkus.push(entry.sku);
+          else entry.sku = matched.sku;
+        }
+        ensure(
+          !missingSkus.length,
+          `仓库 ${site} 中缺少包装物料档案：${missingSkus.join("、")}，请先建档或改用「确认发料 / 已配料」`,
+        );
+
+        title = optText(a.title) || `包装配料 · ${planIds.length} 张计划`;
+        lines = [...agg.values()]
+          .sort((x, y) => x.sku.localeCompare(y.sku, "zh-CN"))
+          .map((m, idx) => {
+            const loc = suggestLoc(site, m.sku);
+            return {
+              lineId: "L" + (idx + 1),
+              sku: m.sku,
+              name: m.name,
+              unit: m.unit,
+              ruleLabel: m.ruleLabel,
+              locId: loc.locId,
+              locCode: loc.locCode,
+              needQty: m.needQty,
+              pickedQty: 0,
+              done: false,
+            };
+          });
+        for (const pid of planIds) {
+          const rawPlan = s.plans.find((p) => p.id === pid);
+          if (rawPlan) {
+            rawPlan.packStatus = "待拣料";
+            rawPlan.packTaskId = id;
+            rawPlan.packRef = id;
+          }
+        }
+      } else if (a.planId) {
         const plan = analyze(s).plans.find((p) => p.id === a.planId);
         ensure(plan && plan.left > 0, "生产计划不存在或已全部完工");
         ensure(plan.parts.length > 0, "该生产计划尚未维护 BOM 子件");
         site = plan.site;
         planId = plan.id;
+        planIds = [plan.id];
         title = optText(a.title) || `生产领料 · ${plan.id}（${plan.sku}）`;
         lines = plan.parts.map((m, idx) => {
-          const needQty = m.rate * plan.left;
+          const needQty = m.need !== undefined ? m.need : round4(m.rate * plan.left);
           const loc = suggestLoc(site, m.sku);
           return {
             lineId: "L" + (idx + 1),
             sku: m.sku,
             name: m.material?.name || m.sku,
+            unit: m.unit || "",
             locId: loc.locId,
             locCode: loc.locCode,
             needQty,
@@ -429,7 +520,9 @@ export function applyWarehouseAction(s, a, user, ctx) {
 
       s.whPickTasks.unshift({
         id,
+        category,
         planId,
+        planIds,
         site,
         title,
         status: "待拣料",
@@ -437,7 +530,7 @@ export function applyWarehouseAction(s, a, user, ctx) {
         createdAt: now,
         items: lines,
       });
-      return `下发领料单 ${id} · ${site} · 共 ${lines.length} 项`;
+      return `下发${category === "packaging" ? "包装" : ""}领料单 ${id} · ${site} · 共 ${lines.length} 项`;
     }
 
     case "whPickDo": {
@@ -445,8 +538,15 @@ export function applyWarehouseAction(s, a, user, ctx) {
       ensure(task && task.status !== "已取消" && task.status !== "已完成", "领料单不存在或已结束");
       const line = task.items.find((l) => l.lineId === a.lineId);
       ensure(line && !line.done, "该领料项已完成或不存在");
-      const remaining = line.needQty - line.pickedQty;
-      const qty = num(Number(a.qty ?? remaining), 1, remaining);
+      const remaining = round4(line.needQty - line.pickedQty);
+      const rawQty = Number(a.qty ?? remaining);
+      ensure(
+        Number.isFinite(rawQty) && rawQty > 0 && rawQty <= remaining + 1e-9,
+        `请输入大于 0 且不超过 ${remaining} 的数量`,
+      );
+      const qty = Number.isInteger(remaining) && Number.isInteger(rawQty)
+        ? num(rawQty, 1, remaining)
+        : round4(Math.min(rawQty, remaining));
       const locId = optText(a.locId) || line.locId;
       ensure(locId, "请先选择取货库位");
       const loc = s.whLocations.find((l) => l.id === locId && l.site === task.site);
@@ -456,30 +556,50 @@ export function applyWarehouseAction(s, a, user, ctx) {
       const binRows = s.whStocks.filter(
         (w) => w.site === task.site && w.locId === loc.id && w.sku === line.sku,
       );
-      const binQty = binRows.reduce((n, w) => n + w.qty, 0);
-      ensure(qty <= binQty, `库位 ${loc.code} 可用库存不足（当前 ${binQty}）`);
-      ensure(qty <= it.stock, `超过库存台账数量（台账 ${it.stock}）`);
+      const binQty = round4(binRows.reduce((n, w) => n + w.qty, 0));
+      ensure(qty <= binQty + 1e-9, `库位 ${loc.code} 可用库存不足（当前 ${binQty}）`);
+      ensure(qty <= it.stock + 1e-9, `超过库存台账数量（台账 ${it.stock}）`);
 
-      it.stock -= qty;
+      it.stock = round4(Math.max(0, it.stock - qty));
       let left = qty;
       for (const w of binRows) {
-        if (left <= 0) break;
-        const take = Math.min(w.qty, left);
-        w.qty -= take;
+        if (left <= 1e-9) break;
+        const take = round4(Math.min(w.qty, left));
+        w.qty = round4(w.qty - take);
         w.updatedAt = now;
-        left -= take;
+        left = round4(left - take);
       }
-      s.whStocks = s.whStocks.filter((w) => w.qty > 0);
+      s.whStocks = s.whStocks.filter((w) => w.qty > 1e-9);
 
-      line.pickedQty += qty;
-      if (line.pickedQty >= line.needQty) line.done = true;
+      line.pickedQty = round4(line.pickedQty + qty);
+      if (line.pickedQty + 1e-9 >= line.needQty) line.done = true;
       task.status = task.items.every((l) => l.done) ? "已完成" : "部分完成";
+
+      if (task.status === "已完成" && task.category === "packaging") {
+        const linkedPlanIds =
+          Array.isArray(task.planIds) && task.planIds.length
+            ? task.planIds
+            : task.planId
+              ? [task.planId]
+              : [];
+        for (const pid of linkedPlanIds) {
+          const rawPlan = s.plans.find((p) => p.id === pid);
+          if (rawPlan) {
+            rawPlan.packStatus = "已配料";
+            rawPlan.packedAt = now;
+            rawPlan.packedBy = user.name;
+            rawPlan.packTaskId = task.id;
+            rawPlan.packRef = task.id;
+            rawPlan.packMode = "pick";
+          }
+        }
+      }
 
       const docId = nextDocId(s, "OUT");
       s.whDocs.unshift({
         id: docId,
         direction: "出库",
-        bizType: "领料单拣料",
+        bizType: task.category === "packaging" ? "包装领料拣料" : "领料单拣料",
         site: task.site,
         sku: line.sku,
         locId: loc.id,
@@ -492,13 +612,29 @@ export function applyWarehouseAction(s, a, user, ctx) {
         time: now,
         note: task.title,
       });
-      return `领料拣料 · ${task.id} ${line.sku} -${qty}（${loc.code}）`;
+      return `${task.category === "packaging" ? "包装领料" : "领料拣料"} · ${task.id} ${line.sku} -${qty}（${loc.code}）${task.status === "已完成" && task.category === "packaging" ? " · 关联计划已标识「已配料」" : ""}`;
     }
 
     case "whPickCancel": {
       const task = s.whPickTasks.find((t) => t.id === a.taskId);
       ensure(task && task.status !== "已完成" && task.status !== "已取消", "领料单已完成或已取消");
       task.status = "已取消";
+      if (task.category === "packaging") {
+        const linkedPlanIds =
+          Array.isArray(task.planIds) && task.planIds.length
+            ? task.planIds
+            : task.planId
+              ? [task.planId]
+              : [];
+        for (const pid of linkedPlanIds) {
+          const rawPlan = s.plans.find((p) => p.id === pid);
+          if (rawPlan && rawPlan.packTaskId === task.id && rawPlan.packStatus === "待拣料") {
+            rawPlan.packStatus = "";
+            rawPlan.packTaskId = "";
+            rawPlan.packRef = "";
+          }
+        }
+      }
       return `取消领料单 ${task.id}`;
     }
 

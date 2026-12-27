@@ -22,8 +22,10 @@ import {
 } from "./warehouse.mjs";
 import {
   buildProductBomCatalog,
+  calculatePackagingForPlans,
   computeBomLineNeed,
-  productKey,
+  findBomForPlan,
+  isPackagingMaterial,
   round4,
 } from "./product-bom.mjs";
 export {
@@ -71,6 +73,7 @@ export const rights = {
     "count",
     "ship",
     "finish",
+    "packIssue",
     "whLocation",
     "whInbound",
     "whOutbound",
@@ -80,7 +83,7 @@ export const rights = {
     "whPickCancel",
   ],
   技术: ["packaging", "importStock", "item", "bom", "partMapping"],
-  物料计划: ["lead", "whPickCreate"],
+  物料计划: ["lead", "packIssue", "whPickCreate"],
   交付计划: [
     "order",
     "reviseDemand",
@@ -91,7 +94,7 @@ export const rights = {
     "reviseBatch",
     "receive",
   ],
-  生产计划: ["plan", "revise", "whPickCreate", "whPickCancel"],
+  生产计划: ["plan", "revise", "packIssue", "whPickCreate", "whPickCancel"],
   只读: [],
 };
 export const can = (role, type) =>
@@ -504,58 +507,6 @@ function date(v) {
   );
   return v;
 }
-function findBomForPlan(plan, bomCatalog) {
-  if (!bomCatalog?.products?.length) return null;
-  const proj = String(plan.project || "").trim();
-  const sku = String(plan.sku || "").trim();
-  const cust = String(plan.customerCode || "").trim();
-  if (!sku) return null;
-
-  // 1. Exact project + customer_code + sku
-  if (proj) {
-    const exact = bomCatalog.byKey.get(productKey(proj, sku, cust));
-    if (exact?.bom?.length) return exact.bom;
-  }
-  const projL = proj.toLowerCase();
-  const skuU = sku.toUpperCase();
-  const custU = cust.toUpperCase();
-  const site = String(plan.site || "").trim();
-
-  // 2. Case-insensitive project + customer_code + sku
-  if (proj && cust) {
-    const m = bomCatalog.products.find(
-      (pr) =>
-        pr.bom?.length &&
-        pr.project.toLowerCase() === projL &&
-        pr.sku.toUpperCase() === skuU &&
-        pr.customer_code.toUpperCase() === custU,
-    );
-    if (m) return m.bom;
-  }
-  // 3. Case-insensitive project + sku
-  if (proj) {
-    const matches = bomCatalog.products.filter(
-      (pr) =>
-        pr.bom?.length &&
-        pr.project.toLowerCase() === projL &&
-        pr.sku.toUpperCase() === skuU,
-    );
-    if (matches.length) {
-      const sameSite = site && matches.find((pr) => pr.site === site);
-      return (sameSite || matches[0]).bom;
-    }
-  }
-  // 4. Case-insensitive sku fallback (prefer matching site)
-  const skuMatches = bomCatalog.products.filter(
-    (pr) => pr.bom?.length && pr.sku.toUpperCase() === skuU,
-  );
-  if (skuMatches.length) {
-    const sameSite = site && skuMatches.find((pr) => pr.site === site);
-    return (sameSite || skuMatches[0]).bom;
-  }
-  return null;
-}
-
 function mergeBomLines(rawLines) {
   const groups = new Map();
   for (const line of rawLines) {
@@ -707,6 +658,9 @@ export function analyze(s, bomRows = null) {
         };
       });
       const startDate = planDate(p);
+      const packPartCount = parts.filter((m) =>
+        (m.lines || [m]).some(isPackagingMaterial),
+      ).length;
       return {
         ...p,
         startDate,
@@ -718,6 +672,12 @@ export function analyze(s, bomRows = null) {
         left,
         ready,
         parts,
+        packStatus: p.packStatus || "待配料",
+        packedAt: p.packedAt || "",
+        packedBy: p.packedBy || "",
+        packTaskId: p.packTaskId || "",
+        packRef: p.packRef || "",
+        packPartCount,
       };
     });
   return { orders, plans, batches, available };
@@ -1082,12 +1042,41 @@ export function apply(
       const p = s.plans.find((p) => p.id === a.id);
       ensure(p && p.done < p.qty, "计划已完成或不存在");
       const prevDate = p.startDate || p.due || "";
-      if (a.startDate !== undefined && a.startDate !== "") date(a.startDate);
-      if (a.due !== undefined && a.due !== "") date(a.due);
-      const nextDate = date(a.startDate || a.due);
-      note = prevDate + " → " + nextDate + " · " + word(a.ref);
+      const prevQty = p.qty;
+      let nextDate = prevDate;
+      if (a.startDate !== undefined && a.startDate !== "") {
+        nextDate = date(a.startDate);
+      } else if (a.due !== undefined && a.due !== "") {
+        nextDate = date(a.due);
+      }
+      let nextQty = prevQty;
+      if (a.qty !== undefined && a.qty !== null && a.qty !== "") {
+        nextQty = num(Number(a.qty), Math.max(1, p.done), 1e7);
+      }
+      const dateChanged = nextDate !== prevDate;
+      const qtyChanged = nextQty !== prevQty;
+      const resetPack = Boolean(a.resetPackStatus) && p.packStatus === "已配料";
+      ensure(dateChanged || qtyChanged || resetPack, "未作任何变更");
+      const parts = [];
+      if (dateChanged) parts.push(`开工日 ${prevDate} → ${nextDate}`);
+      if (qtyChanged) parts.push(`数量 ${prevQty} → ${nextQty}`);
+      if (resetPack) {
+        p.packStatus = "";
+        p.packedAt = "";
+        p.packedBy = "";
+        p.packRef = "";
+        p.packMode = "";
+        parts.push("已重置为待配料");
+      }
+      const refText =
+        typeof a.ref === "string" && a.ref.trim()
+          ? a.ref.trim().slice(0, 80)
+          : "矩阵排产调整";
+      parts.push(refText);
+      note = parts.join(" · ");
       p.startDate = nextDate;
       p.due = nextDate;
+      p.qty = nextQty;
       break;
     }
     case "finish": {
@@ -1107,6 +1096,196 @@ export function apply(
       p.item.stock = round4(p.item.stock + a.qty);
       s.plans.find((r) => r.id === a.id).done += a.qty;
       note = word(a.ref);
+      break;
+    }
+    case "packIssue": {
+      ensure(
+        Array.isArray(a.planIds) && a.planIds.length > 0 && a.planIds.length <= 200,
+        "每次请选择 1 至 200 张生产计划",
+      );
+      const uniqueIds = [...new Set(a.planIds.map((x) => word(String(x))))];
+      const targets = uniqueIds.map((pid) => {
+        const p = s.plans.find((x) => x.id === pid);
+        ensure(p, "生产计划不存在：" + pid);
+        return p;
+      });
+      ensure(
+        a.force || targets.some((p) => p.packStatus !== "已配料"),
+        "所选生产计划均已标识「已配料」",
+      );
+      const pendingTargets = a.force
+        ? targets
+        : targets.filter((p) => p.packStatus !== "已配料");
+      const bomCatalog =
+        Array.isArray(bomRows) && bomRows.length
+          ? buildProductBomCatalog(bomRows)
+          : null;
+      const calcBySiteSku = new Map();
+      const totalPackLines = [];
+
+      if (bomCatalog) {
+        const res = calculatePackagingForPlans(bomCatalog, pendingTargets);
+        for (const dLine of res.details) {
+          if (dLine.need <= 0 || !dLine.component_sku) continue;
+          totalPackLines.push(dLine);
+          const k = JSON.stringify([
+            dLine.site || "",
+            String(dLine.component_sku).toUpperCase(),
+          ]);
+          const prev = calcBySiteSku.get(k);
+          if (prev) prev.need = round4(prev.need + dLine.need);
+          else
+            calcBySiteSku.set(k, {
+              site: dLine.site || "",
+              sku: dLine.component_sku,
+              name: dLine.component_name || dLine.component_sku,
+              unit: dLine.unit || "",
+              need: dLine.need,
+            });
+        }
+      } else {
+        const analyzedPlans = analyze(s, bomRows).plans;
+        for (const rawPlan of pendingTargets) {
+          const ap = analyzedPlans.find((x) => x.id === rawPlan.id);
+          if (!ap) continue;
+          for (const part of ap.parts || []) {
+            const subLines =
+              Array.isArray(part.lines) && part.lines.length ? part.lines : [part];
+            const packSubs = subLines.filter(isPackagingMaterial);
+            if (!packSubs.length) continue;
+            const need = round4(
+              packSubs.reduce(
+                (sum, sub) => sum + computeBomLineNeed(sub, ap.left).need,
+                0,
+              ),
+            );
+            if (need <= 0) continue;
+            totalPackLines.push({
+              planId: rawPlan.id,
+              component_sku: part.sku,
+              need,
+            });
+            const k = JSON.stringify([
+              rawPlan.site || "",
+              String(part.sku).toUpperCase(),
+            ]);
+            const prev = calcBySiteSku.get(k);
+            if (prev) prev.need = round4(prev.need + need);
+            else
+              calcBySiteSku.set(k, {
+                site: rawPlan.site || "",
+                sku: part.sku,
+                name: part.name || part.sku,
+                unit: part.unit || "",
+                need,
+              });
+          }
+        }
+      }
+
+      const deductStock = a.deductStock !== false;
+      const allowShortage = Boolean(a.allowShortage);
+      const now = new Date().toISOString();
+      const dayTag = new Date(Date.now() + 28800000)
+        .toISOString()
+        .slice(2, 10)
+        .replaceAll("-", "");
+      ensureWarehouseCollections(s);
+      const docIds = new Set(s.whDocs.map((x) => x.id));
+      let seq = s.whDocs.length + 1;
+      const nextOutId = () => {
+        while (docIds.has(`OUT-${dayTag}-${String(seq).padStart(3, "0")}`)) seq++;
+        const next = `OUT-${dayTag}-${String(seq).padStart(3, "0")}`;
+        docIds.add(next);
+        return next;
+      };
+      const issueRef =
+        typeof a.ref === "string" && a.ref.trim()
+          ? a.ref.trim().slice(0, 80)
+          : `PG-${dayTag}-${String(s.logs.length + 1).padStart(3, "0")}`;
+
+      const deducted = [];
+      const unlinkedSkus = [];
+      if (deductStock && calcBySiteSku.size) {
+        const findItem = (siteName, skuCode) => {
+          const u = String(skuCode || "").toUpperCase();
+          if (siteName) {
+            const exact = s.items.find(
+              (i) => i.site === siteName && String(i.sku || "").toUpperCase() === u,
+            );
+            if (exact) return exact;
+          }
+          return s.items.find((i) => String(i.sku || "").toUpperCase() === u) || null;
+        };
+        const plansToDeduct = [];
+        for (const reqLine of calcBySiteSku.values()) {
+          const it = findItem(reqLine.site, reqLine.sku);
+          if (!it) {
+            unlinkedSkus.push(reqLine.sku);
+            continue;
+          }
+          if (!allowShortage && it.stock + 1e-9 < reqLine.need) {
+            throw Error(
+              `包装物料库存不足：${it.sku}（${it.name}）需 ${reqLine.need}，当前台账 ${it.stock}`,
+            );
+          }
+          const takeQty = round4(Math.min(it.stock, reqLine.need));
+          plansToDeduct.push({ it, reqLine, takeQty });
+        }
+        for (const { it, reqLine, takeQty } of plansToDeduct) {
+          if (takeQty <= 0) continue;
+          it.stock = round4(Math.max(0, it.stock - takeQty));
+          let left = takeQty;
+          const bins = s.whStocks
+            .filter((w) => w.site === it.site && w.sku === it.sku && w.qty > 0)
+            .sort((x, y) => y.qty - x.qty);
+          let lastLocId = bins[0]?.locId || "";
+          for (const w of bins) {
+            if (left <= 1e-9) break;
+            const take = round4(Math.min(w.qty, left));
+            w.qty = round4(w.qty - take);
+            w.updatedAt = now;
+            lastLocId = w.locId;
+            left = round4(left - take);
+          }
+          s.whStocks = s.whStocks.filter((w) => w.qty > 1e-9);
+          deducted.push({ sku: it.sku, qty: takeQty });
+          s.whDocs.unshift({
+            id: nextOutId(),
+            direction: "出库",
+            bizType: "包装发料",
+            site: it.site,
+            sku: it.sku,
+            locId: lastLocId,
+            toLocId: "",
+            qty: takeQty,
+            batchId: "",
+            planId: pendingTargets.map((p) => p.id).join(","),
+            ref: issueRef,
+            operator: user.name,
+            time: now,
+            note: `包装配料发料（${pendingTargets.length} 张计划）`,
+          });
+        }
+      }
+
+      for (const p of pendingTargets) {
+        p.packStatus = "已配料";
+        p.packedAt = now;
+        p.packedBy = user.name;
+        p.packRef = issueRef;
+        p.packMode = "direct";
+      }
+      note = [
+        issueRef,
+        `${pendingTargets.length} 张计划已配料`,
+        deductStock
+          ? `扣减 ${deducted.length} 种包材`
+          : "仅标识已配料（未扣库存）",
+        unlinkedSkus.length ? `未建档 ${unlinkedSkus.length} 项` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
       break;
     }
     case "ship":
