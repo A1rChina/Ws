@@ -1933,7 +1933,7 @@ test("统一 BOM 分子/分母校验与计料规则（按整箱 / 按件直耗 /
     /子项物料编码/,
   );
 
-  // 整箱包装识别：包含纸箱/外箱/吸塑盘/隔板/卡格，排除封箱胶带、箱贴等辅材
+  // 整箱包装识别：包含纸箱/外箱/吸塑盘/隔板/卡格/珍珠棉/干燥剂/袋类，排除胶带、标签等辅材与原料
   assert.equal(isCartonMaterial({ component_name: "纸箱600×400×300" }), true);
   assert.equal(isCartonMaterial({ component_name: "外箱990×460×280" }), true);
   assert.equal(isCartonMaterial({ component_name: "吸塑托盘" }), true);
@@ -1941,12 +1941,18 @@ test("统一 BOM 分子/分母校验与计料规则（按整箱 / 按件直耗 /
   assert.equal(isCartonMaterial({ component_name: "706纸隔板（365×300）" }), true);
   assert.equal(isCartonMaterial({ component_name: "运输用隔板" }), true);
   assert.equal(isCartonMaterial({ component_name: "横卡格（565×55）" }), true);
-  assert.equal(isCartonMaterial({ component_name: "珍珠棉" }), false);
+  assert.equal(isCartonMaterial({ component_name: "珍珠棉" }), true);
+  assert.equal(isCartonMaterial({ component_name: "干燥剂" }), true);
+  assert.equal(isCartonMaterial({ component_name: "PE袋80×450" }), true);
+  assert.equal(isCartonMaterial({ component_name: "防静电白色PE袋" }), true);
+  assert.equal(isCartonMaterial({ component_name: "包装袋" }), true);
+  assert.equal(isCartonMaterial({ component_name: "自封袋" }), true);
   assert.equal(isCartonMaterial({ component_name: "封箱胶带" }), false);
   assert.equal(isCartonMaterial({ component_name: "外箱标签" }), false);
+  assert.equal(isCartonMaterial({ component_name: "静电防护标签" }), false);
   assert.equal(isCartonMaterial({ component_name: "电线（黑-原料）" }), false);
 
-  // 纸箱、吸塑盘、隔板按整箱向上取整
+  // 纸箱、吸塑盘、隔板、珍珠棉、袋类、干燥剂按整箱向上取整
   assert.equal(
     computeBomLineNeed(
       { component_name: "外箱990×460×280", numerator: 4, denominator: 72, unit: "Pcs" },
@@ -1975,14 +1981,21 @@ test("统一 BOM 分子/分母校验与计料规则（按整箱 / 按件直耗 /
     ).need,
     8, // ceil(200/150)=2箱 × 4 = 8
   );
-  // 非纸箱类即使分母 > 1 也按比例折算
   assert.equal(
     computeBomLineNeed(
       { component_name: "珍珠棉", numerator: 4, denominator: 72, unit: "Pcs" },
       100,
     ).need,
-    6, // ceil(100 * 4 / 72) = ceil(5.5556) = 6
+    8, // ceil(100/72)=2箱 × 4 = 8
   );
+  assert.equal(
+    computeBomLineNeed(
+      { component_name: "PE袋80×450", numerator: 10, denominator: 72, unit: "Pcs" },
+      100,
+    ).need,
+    20, // ceil(100/72)=2箱 × 10 = 20
+  );
+  // 非整箱包装（胶带、标签等辅材）即使分母 > 1 仍按比例折算
   assert.equal(
     computeBomLineNeed(
       { component_name: "封箱胶带", numerator: 1, denominator: 72, unit: "M" },
@@ -2015,11 +2028,11 @@ test("统一 BOM 分子/分母校验与计料规则（按整箱 / 按件直耗 /
   ]);
   const totals = new Map(calc.totals.map((t) => [t.code, t.need]));
   assert.equal(totals.get("EX11-23XX102-01"), 2); // 外箱按整箱：ceil(100/72)*1
-  assert.equal(totals.get("GA05-26XX012-01"), 6); // 珍珠棉按比例：ceil(100*4/72)
+  assert.equal(totals.get("GA05-26XX012-01"), 8); // 珍珠棉按整箱：ceil(100/72)*4
   assert.equal(totals.get("EX03-23XX001-01"), 37.4); // 100*(0.252+0.122)
 });
 
-test("生产计划齐套优先读取统一 product_bom（解决旧 item.bom 为空误报无 BOM）并按纸箱整箱/非纸箱比例扣料", () => {
+test("生产计划齐套优先读取统一 product_bom（解决旧 item.bom 为空误报无 BOM）并按包装整箱/辅材比例扣料", () => {
   const s = blank();
   s.items.push(
     { site: "主仓", sku: "G65", name: "G65 总成", stock: 0, lead: 0, bom: [] },
@@ -2063,12 +2076,13 @@ test("生产计划齐套优先读取统一 product_bom（解决旧 item.bom 为�
   const bySku = new Map(plan.parts.map((m) => [m.sku, m]));
   assert.equal(bySku.get("CTN-01").need, 2);
   assert.equal(bySku.get("CTN-01").ruleLabel, "按整箱");
-  assert.equal(bySku.get("EPE-01").need, 6);
-  assert.equal(bySku.get("EPE-01").ruleLabel, "按比例折算");
+  assert.equal(bySku.get("EPE-01").need, 8);
+  assert.equal(bySku.get("EPE-01").ruleLabel, "按整箱");
   assert.equal(bySku.get("TAPE-01").need, 1.3889);
+  assert.equal(bySku.get("TAPE-01").ruleLabel, "按比例折算");
   assert.equal(bySku.get("WIRE-01").need, 37.4);
 
-  // 完工 50 件：纸箱扣 ceil(50/72)*1 = 1，珍珠棉扣 ceil(50*4/72) = 3，封箱胶带扣 round4(50/72) = 0.6944，电线扣 18.7
+  // 完工 50 件：纸箱扣 ceil(50/72)*1 = 1，珍珠棉扣 ceil(50/72)*4 = 4，封箱胶带扣 round4(50/72) = 0.6944，电线扣 18.7
   apply(
     s,
     { type: "finish", id: "PP-G65", qty: 50, ref: "WO-1" },
@@ -2078,7 +2092,7 @@ test("生产计划齐套优先读取统一 product_bom（解决旧 item.bom 为�
   const stock = (sku) => s.items.find((i) => i.sku === sku).stock;
   assert.equal(stock("G65"), 50);
   assert.equal(stock("CTN-01"), 1);
-  assert.equal(stock("EPE-01"), 7);
+  assert.equal(stock("EPE-01"), 6);
   assert.equal(stock("TAPE-01"), 4.3056);
   assert.equal(stock("WIRE-01"), 81.3);
 

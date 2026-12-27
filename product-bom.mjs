@@ -149,7 +149,7 @@ const isContinuousUnit = (unit = "") =>
 
 /**
  * Packaging materials that round up by whole box (⌈qty ÷ denominator⌉ × numerator):
- * cartons, blister trays, dividers/partitions, and grid inserts.
+ * cartons, blister trays, dividers/partitions, grid inserts, EPE foam, desiccant, and bags.
  * Consumables that merely mention box/carton (e.g. 封箱胶带, 外箱标签, 箱贴) are excluded.
  */
 export function isCartonMaterial({
@@ -162,7 +162,7 @@ export function isCartonMaterial({
   if (!text) return false;
   if (/(胶带|标签|贴纸|箱贴|标识|装箱单|封箱|贴标|唛头)/.test(text))
     return false;
-  return /(纸箱|外箱|内箱|彩盒|卡通箱|瓦楞箱|包装箱|吸塑|托盘|隔板|卡格)/.test(
+  return /(纸箱|外箱|内箱|彩盒|卡通箱|瓦楞箱|包装箱|吸塑|托盘|隔板|卡格|珍珠棉|干燥剂|PE袋|包装袋|自封袋)/i.test(
     text,
   );
 }

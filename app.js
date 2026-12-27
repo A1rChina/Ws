@@ -1467,7 +1467,7 @@ function currentSubMeta() {
     return {
       label: labels[bomTab] || "",
       title: "BOM 与配料 · " + (labels[bomTab] || "用料计算"),
-      desc: "统一 BOM 数据库 · 纸箱 / 吸塑盘 / 隔板等按整箱向上取整，其余按比例折算",
+      desc: "统一 BOM 数据库 · 纸箱 / 吸塑盘 / 隔板 / 珍珠棉 / 袋类 / 干燥剂等按整箱向上取整，其余按比例折算",
     };
   }
   return {
