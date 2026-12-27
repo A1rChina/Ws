@@ -148,15 +148,39 @@ const isContinuousUnit = (unit = "") =>
   /^(m|mm|cm|kg|g|l|ml|米|千克|克|升|毫升)$/i.test(String(unit).trim());
 
 /**
+ * Only carton/box materials round up by whole box (⌈qty ÷ denominator⌉ × numerator).
+ * Consumables that merely mention box/carton (e.g. 封箱胶带, 外箱标签, 箱贴) are excluded.
+ */
+export function isCartonMaterial({
+  component_name = "",
+  name = "",
+  spec = "",
+  note = "",
+} = {}) {
+  const text = `${component_name || name} ${spec} ${note}`.trim();
+  if (!text) return false;
+  if (/(胶带|标签|贴纸|箱贴|标识|装箱单|封箱|贴标|唛头)/.test(text))
+    return false;
+  return /(纸箱|外箱|内箱|彩盒|卡通箱|瓦楞箱|包装箱)/.test(text);
+}
+
+/**
  * Unified BOM calculation rule:
  * - numerator === 0: zero
- * - denominator > 1: box-based (packaging rule).
- *   denominator = qty per full box, numerator = material usage per box.
+ * - denominator > 1 AND carton/box material: whole-box ceiling rounding.
  *   boxes = ceil(qty / denominator), need = ceil(boxes * numerator) [or exact 4dp for continuous units].
- * - denominator === 1: direct per-piece consumption.
+ * - otherwise (denominator === 1, or non-carton denominator > 1): proportional per-piece usage.
  *   need = qty * numerator / denominator (4dp for M/KG, ceil for discrete Pcs when fractional).
  */
-export function inferBomRule({ numerator, denominator, unit = "" }) {
+export function inferBomRule({
+  numerator,
+  denominator,
+  unit = "",
+  component_name = "",
+  name = "",
+  spec = "",
+  note = "",
+}) {
   const num = Number(numerator);
   const den = Number(denominator);
   if (!Number.isFinite(den) || den <= 0 || !Number.isFinite(num) || num < 0) {
@@ -165,12 +189,20 @@ export function inferBomRule({ numerator, denominator, unit = "" }) {
   if (num === 0) {
     return { mode: "zero", label: "无需领料", reason: "分子用量为 0" };
   }
-  if (den > 1) {
+  if (den > 1 && isCartonMaterial({ component_name, name, spec, note })) {
     return {
       mode: "per_box",
       label: "按整箱",
       rate: num / den,
-      reason: `每箱 ${fmtNum(den)} 件用 ${fmtNum(num)}${unit ? " " + unit : ""}`,
+      reason: `纸箱按整箱取整：每箱 ${fmtNum(den)} 件用 ${fmtNum(num)}${unit ? " " + unit : ""}`,
+    };
+  }
+  if (den > 1) {
+    return {
+      mode: "per_piece",
+      label: "按比例折算",
+      rate: num / den,
+      reason: `每 ${fmtNum(den)} 件用 ${fmtNum(num)}${unit ? " " + unit : ""}（按比例折算）`,
     };
   }
   return {
@@ -186,9 +218,18 @@ export function computeBomLineNeed(line, qty) {
   const rawDen = Number(line.denominator ?? line.capacity);
   const den = Number.isFinite(rawDen) && rawDen > 0 ? rawDen : 1;
   const unit = String(line.unit ?? "").trim();
-  const rule = inferBomRule({ numerator: num, denominator: den, unit });
+  const rule = inferBomRule({
+    numerator: num,
+    denominator: den,
+    unit,
+    component_name: line.component_name || "",
+    name: line.name || "",
+    spec: line.spec || "",
+    note: line.note || "",
+  });
   const theoretical = qty > 0 ? (qty * num) / den : 0;
-  const boxes = qty > 0 && den > 1 ? ceilSafe(qty / den) : 0;
+  const boxes =
+    qty > 0 && rule.mode === "per_box" ? ceilSafe(qty / den) : 0;
   let need = 0;
   let formula = "0";
 
@@ -201,7 +242,10 @@ export function computeBomLineNeed(line, qty) {
     formula = `⌈${fmtNum(qty)} ÷ ${fmtNum(den)}⌉(${fmtNum(boxes)}箱) × ${fmtNum(num)}`;
   } else {
     need = isContinuousUnit(unit) ? round4(theoretical) : ceilSafe(theoretical);
-    formula = `${fmtNum(qty)} × ${fmtNum(num)}`;
+    formula =
+      den > 1
+        ? `${fmtNum(qty)} × ${fmtNum(num)} ÷ ${fmtNum(den)}`
+        : `${fmtNum(qty)} × ${fmtNum(num)}`;
   }
 
   return {

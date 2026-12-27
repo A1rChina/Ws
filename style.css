@@ -146,7 +146,7 @@ aside {
   font-size: 21px;
   font-weight: 670;
   letter-spacing: -0.05em;
-  min-height: 73px;
+  min-height: 60px;
 }
 .brand svg {
   width: 32px;
@@ -168,7 +168,7 @@ aside .tone-btn {
   justify-content: flex-start;
   padding: 0 12px;
   gap: 12px;
-  min-height: calc(var(--tone-control-h) + 3px);
+  min-height: var(--tone-control-h);
   color: var(--tone-ink-muted);
 }
 aside button svg {
@@ -190,7 +190,7 @@ nav small {
   display: block;
   font-size: 11px;
   letter-spacing: 0.08em;
-  margin: 26px 12px 8px;
+  margin: 16px 12px 6px;
 }
 nav button {
   margin: 2px 0;
@@ -217,9 +217,137 @@ nav em {
   color: var(--tone-danger-ink);
   background: var(--tone-danger-soft);
 }
+nav em.warn {
+  color: var(--tone-warning-ink);
+  background: var(--tone-warning-soft);
+}
+nav .nav-group {
+  margin: 2px 0;
+}
+nav .nav-parent-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+nav .nav-parent-row > .tone-btn {
+  flex: 1;
+  min-width: 0;
+  padding-right: 28px;
+  margin: 0;
+}
+nav .nav-parent-row > .tone-btn > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+nav .nav-parent-row > .tone-btn.active-parent {
+  color: var(--ink);
+  font-weight: 600;
+}
+nav .nav-parent-row > .tone-btn.active-parent svg {
+  color: var(--ink);
+}
+nav .nav-caret {
+  position: absolute;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: var(--tone-ink-faint);
+  transition: transform 0.16s ease, background 0.14s ease, color 0.14s ease;
+}
+nav .nav-caret:hover {
+  background: var(--tone-bg-muted);
+  color: var(--ink);
+}
+nav .nav-group.is-open .nav-caret svg {
+  transform: rotate(90deg);
+}
+nav .nav-children {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 2px 0 6px 20px;
+  padding-left: 10px;
+  border-left: 1px solid var(--hair);
+}
+nav .nav-child {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 3px 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  font-size: 13px;
+  line-height: 1.3;
+  color: var(--tone-ink-muted);
+  text-align: left;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+nav .nav-child > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+nav .nav-child:hover {
+  background: var(--tone-bg-muted);
+  color: var(--ink);
+}
+nav .nav-child.active {
+  color: var(--ink);
+  font-weight: 600;
+  background: var(--paper);
+  border-color: var(--hair);
+  box-shadow: var(--tone-shadow-xs);
+}
+nav .nav-child-count {
+  margin-left: auto;
+  font: 500 11px var(--mono);
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--tone-bg-muted);
+  color: var(--tone-ink-muted);
+}
+nav .nav-child-count.warn {
+  color: var(--tone-warning-ink);
+  background: var(--tone-warning-soft);
+}
+nav .nav-child-count.danger {
+  color: var(--tone-danger-ink);
+  background: var(--tone-danger-soft);
+}
+nav .nav-child-count.zero {
+  opacity: 0.45;
+  background: transparent;
+}
+header .crumb-path {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  min-width: 0;
+}
+header .crumb-path b {
+  color: var(--ink);
+  font-weight: 550;
+  white-space: nowrap;
+}
+header .crumb-path span {
+  white-space: nowrap;
+}
+.pack-head.pack-head-meta-only {
+  justify-content: flex-start;
+  margin-bottom: 12px;
+}
 #side {
   margin-top: auto;
-  padding-top: 28px;
+  padding-top: 16px;
 }
 #side .box {
   margin-top: 12px;
@@ -1204,8 +1332,16 @@ dialog th {
   }
   [data-rail="narrow"]
     aside
-    :is(.brand span, #quick span, kbd, em, small, #side .box) {
+    :is(.brand span, #quick span, kbd, em, small, #side .box, nav .nav-caret, nav .nav-children, nav .nav-parent-row > .tone-btn > span) {
     display: none;
+  }
+  [data-rail="narrow"] nav .nav-parent-row > .tone-btn {
+    padding: 0;
+  }
+  [data-rail="narrow"] nav .nav-parent-row > .tone-btn.active-parent {
+    background: var(--paper);
+    box-shadow: var(--tone-shadow-sm);
+    border-color: var(--hair);
   }
   [data-rail="narrow"] #quick .lookup {
     justify-content: center;
@@ -1359,6 +1495,8 @@ dialog th {
     padding-inline: 6px;
   }
   .crumb,
+  header .crumb-path span,
+  header .crumb-path svg,
   .user > b,
   .chartToggle svg,
   .density {

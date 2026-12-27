@@ -1877,6 +1877,7 @@ import {
   buildProductBomCatalog,
   calculateUnifiedBom,
   computeBomLineNeed,
+  isCartonMaterial,
   normalizeProductBomRow,
   sampleProductBom,
 } from "./product-bom.mjs";
@@ -1932,14 +1933,42 @@ test("统一 BOM 分子/分母校验与计料规则（按整箱 / 按件直耗 /
     /子项物料编码/,
   );
 
-  // 包装类：分母=整箱数，分子=每箱用量
+  // 纸箱识别：排除封箱胶带、箱贴等辅材
+  assert.equal(isCartonMaterial({ component_name: "纸箱600×400×300" }), true);
+  assert.equal(isCartonMaterial({ component_name: "外箱990×460×280" }), true);
+  assert.equal(isCartonMaterial({ component_name: "珍珠棉" }), false);
+  assert.equal(isCartonMaterial({ component_name: "封箱胶带" }), false);
+  assert.equal(isCartonMaterial({ component_name: "外箱标签" }), false);
+
+  // 仅纸箱类按整箱向上取整
   assert.equal(
-    computeBomLineNeed({ numerator: 4, denominator: 72, unit: "Pcs" }, 100).need,
+    computeBomLineNeed(
+      { component_name: "外箱990×460×280", numerator: 4, denominator: 72, unit: "Pcs" },
+      100,
+    ).need,
     8, // ceil(100/72)=2箱 × 4 = 8
   );
   assert.equal(
-    computeBomLineNeed({ numerator: 12, denominator: 4800, unit: "Pcs" }, 5000).need,
+    computeBomLineNeed(
+      { component_name: "纸箱", numerator: 12, denominator: 4800, unit: "Pcs" },
+      5000,
+    ).need,
     24, // ceil(5000/4800)=2箱 × 12 = 24
+  );
+  // 非纸箱类即使分母 > 1 也按比例折算
+  assert.equal(
+    computeBomLineNeed(
+      { component_name: "珍珠棉", numerator: 4, denominator: 72, unit: "Pcs" },
+      100,
+    ).need,
+    6, // ceil(100 * 4 / 72) = ceil(5.5556) = 6
+  );
+  assert.equal(
+    computeBomLineNeed(
+      { component_name: "封箱胶带", numerator: 1, denominator: 72, unit: "M" },
+      100,
+    ).need,
+    1.3889, // round4(100 * 1 / 72)
   );
   // 连续计量单位（M / KG）：分母=1 按件保留小数
   assert.equal(
@@ -1965,9 +1994,81 @@ test("统一 BOM 分子/分母校验与计料规则（按整箱 / 按件直耗 /
     { key: harness.key, qty: 100 },
   ]);
   const totals = new Map(calc.totals.map((t) => [t.code, t.need]));
-  assert.equal(totals.get("EX11-23XX102-01"), 2); // ceil(100/72)*1
-  assert.equal(totals.get("GA05-26XX012-01"), 8); // ceil(100/72)*4
+  assert.equal(totals.get("EX11-23XX102-01"), 2); // 外箱按整箱：ceil(100/72)*1
+  assert.equal(totals.get("GA05-26XX012-01"), 6); // 珍珠棉按比例：ceil(100*4/72)
   assert.equal(totals.get("EX03-23XX001-01"), 37.4); // 100*(0.252+0.122)
+});
+
+test("生产计划齐套优先读取统一 product_bom（解决旧 item.bom 为空误报无 BOM）并按纸箱整箱/非纸箱比例扣料", () => {
+  const s = blank();
+  s.items.push(
+    { site: "主仓", sku: "G65", name: "G65 总成", stock: 0, lead: 0, bom: [] },
+    { site: "主仓", sku: "CTN-01", name: "纸箱", stock: 2, lead: 7, bom: [] },
+    { site: "主仓", sku: "EPE-01", name: "珍珠棉", stock: 10, lead: 7, bom: [] },
+    { site: "主仓", sku: "TAPE-01", name: "封箱胶带", stock: 5, lead: 7, bom: [] },
+    { site: "主仓", sku: "WIRE-01", name: "电线", stock: 100, lead: 14, bom: [] },
+  );
+  apply(
+    s,
+    {
+      type: "plan",
+      id: "PP-G65",
+      project: "G65",
+      productName: "G65 总成",
+      sku: "g65", // 验证大小写兼容
+      site: "主仓",
+      qty: 100,
+      startDate: day(1),
+    },
+    { name: "计划员", role: "生产计划" },
+  );
+  const bomRows = [
+    { id: 1, seq: 1, project: "G65", sku: "G65", product_name: "G65 总成", site: "主仓", component_sku: "CTN-01", component_name: "纸箱", unit: "Pcs", numerator: 1, denominator: 72 },
+    { id: 2, seq: 2, project: "G65", sku: "G65", product_name: "G65 总成", site: "主仓", component_sku: "EPE-01", component_name: "珍珠棉", unit: "Pcs", numerator: 4, denominator: 72 },
+    { id: 3, seq: 3, project: "G65", sku: "G65", product_name: "G65 总成", site: "主仓", component_sku: "TAPE-01", component_name: "封箱胶带", unit: "M", numerator: 1, denominator: 72 },
+    { id: 4, seq: 4, project: "G65", sku: "G65", product_name: "G65 总成", site: "主仓", component_sku: "WIRE-01", component_name: "电线", unit: "M", numerator: 0.252, denominator: 1 },
+    { id: 5, seq: 5, project: "G65", sku: "G65", product_name: "G65 总成", site: "主仓", component_sku: "WIRE-01", component_name: "电线", unit: "M", numerator: 0.122, denominator: 1 },
+  ];
+
+  // 不传 bomRows 时仍兼容旧 item.bom（为空）
+  const legacyPlan = analyze(s).plans.find((p) => p.id === "PP-G65");
+  assert.equal(legacyPlan.parts.length, 0);
+
+  // 传入统一 product_bom 后立即算出齐套
+  const plan = analyze(s, bomRows).plans.find((p) => p.id === "PP-G65");
+  assert.equal(plan.bomSource, "product_bom");
+  assert.equal(plan.unlinked, false);
+  assert.equal(plan.parts.length, 4); // 重复电线合并为 1 行
+  assert.equal(plan.ready, 100);
+  const bySku = new Map(plan.parts.map((m) => [m.sku, m]));
+  assert.equal(bySku.get("CTN-01").need, 2);
+  assert.equal(bySku.get("CTN-01").ruleLabel, "按整箱");
+  assert.equal(bySku.get("EPE-01").need, 6);
+  assert.equal(bySku.get("EPE-01").ruleLabel, "按比例折算");
+  assert.equal(bySku.get("TAPE-01").need, 1.3889);
+  assert.equal(bySku.get("WIRE-01").need, 37.4);
+
+  // 完工 50 件：纸箱扣 ceil(50/72)*1 = 1，珍珠棉扣 ceil(50*4/72) = 3，封箱胶带扣 round4(50/72) = 0.6944，电线扣 18.7
+  apply(
+    s,
+    { type: "finish", id: "PP-G65", qty: 50, ref: "WO-1" },
+    { name: "仓管", role: "仓库" },
+    { bomRows },
+  );
+  const stock = (sku) => s.items.find((i) => i.sku === sku).stock;
+  assert.equal(stock("G65"), 50);
+  assert.equal(stock("CTN-01"), 1);
+  assert.equal(stock("EPE-01"), 7);
+  assert.equal(stock("TAPE-01"), 4.3056);
+  assert.equal(stock("WIRE-01"), 81.3);
+
+  // 缺子件库存档案时标记 missingItem 且 ready=0，不报错
+  const sMissing = blank();
+  sMissing.items.push({ site: "主仓", sku: "G65", name: "G65 总成", stock: 0, lead: 0, bom: [] });
+  sMissing.plans.push({ id: "PP-G65-2", project: "G65", sku: "G65", site: "主仓", qty: 10, done: 0, startDate: day(1), due: day(1) });
+  const pMissing = analyze(sMissing, bomRows).plans[0];
+  assert.equal(pMissing.ready, 0);
+  assert.equal(pMissing.parts.every((m) => m.missingItem && m.material === null), true);
 });
 
 test("生产计划按项目、产品、数量、开工日录入并支持改期", () => {

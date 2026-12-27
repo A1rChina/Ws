@@ -105,7 +105,7 @@ const btn = (t, a, c = "", i) => {
       "urgent",
       "selected",
     ].includes(c) ||
-    /^(go|range|riskGroup|queue|demandTab|demandView|whTab|export):?/.test(a);
+    /^(go|range|riskGroup|queue|demandTab|demandView|whTab|navSub|navToggle|export):?/.test(a);
   const variant =
     c === "primary"
       ? "primary"
@@ -225,6 +225,8 @@ let periodMode = "",
   demandProject = "",
   planView = "plans",
   whTab = "",
+  bomTab = "calc",
+  activeBomCtrl = null,
   s,
   d,
   page = 0,
@@ -240,6 +242,10 @@ let periodMode = "",
   parts,
   filter = "",
   busy = false;
+const expandedNav = new Set();
+const collapsedNav = new Set();
+const isNavExpanded = (p) =>
+  !collapsedNav.has(p) && (page === p || expandedNav.has(p));
 const invState = {
   page: 1,
   pageSize: (() => {
@@ -675,9 +681,17 @@ async function sync(a) {
       user: { name: "演示管理员", role: "管理员" },
       demo: true,
     };
+    if (!Array.isArray(productBomRows)) {
+      try {
+        const raw = localStorage.getItem(prodBomStorageKey);
+        productBomRows = raw ? JSON.parse(raw) : sampleProductBom();
+      } catch {
+        productBomRows = sampleProductBom();
+      }
+    }
     if (a) {
       if (s.version !== next.version) throw Error("请先刷新");
-      apply(next, a);
+      apply(next, a, undefined, { bomRows: productBomRows });
     }
     localStorage.setItem(storageKey, JSON.stringify(next));
   } else {
@@ -701,6 +715,13 @@ async function sync(a) {
   s = next;
   modal.close();
   render();
+  if (!offline && !Array.isArray(productBomRows)) {
+    ensureProductBomRows()
+      .then(() => {
+        if (s && !modal.open) render();
+      })
+      .catch(() => {});
+  }
   if (a)
     toast(
       a.type === "inventory" || a.type === "instant"
@@ -929,7 +950,10 @@ modal.addEventListener("click", (event) => {
 const badge = (i, c, n = 21) =>
   '<div class="badge ' + c + '">' + icon(i, n) + "</div>";
 const go = (p, f = "") => {
-  page = +p;
+  const next = +p;
+  if (next !== 9) activeBomCtrl = null;
+  page = next;
+  collapsedNav.delete(next);
   filter = f;
   periodMode = "";
   demandTab = "";
@@ -971,7 +995,7 @@ const progress = (a, b) => {
   );
 };
 function calculate() {
-  d = analyze(s);
+  d = analyze(s, productBomRows);
   batches = d.batches;
   plans = d.plans;
   itemIndexMap.clear();
@@ -1009,7 +1033,13 @@ function calculate() {
       "orange",
       Boxes,
       "生产物料不足",
-      m.p.id + " · " + m.material.name + " 缺 " + fmt(m.gap) + " 件",
+      m.p.id +
+        " · " +
+        (m.material?.name || m.name || m.sku) +
+        " 缺 " +
+        fmt(m.gap) +
+        (m.unit ? " " + m.unit : " 件") +
+        (!m.material ? "（待建档）" : ""),
       "production:" + m.p.id,
     );
   for (const p of plans.filter(
@@ -1097,28 +1127,450 @@ const opt = (v, label, selected) =>
   ">" +
   esc(label) +
   "</option>";
+function buildNavTree() {
+  const allOrders = d.orders || [];
+  const allBatches = d.batches || [];
+  const allPlans = d.plans || [];
+  const allParts = d.plans
+    ? d.plans.flatMap((p) => p.parts || [])
+    : parts || [];
+  const demandConflicts = allOrders.filter((o) => o.pendingChange).length;
+  const deliveryPending = allBatches.filter((b) => b.received < b.qty).length;
+  const deliveryGap = allBatches.filter((b) => b.gap > 0).length;
+  const planPending = allPlans.filter((p) => p.left > 0).length;
+  const kittingShort = allParts.filter((m) => m.gap > 0).length;
+
+  const invRows = buildInventoryRows();
+  const invDiff = invRows.filter((r) => r.diff != null && r.diff !== 0);
+  const invLoss = invDiff.filter((r) => r.diff < 0).length;
+  const invNoErp = invRows.filter((r) => r.erpStock == null).length;
+  const invUnbinned = invRows.filter((r) => r.unbinned !== 0).length;
+  const invZeroFree = invRows.filter((r) => r.free <= 0).length;
+  const invSpecial = invRows.filter((r) => r.specialLot).length;
+
+  const whStockCnt = (s.whStocks || []).filter(
+    (w) => (!site || w.site === site) && w.qty > 0,
+  ).length;
+  const whPickCnt = (s.whPickTasks || []).filter(
+    (t) =>
+      (!site || t.site === site) &&
+      t.status !== "已完成" &&
+      t.status !== "已取消",
+  ).length;
+  const whLocCnt = (s.whLocations || []).filter(
+    (l) => !site || l.site === site,
+  ).length;
+  const whDocCnt = (s.whDocs || []).filter(
+    (doc) => !site || doc.site === site,
+  ).length;
+
+  const riskLate = risks.filter((r) => r.title === "客户收货逾期").length;
+  const riskDelivery = risks.filter((r) => r.a.startsWith("delivery:")).length;
+  const riskProd = risks.filter((r) => r.a.startsWith("production:")).length;
+  const riskDemand = risks.filter((r) => r.a.startsWith("demand:")).length;
+
+  const bomCount = Array.isArray(productBomRows) ? productBomRows.length : 0;
+
+  return [
+    { section: "概览", page: 0, children: [] },
+    {
+      section: "业务管理",
+      page: 1,
+      badge: demandConflicts > 0 ? { n: demandConflicts, tone: "danger" } : null,
+      children: [
+        { key: "demand:", label: "全部需求", active: page === 1 && !demandTab, count: allOrders.length },
+        { key: "demand:net", label: "净需求与冲抵", active: page === 1 && demandTab === "net" },
+        {
+          key: "demand:conflict",
+          label: "待确认冲突",
+          active: page === 1 && demandTab === "conflict",
+          count: demandConflicts,
+          tone: demandConflicts ? "danger" : "",
+        },
+        {
+          key: "demand:customers",
+          label: "客户信息",
+          active: page === 1 && demandTab === "customers",
+          count: (s.customerInfos || []).length,
+        },
+        {
+          key: "demand:mappings",
+          label: "件号映射",
+          active: page === 1 && demandTab === "mappings",
+          count: (s.partMappings || []).length,
+        },
+        {
+          key: "demand:revisions",
+          label: "版本记录",
+          active: page === 1 && demandTab === "revisions",
+          count: (s.demandRevisions || []).length,
+        },
+      ],
+    },
+    {
+      page: 2,
+      badge: deliveryGap > 0 ? { n: deliveryGap, tone: "warning" } : null,
+      children: [
+        { key: "delivery:", label: "全部批次", active: page === 2 && !filter, count: allBatches.length },
+        {
+          key: "delivery:pending",
+          label: "待交付",
+          active: page === 2 && filter === "pending",
+          count: deliveryPending,
+        },
+        {
+          key: "delivery:gap",
+          label: "交付缺口",
+          active: page === 2 && filter === "gap",
+          count: deliveryGap,
+          tone: deliveryGap ? "warning" : "",
+        },
+      ],
+    },
+    {
+      page: 3,
+      children: [
+        { key: "plan:", label: "全部计划", active: page === 3 && !filter, count: allPlans.length },
+        {
+          key: "plan:pending",
+          label: "未完工",
+          active: page === 3 && filter === "pending",
+          count: planPending,
+        },
+      ],
+    },
+    {
+      page: 4,
+      badge: kittingShort > 0 ? { n: kittingShort, tone: "danger" } : null,
+      children: [
+        { key: "kitting:", label: "全部明细", active: page === 4 && !filter, count: allParts.length },
+        {
+          key: "kitting:pending",
+          label: "仅缺料",
+          active: page === 4 && filter === "pending",
+          count: kittingShort,
+          tone: kittingShort ? "danger" : "",
+        },
+      ],
+    },
+    {
+      page: 5,
+      badge: invDiff.length > 0 ? { n: invDiff.length, tone: "warning" } : null,
+      children: [
+        { key: "inv:all", label: "全部物料", active: page === 5 && invState.chip === "all", count: invRows.length },
+        {
+          key: "inv:diff",
+          label: "账实差异",
+          active: page === 5 && invState.chip === "diff",
+          count: invDiff.length,
+          tone: invDiff.length ? "warning" : "",
+        },
+        {
+          key: "inv:loss",
+          label: "盘亏预警",
+          active: page === 5 && invState.chip === "loss",
+          count: invLoss,
+          tone: invLoss ? "danger" : "",
+        },
+        {
+          key: "inv:unbinned",
+          label: "货位未对齐",
+          active: page === 5 && invState.chip === "unbinned",
+          count: invUnbinned,
+          tone: invUnbinned ? "warning" : "",
+        },
+        {
+          key: "inv:zeroFree",
+          label: "零可用",
+          active: page === 5 && invState.chip === "zeroFree",
+          count: invZeroFree,
+          tone: invZeroFree ? "danger" : "",
+        },
+        {
+          key: "inv:noErp",
+          label: "未同步金蝶",
+          active: page === 5 && invState.chip === "noErp",
+          count: invNoErp,
+        },
+        {
+          key: "inv:specialLot",
+          label: "废品 / 客供",
+          active: page === 5 && invState.chip === "specialLot",
+          count: invSpecial,
+        },
+      ],
+    },
+    {
+      page: 6,
+      badge: whPickCnt > 0 ? { n: whPickCnt, tone: "warning" } : null,
+      children: [
+        { key: "wh:", label: "库位库存", active: page === 6 && !whTab, count: whStockCnt },
+        {
+          key: "wh:picks",
+          label: "领料任务",
+          active: page === 6 && whTab === "picks",
+          count: whPickCnt,
+          tone: whPickCnt ? "warning" : "",
+        },
+        { key: "wh:locations", label: "库位档案", active: page === 6 && whTab === "locations", count: whLocCnt },
+        { key: "wh:docs", label: "出入库流水", active: page === 6 && whTab === "docs", count: whDocCnt },
+      ],
+    },
+    {
+      page: 9,
+      children: [
+        { key: "bom:calc", label: "用料计算", active: page === 9 && bomTab === "calc" },
+        { key: "bom:bom", label: "BOM 浏览器", active: page === 9 && bomTab === "bom" },
+        {
+          key: "bom:flat",
+          label: "全部明细",
+          active: page === 9 && bomTab === "flat",
+          count: bomCount || null,
+        },
+        { key: "bom:where", label: "物料反查", active: page === 9 && bomTab === "where" },
+      ],
+    },
+    {
+      section: "监督与追溯",
+      page: 7,
+      badge: { n: risks.length, tone: "danger" },
+      children: [
+        { key: "risk:", label: "全部异常", active: page === 7 && !filter, count: risks.length },
+        {
+          key: "risk:late",
+          label: "收货逾期",
+          active: page === 7 && filter === "late",
+          count: riskLate,
+          tone: riskLate ? "danger" : "",
+        },
+        { key: "risk:delivery", label: "交付异常", active: page === 7 && filter === "delivery", count: riskDelivery },
+        { key: "risk:production", label: "生产异常", active: page === 7 && filter === "production", count: riskProd },
+        { key: "risk:demand", label: "需求与分批", active: page === 7 && filter === "demand", count: riskDemand },
+      ],
+    },
+    { page: 8, children: [] },
+  ];
+}
+
+function currentSubMeta() {
+  if (page === 1) {
+    const map = {
+      "": {
+        label: "",
+        title: "客户需求",
+        desc: "仅支持人工录入（来源：SRM / 邮件）；当月正式订单可分解至交付计划，未来 3 月预测按时间轴滚动对比",
+      },
+      net: {
+        label: "净需求与冲抵",
+        title: "净需求与冲抵",
+        desc: "按客户与件号核对有效数量、已冲抵、归属上级及净未转单余额",
+      },
+      conflict: {
+        label: "待确认冲突",
+        title: "待确认冲突",
+        desc: "处置低于已分批/已发货数量或已有发货仍申请取消的需求变更",
+      },
+      customers: {
+        label: "客户信息",
+        title: "客户信息",
+        desc: "集中维护客户名称、项目、客户基地、客户件号、默认收货点与默认需求来源",
+      },
+      mappings: {
+        label: "件号映射",
+        title: "件号映射",
+        desc: "维护客户件号与公司内部仓库、物料编码的对应关系及交付/生产开关",
+      },
+      revisions: {
+        label: "版本记录",
+        title: "需求版本记录",
+        desc: "按时间倒序追溯每次需求录入、导入与变更快照，点击条目查看变动明细",
+      },
+    };
+    return map[demandTab] || map[""];
+  }
+  if (page === 2) {
+    const sub = filter === "gap" ? "交付缺口" : filter === "pending" ? "待交付" : "";
+    return {
+      label: sub,
+      title: sub ? "交付计划 · " + sub : "交付计划",
+      desc: "按主机厂要求到货时间排序 · 北京时间",
+    };
+  }
+  if (page === 3) {
+    const sub = filter === "pending" ? "未完工" : "";
+    return {
+      label: sub,
+      title: sub ? "生产计划 · " + sub : "生产计划",
+      desc: "按项目名称、产品、数量和开工日排产，自动联动产品 BOM 数据库与物料齐套",
+    };
+  }
+  if (page === 4) {
+    const sub = filter === "pending" ? "仅缺料" : "";
+    return {
+      label: sub,
+      title: sub ? "物料齐套 · " + sub : "物料齐套",
+      desc: "按单层 BOM 汇总，按同仓剩余库存计算齐套数量",
+    };
+  }
+  if (page === 5) {
+    const labels = {
+      all: "",
+      diff: "账实差异",
+      loss: "盘亏预警",
+      noErp: "未同步金蝶",
+      unbinned: "货位未对齐",
+      zeroFree: "零可用",
+      specialLot: "废品 / 客供",
+    };
+    const sub = labels[invState.chip] || "";
+    return {
+      label: sub,
+      title: sub ? "库存管理 · " + sub : "库存管理",
+      desc: "同仓台账数量直接参与交付分配和生产齐套计算",
+    };
+  }
+  if (page === 6) {
+    const labels = {
+      "": "库位库存",
+      picks: "领料任务",
+      locations: "库位档案",
+      docs: "出入库流水",
+    };
+    return {
+      label: labels[whTab] || "",
+      title: labels[whTab] ? "仓储作业 · " + labels[whTab] : "仓储作业",
+      desc: "库位档案、货位库存、扫码快速出入库，并与库存管理台账实时联动",
+    };
+  }
+  if (page === 7) {
+    const labels = {
+      "": "",
+      late: "收货逾期",
+      delivery: "交付异常",
+      production: "生产异常",
+      demand: "需求与分批",
+    };
+    const sub = labels[filter] || "";
+    return {
+      label: sub,
+      title: sub ? "异常中心 · " + sub : "异常中心",
+      desc: "按交付、生产、库存和订单逐项核查",
+    };
+  }
+  if (page === 9) {
+    const labels = {
+      calc: "用料计算",
+      bom: "BOM 浏览器",
+      flat: "全部明细",
+      where: "物料反查",
+    };
+    return {
+      label: labels[bomTab] || "",
+      title: "BOM 与配料 · " + (labels[bomTab] || "用料计算"),
+      desc: "统一 BOM 数据库 · 仅纸箱类且分母 > 1 按整箱向上取整，其余按比例折算",
+    };
+  }
+  return {
+    label: "",
+    title: ["运营工作台", ...pages.slice(1)][page],
+    desc:
+      page === 0
+        ? "今日应到 " +
+          batches.filter((b) => b.when.startsWith(day()) && b.received < b.qty)
+            .length +
+          " 批，另有 " +
+          batches.filter((b) => b.late && !b.when.startsWith(day())).length +
+          " 批往期交付逾期"
+        : "记录各岗位提交的业务变更",
+  };
+}
+
+function renderSidebarNav() {
+  const tree = buildNavTree();
+  $("nav").innerHTML = tree
+    .map((group) => {
+      const hasChildren = group.children.length > 0;
+      const expanded = hasChildren && isNavExpanded(group.page);
+      const isActivePage = page === group.page;
+      const anyChildActive = group.children.some((c) => c.active);
+      const parentCls = isActivePage
+        ? expanded && anyChildActive
+          ? "active-parent"
+          : "active"
+        : "";
+      const badgeHtml =
+        group.badge && (!expanded || group.page === 7)
+          ? `<em class="${group.badge.tone === "warning" ? "warn" : ""}">${group.badge.n}</em>`
+          : "";
+      const sectionHtml = group.section ? `<small>${group.section}</small>` : "";
+      if (!hasChildren) {
+        return (
+          sectionHtml +
+          btn(
+            `<span>${pages[group.page]}</span>${badgeHtml}`,
+            "go:" + group.page,
+            parentCls,
+            icons[group.page],
+          ).replace("<button ", `<button title="${esc(pages[group.page])}" `)
+        );
+      }
+      return (
+        sectionHtml +
+        `<div class="nav-group${expanded ? " is-open" : ""}${isActivePage ? " is-current" : ""}" data-nav-group="${group.page}">` +
+        `<div class="nav-parent-row">` +
+        btn(
+          `<span>${pages[group.page]}</span>${badgeHtml}`,
+          "go:" + group.page,
+          parentCls,
+          icons[group.page],
+        ).replace("<button ", `<button title="${esc(pages[group.page])}" `) +
+        `<button type="button" class="nav-caret" data-a="navToggle:${group.page}" aria-expanded="${expanded}" aria-label="${expanded ? "收起" : "展开"}${pages[group.page]}子菜单" title="${expanded ? "收起子菜单" : "展开子菜单"}">${icon(ChevronRight, 14)}</button>` +
+        `</div>` +
+        `<div class="nav-children" ${expanded ? "" : "hidden"}>` +
+        group.children
+          .map((c) => {
+            const countHtml =
+              c.count != null && (c.count > 0 || c.tone)
+                ? `<b class="nav-child-count${c.tone ? " " + c.tone : ""}">${c.count}</b>`
+                : c.count === 0
+                  ? `<b class="nav-child-count zero">0</b>`
+                  : "";
+            return `<button type="button" data-a="navSub:${esc(c.key)}" class="nav-child${c.active ? " active" : ""}" title="${esc(c.label)}"${c.active ? ' aria-current="page"' : ""}><span>${esc(c.label)}</span>${countHtml}</button>`;
+          })
+          .join("") +
+        `</div></div>`
+      );
+    })
+    .join("");
+  const currentBtn = $("nav .active");
+  if (currentBtn && !currentBtn.hasAttribute("aria-current")) {
+    currentBtn.setAttribute("aria-current", "page");
+  }
+}
+
+function updateHeaderBreadcrumb() {
+  const meta = currentSubMeta();
+  const crumbEl = $("header .crumb-path");
+  if (crumbEl) {
+    crumbEl.innerHTML = meta.label
+      ? `<span>${esc(pages[page])}</span>${icon(ChevronRight, 14)}<b>${esc(meta.label)}</b>`
+      : `<b>${esc(pages[page])}</b>`;
+  }
+  const h1 = $("article .title h1");
+  if (h1) h1.textContent = meta.title;
+}
+
+function syncNavActive() {
+  if (!$("nav")) return;
+  renderSidebarNav();
+  updateHeaderBreadcrumb();
+}
+
 function render() {
   calculate();
   if (page === 2) batches = batches.filter((b) => within(b.when));
   if (page === 3) plans = plans.filter((p) => within(p.startDate || p.due));
-  const navigation = [0, 1, 2, 3, 4, 5, 6, 9, 7, 8];
-  $("nav").innerHTML = navigation
-    .map(
-      (i) =>
-        (({
-          0: "<small>概览</small>",
-          1: "<small>业务管理</small>",
-          7: "<small>监督与追溯</small>",
-        })[i] || "") +
-        btn(
-          pages[i] + (i === 7 ? "<em>" + risks.length + "</em>" : ""),
-          "go:" + i,
-          page === i ? "active" : "",
-          icons[i],
-        ),
-    )
-    .join("");
-  $("nav .active").setAttribute("aria-current", "page");
+  renderSidebarNav();
   $("#quick").innerHTML = btn(
     icon(Search, 16) +
       "<span>全局搜索</span><kbd class='tone-kbd'>" +
@@ -1129,9 +1581,6 @@ function render() {
   );
   $("#quick button").title = "全局搜索";
   $("#quick button").setAttribute("aria-label", "全局搜索");
-  document
-    .querySelectorAll("nav button")
-    .forEach((button, i) => (button.title = pages[navigation[i]]));
   $("#side").innerHTML =
     btn("导出当前数据", "export", "", Download) +
     '<div class="tone-card box"><div class="row">' +
@@ -1142,14 +1591,17 @@ function render() {
     (offline ? "本机数据 · 离线演示" : s.demo ? "本地演示" : "独立台账") +
     "</p></div>";
   $("#side button").title = "导出当前数据";
+  const meta = currentSubMeta();
   $("header").innerHTML =
     btn(icon(Menu), "menu", "mob flat") +
     btn("", "rail", "flat collapse") +
     '<span class="crumb">供应链协同 ' +
     icon(ChevronRight, 14) +
-    "</span><b>" +
-    pages[page] +
-    "</b>" +
+    '</span><span class="crumb-path">' +
+    (meta.label
+      ? `<span>${esc(pages[page])}</span>${icon(ChevronRight, 14)}<b>${esc(meta.label)}</b>`
+      : `<b>${esc(pages[page])}</b>`) +
+    "</span>" +
     btn(icon(Search), "lookup", "mob flat") +
     '<div class="user"><span class="row">' +
     icon(CalendarDays, 16) +
@@ -1174,73 +1626,72 @@ function render() {
       .map((v) => opt(v, v, site))
       .join("") +
     "</select>";
+  const headerActions = !page
+    ? btn(
+        icon(ChartNoAxesCombined, 16) +
+          (chartsVisible() ? "收起图表" : "展开图表") +
+          icon(chartsVisible() ? ChevronUp : ChevronDown, 14),
+        "charts",
+        "chartToggle",
+      )
+    : page === 1
+      ? demandTab === "customers"
+        ? act("customerInfo", "new", "primary", "新增客户信息", Plus)
+        : demandTab === "mappings"
+          ? act("partMapping", "new", "primary", "新增件号映射", Plus)
+          : demandTab === "revisions"
+            ? ""
+            : act("order", "", "primary", "新增需求", Plus)
+      : page === 2
+        ? allow("batch")
+          ? btn("从订单分批", "focus:1", "primary", Plus)
+          : ""
+        : page === 3
+          ? act("plan", "", "primary", "新增计划", Plus)
+          : page === 5
+            ? act("importStock", "", "primary", "导入库存", Upload) +
+              act("item", "", "", "新增物料", Plus)
+            : page === 6
+              ? btn("扫码作业", "whScan", "primary", ScanLine) +
+                act("whPickCreate", "", "", "下发领料单", ClipboardList) +
+                act("whOutbound", "", "", "登记出库", ArrowUpRight) +
+                act("whInbound", "", "", "入库上架", Plus) +
+                act("whLocation", "", "", "新增库位", MapPin)
+              : "";
   $("article").innerHTML =
     '<div class="between title"><div><h1>' +
-    ["运营工作台", ...pages.slice(1)][page] +
+    esc(meta.title) +
     "</h1><p>" +
-    [
-      "今日应到 " +
-        batches.filter((b) => b.when.startsWith(day()) && b.received < b.qty)
-          .length +
-        " 批，另有 " +
-        batches.filter((b) => b.late && !b.when.startsWith(day())).length +
-        " 批往期交付逾期",
-      "仅支持人工录入（来源：SRM / 邮件）；当月正式订单可分解至交付计划，未来 3 月预测按时间轴滚动对比",
-      "按主机厂要求到货时间排序 · 北京时间",
-      "按项目名称、产品、数量和开工日排产，自动联动产品 BOM 数据库与物料齐套",
-      "按单层 BOM 汇总，按同仓剩余库存计算齐套数量",
-      "同仓台账数量直接参与交付分配和生产齐套计算",
-      "库位档案、货位库存、扫码快速出入库，并与库存管理台账实时联动",
-      "按交付、生产、库存和订单逐项核查",
-      "记录各岗位提交的业务变更",
-      "统一 BOM 数据库（不再区分包装与生产用料）· 分母 > 1 按整箱向上取整（⌈数量 ÷ 分母⌉ × 分子）",
-    ][page] +
+    esc(meta.desc) +
     '</p></div><div class="row">' +
-    (!page
-      ? btn(
-          icon(ChartNoAxesCombined, 16) +
-            (chartsVisible() ? "收起图表" : "展开图表") +
-            icon(chartsVisible() ? ChevronUp : ChevronDown, 14),
-          "charts",
-          "chartToggle",
-        )
-      : "") +
     (page === 5 || page === 6 ? warehousePicker() : "") +
-    (page === 1
-      ? btn("版本记录", "revisions", "", History) +
-        btn("客户信息", "customers", "", Building2) +
-        btn("件号映射", "mappings", "", Boxes) +
-        act("order", "", "primary", "新增需求", Plus)
-      : page === 3
-        ? planView === "bom"
-          ? btn("返回生产计划", "planView:plans", "", ChevronLeft)
-          : btn("BOM 数据库", "planView:bom", "", Boxes) +
-            act("plan", "", "primary", "新增计划", Plus)
-        : page === 5
-          ? act("importStock", "", "primary", "导入库存", Upload) +
-            act("item", "", "", "新增物料", Plus)
-          : page === 6
-            ? btn("扫码作业", "whScan", "primary", ScanLine) +
-              act("whPickCreate", "", "", "下发领料单", ClipboardList) +
-              act("whOutbound", "", "", "登记出库", ArrowUpRight) +
-              act("whInbound", "", "", "入库上架", Plus) +
-              act("whLocation", "", "", "新增库位", MapPin)
-            : page === 2
-              ? allow("batch")
-                ? btn("从订单分批", "focus:1", "primary", Plus)
-                : ""
-              : "") +
-    '</div></div>' + renderReturnBar() + '<div id="body"></div>';
+    headerActions +
+    "</div></div>" +
+    renderReturnBar() +
+    '<div id="body"></div>';
   if (activeStickyCleanup) {
     activeStickyCleanup();
     activeStickyCleanup = null;
   }
   if ((page === 3 && planView === "bom") || page === 9) {
+    if (page === 3 && planView === "bom") {
+      page = 9;
+      planView = "plans";
+      bomTab = "bom";
+      collapsedNav.delete(9);
+      syncNavActive();
+    }
     const focusKey = window.__pendingBomKey || "";
-    const focusTab = window.__pendingBomTab || (page === 9 ? "calc" : "bom");
+    const focusTab = window.__pendingBomTab || "";
     window.__pendingBomKey = "";
     window.__pendingBomTab = "";
-    return mountProductBom($("#body"), {
+    if (focusTab === "where" || focusTab === "flat" || focusTab === "bom" || focusTab === "calc") {
+      bomTab = focusTab;
+      syncNavActive();
+    }
+    const initTab = bomTab === "where" ? "flat" : bomTab;
+    const initSub = bomTab === "where" ? "where" : "flat";
+    activeBomCtrl = mountProductBom($("#body"), {
       esc,
       opt,
       btn,
@@ -1267,34 +1718,40 @@ function render() {
         key,
         canPick: allow("whPickCreate"),
       }),
-      initialTab: focusTab,
+      initialTab: initTab,
+      initialSubView: initSub,
       initialProductKey: focusKey,
-      hideBack: page === 3,
-      onBack:
-        page === 3
-          ? () => {
-              planView = "plans";
-              render();
-            }
-          : null,
+      hideBack: true,
+      hideTabs: true,
       onOpenPick: () => {
         returnContext = {
           targetPage: 6,
           label: "BOM 与配料",
-          detail: "配料计算",
+          detail: "用料计算",
           restore: () => {
-            window.__pendingBomTab = "calc";
+            bomTab = "calc";
             go(9);
           },
         };
         whTab = "picks";
         go(6);
       },
+      onNavigate: (tab, subView) => {
+        const next = tab === "flat" && subView === "where" ? "where" : tab;
+        if (bomTab !== next) {
+          bomTab = next;
+          syncNavActive();
+        }
+      },
       onChange: (rows) => {
         productBomRows = rows;
+        calculate();
+        syncNavActive();
       },
     });
+    return;
   }
+  activeBomCtrl = null;
   if (page === 5) {
     renderInventoryPage($("#body"));
     if ($("#site"))
@@ -1307,7 +1764,17 @@ function render() {
     return;
   }
   $("#body").innerHTML =
-    page === 0 ? home() : page === 7 ? riskList() : listing(page);
+    page === 0
+      ? home()
+      : page === 7
+        ? riskList()
+        : page === 1 && demandTab === "customers"
+          ? renderCustomersPage()
+          : page === 1 && demandTab === "mappings"
+            ? renderMappingsPage()
+            : page === 1 && demandTab === "revisions"
+              ? renderRevisionsPage()
+              : listing(page);
   for (const button of document.querySelectorAll(".tabs button,.switch button"))
     button.setAttribute("aria-pressed", button.classList.contains("selected"));
   $(".chartToggle")?.setAttribute("aria-expanded", chartsVisible());
@@ -1368,14 +1835,18 @@ function search() {
   const selector =
     page === 1 && !demandTab && demandView === "board"
       ? "article [data-filter-item]"
-      : "article .table tbody tr";
+      : page === 1 && demandTab === "revisions"
+        ? "article .risk"
+        : "article .table tbody tr";
   for (const el of document.querySelectorAll(selector)) {
     const haystack = (el.dataset.search || el.textContent).toLowerCase();
     el.hidden = !haystack.includes(q.trim().toLowerCase());
     if (!el.hidden) count++;
   }
-  $("#count").textContent = "共 " + count + " 项";
-  $("#noResults").hidden = count > 0;
+  const countEl = $("#count");
+  if (countEl) countEl.textContent = "共 " + count + " 项";
+  const emptyEl = $("#noResults");
+  if (emptyEl) emptyEl.hidden = count > 0;
 }
 function lookup() {
   const buildRecords = () => {
@@ -1626,7 +2097,6 @@ function riskBreakdown() {
  ${late.length ? btn(icon(Clock3, 17) + late.length + " 批收货逾期，优先跟进" + icon(ArrowRight, 16), "riskGroup:late", "urgent") : '<div class="clear">当前无逾期交付</div>'}</section>`;
 }
 function riskList() {
-  const tabs = [["", "全部"], ["late", "收货逾期"], ...groups];
   const selected = risks.filter(
     (r) =>
       !filter ||
@@ -1635,13 +2105,7 @@ function riskList() {
         : r.a.startsWith(filter + ":")),
   );
   return (
-    '<section class="tone-card box"><div class="tabs">' +
-    tabs
-      .map(([key, label]) =>
-        btn(label, "riskGroup:" + key, filter === key ? "selected" : ""),
-      )
-      .join("") +
-    "</div>" +
+    '<section class="tone-card box">' +
     (selected
       .map((r) =>
         btn(
@@ -2429,10 +2893,14 @@ function listing(p, short = false) {
         "production:" + m.p.id,
         esc(m.p.id),
         esc(m.sku),
-        esc(m.material.name),
+        esc(m.material?.name || m.name || m.sku) +
+          (m.isBox ? " <small>整箱取整</small>" : "") +
+          (!m.material
+            ? ' <small class="inv-delta-neg">待建档</small>'
+            : ""),
         esc(m.p.site),
-        m.material.lead + " 天",
-        fmt(m.need),
+        m.material ? m.material.lead + " 天" : "—",
+        fmt(m.need) + (m.unit ? " " + esc(m.unit) : ""),
         fmt(m.held),
         tag(fmt(m.gap), m.gap ? "red" : "green"),
       ]);
@@ -2472,15 +2940,16 @@ function listing(p, short = false) {
       esc(l.note),
     ]);
   }
+  const subTitle = currentSubMeta().label || pages[p];
   return (
-    (p === 1 && !short ? demandVisualHeader() : "") +
+    (p === 1 && !short && !demandTab ? demandVisualHeader() : "") +
     (p === 2 && !short ? monthlyDelivery() + deliveryGuide() : "") +
     (p === 5 ? inventoryStatus() : "") +
     (p === 6 ? warehouseStatus({ s, site, fmt }) : "") +
     '<section class="tone-card box table"><div class="between bar"><h2>' +
     (short
       ? "交付跟进"
-      : pages[p] + ' <small id="count" aria-live="polite"></small>') +
+      : esc(subTitle) + ' <small id="count" aria-live="polite"></small>') +
     "</h2>" +
     (short
       ? btn("查看全部 " + icon(ArrowRight, 15), "go:2", "flat")
@@ -2502,13 +2971,6 @@ function listing(p, short = false) {
         (p === 6
           ? btn("打印库位标签", "whLabel:all", "", Printer) +
             act("whMove", "", "", "库位移动")
-          : "") +
-        (focusLabel && (p !== 1 || !demandTab)
-          ? btn(
-              focusLabel + (filter ? icon(X, 14) : ""),
-              "toggle",
-              filter ? "mini selected" : "mini",
-            )
           : "") +
         (p === 1
           ? '<select class="tone-input" id="demandProject" aria-label="项目名称">' +
@@ -2545,66 +3007,6 @@ function listing(p, short = false) {
         esc(q) +
         '"></div>') +
     "</div>" +
-    (p === 6
-      ? '<div class="tabs">' +
-        [
-          [
-            "",
-            "库位库存",
-            (s.whStocks || []).filter((w) => (!site || w.site === site) && w.qty > 0).length,
-          ],
-          [
-            "picks",
-            "领料任务",
-            (s.whPickTasks || []).filter(
-              (t) =>
-                (!site || t.site === site) &&
-                t.status !== "已完成" &&
-                t.status !== "已取消",
-            ).length,
-          ],
-          [
-            "locations",
-            "库位档案",
-            (s.whLocations || []).filter((l) => !site || l.site === site).length,
-          ],
-          [
-            "docs",
-            "出入库流水",
-            (s.whDocs || []).filter((doc) => !site || doc.site === site).length,
-          ],
-        ]
-          .map(([k, label, count]) =>
-            btn(
-              label + " <b>" + count + "</b>",
-              "whTab:" + k,
-              whTab === k ? "selected" : "",
-            ),
-          )
-          .join("") +
-        "</div>"
-      : "") +
-    (p === 1 && !short
-      ? '<div class="tabs">' +
-        [
-          ["", "全部需求", orders.length],
-          ["net", "净需求与冲抵", null],
-          [
-            "conflict",
-            "待确认冲突",
-            orders.filter((o) => o.pendingChange).length,
-          ],
-        ]
-          .map(([k, label, count]) =>
-            btn(
-              label + (count !== null ? " <b>" + count + "</b>" : ""),
-              "demandTab:" + k,
-              demandTab === k ? "selected" : "",
-            ),
-          )
-          .join("") +
-        "</div>"
-      : "") +
     (short
       ? '<div class="tabs">' +
         queues
@@ -3455,7 +3857,12 @@ function command(type, id) {
               );
               if (pm?.site) mappedSite = pm.site;
               else {
-                const it = s.items.find((i) => i.sku === chosen.sku);
+                const skuU = String(chosen.sku || "").toUpperCase();
+                const it =
+                  s.items.find((i) => i.sku === chosen.sku) ||
+                  s.items.find(
+                    (i) => String(i.sku || "").toUpperCase() === skuU,
+                  );
                 if (it?.site) mappedSite = it.site;
               }
             }
@@ -3476,12 +3883,21 @@ function command(type, id) {
         const updateHint = () => {
           const chosen = catalog.byKey.get(prodEl?.value);
           if (!hintEl || !chosen) return;
+          const skuU = String(chosen.sku || "").toUpperCase();
           const siteLabel =
             chosen.site ||
-            (s.items.find((i) => i.sku === chosen.sku)?.site ?? "");
+            (
+              s.items.find((i) => i.sku === chosen.sku) ||
+              s.items.find((i) => String(i.sku || "").toUpperCase() === skuU)
+            )?.site ||
+            "";
           const linked =
             siteLabel &&
-            s.items.some((i) => i.site === siteLabel && i.sku === chosen.sku);
+            s.items.some(
+              (i) =>
+                i.site === siteLabel &&
+                String(i.sku || "").toUpperCase() === skuU,
+            );
           const partsText = chosen.bom.length
             ? `已配置 ${chosen.bom.length} 项子件 BOM`
             : "待补充子件 BOM";
@@ -3882,12 +4298,23 @@ function command(type, id) {
             ["当前可做", p.unlinked ? "待关联仓库" : p.ready],
           ) +
           (p.parts
-            .map((m) =>
-              btn(
-                esc(m.sku) + " · 需 " + m.need + " · 缺 " + m.gap,
-                "stock:" + s.items.indexOf(m.material),
-              ),
-            )
+            .map((m) => {
+              const unitText = m.unit ? " " + esc(m.unit) : "";
+              const label =
+                esc(m.sku) +
+                (m.name && m.name !== m.sku ? " · " + esc(m.name) : "") +
+                " · 需 " +
+                fmt(m.need) +
+                unitText +
+                " · 缺 " +
+                fmt(m.gap) +
+                (m.ruleLabel ? "（" + esc(m.ruleLabel) + "）" : "");
+              return m.material
+                ? btn(label, "stock:" + s.items.indexOf(m.material))
+                : '<div class="notice">' +
+                    label +
+                    " · 库存台账待建档</div>";
+            })
             .join("") ||
             (p.item ? notice("暂无 BOM，请由技术人员维护。") : "")) +
           (p.item
@@ -4812,6 +5239,7 @@ function renderInventoryPage(root) {
       invState.chip = chipBtn.dataset.invChip;
       invState.page = 1;
       patch();
+      syncNavActive();
       return;
     }
     if (e.target.closest("[data-inv-reset]")) {
@@ -4820,6 +5248,7 @@ function renderInventoryPage(root) {
       invState.page = 1;
       searchInput.value = "";
       patch();
+      syncNavActive();
       return;
     }
     const sortBtn = e.target.closest("[data-inv-sort]");
@@ -5029,6 +5458,128 @@ function stockImport() {
     "预览差异",
   );
 }
+function renderRevisionsPage() {
+  const list = s.demandRevisions || [];
+  return (
+    '<section class="tone-card box table"><div class="between bar"><h2>版本记录 <small id="count" aria-live="polite"></small></h2>' +
+    '<div class="row"><input class="tone-input" id="search" type="search" aria-label="搜索版本记录" placeholder="搜索版本号 / 说明 / 提交人" value="' +
+    esc(q) +
+    '"></div></div>' +
+    (list.length
+      ? list
+          .map((r) =>
+            btn(
+              badge(History, r.state === "待确认" ? "orange" : "blue", 18) +
+                "<span><b>" +
+                esc(r.id + " · " + r.ref) +
+                "</b><small>" +
+                beijing(r.time) +
+                " · " +
+                esc(r.source + " · " + r.user + " · " + r.state) +
+                "</small></span>" +
+                icon(ChevronRight, 16),
+              "diff:" + r.id,
+              "risk",
+            ),
+          )
+          .join("") +
+        '<div id="noResults" class="empty" hidden>暂无匹配的版本记录</div>'
+      : '<div class="empty">暂无需求版本记录</div>') +
+    "</section>"
+  );
+}
+function renderCustomersPage() {
+  const list = s.customerInfos || [];
+  return (
+    '<section class="tone-card box table"><div class="between bar"><h2>客户信息 <small id="count" aria-live="polite"></small></h2>' +
+    '<div class="row"><input class="tone-input" id="search" type="search" aria-label="搜索客户信息" placeholder="搜索客户 / 项目 / 基地 / 件号" value="' +
+    esc(q) +
+    '"></div></div>' +
+    (!allow("customerInfo")
+      ? '<div style="margin-bottom:12px">' +
+        notice("仅交付计划或管理员可维护客户信息档案。") +
+        "</div>"
+      : "") +
+    (list.length
+      ? '<div class="scroll"><table><thead><tr><th>客户名称 / 项目</th><th>客户基地</th><th>客户件号</th><th>默认收货点</th><th>默认来源</th><th>操作</th></tr></thead><tbody>' +
+        list
+          .map(
+            (c) =>
+              "<tr><td>" +
+              esc(c.customer) +
+              (c.project ? "<small>" + esc(c.project) + "</small>" : "") +
+              "</td><td>" +
+              esc(c.customerSite || "—") +
+              "</td><td>" +
+              esc(c.part) +
+              "</td><td>" +
+              esc(c.dest || "—") +
+              "</td><td>" +
+              tag(esc(c.defaultSource || demandSources[0]), "blue") +
+              '</td><td><div class="actions">' +
+              (allow("customerInfo")
+                ? btn("编辑", "customerInfo:" + c.id, "flat") +
+                  btn("删除", "removeCustomerInfo:" + c.id, "flat")
+                : "—") +
+              "</div></td></tr>",
+          )
+          .join("") +
+        '</tbody></table></div><div id="noResults" class="empty" hidden>暂无匹配的客户信息</div>'
+      : '<div class="empty">暂未维护客户信息' +
+        (allow("customerInfo")
+          ? btn("立即新增客户信息", "customerInfo:new", "flat")
+          : "") +
+        "</div>") +
+    "</section>"
+  );
+}
+function renderMappingsPage() {
+  const list = s.partMappings || [];
+  return (
+    '<section class="tone-card box table"><div class="between bar"><h2>件号映射 <small id="count" aria-live="polite"></small></h2>' +
+    '<div class="row"><input class="tone-input" id="search" type="search" aria-label="搜索件号映射" placeholder="搜索客户 / 件号 / 内部编码 / 仓库" value="' +
+    esc(q) +
+    '"></div></div>' +
+    (!allow("partMapping")
+      ? '<div style="margin-bottom:12px">' +
+        notice("仅技术人员或管理员可维护映射，交付计划可在分批时选用。") +
+        "</div>"
+      : "") +
+    (list.length
+      ? '<div class="scroll"><table><thead><tr><th>客户 / 件号</th><th>内部仓库与编码</th><th>方案 / 状态</th><th>操作</th></tr></thead><tbody>' +
+        list
+          .map(
+            (m) =>
+              "<tr><td>" +
+              esc(m.customer + " · " + m.part) +
+              (m.customerSite
+                ? "<small>" + esc(m.customerSite) + "</small>"
+                : "") +
+              "</td><td>" +
+              esc(m.site + " / " + m.sku) +
+              "</td><td>" +
+              esc(m.scheme) +
+              "<small>" +
+              (m.canDeliver ? "可交付" : "停交付") +
+              " · " +
+              (m.canProduce ? "可生产" : "仅消耗") +
+              '</small></td><td><div class="actions">' +
+              (allow("partMapping")
+                ? btn("编辑", "partMapping:" + m.id, "flat") +
+                  btn("删除", "removeMapping:" + m.id, "flat")
+                : "—") +
+              "</div></td></tr>",
+          )
+          .join("") +
+        '</tbody></table></div><div id="noResults" class="empty" hidden>暂无匹配的件号映射</div>'
+      : '<div class="empty">暂未配置客户件号映射' +
+        (allow("partMapping")
+          ? btn("立即新增件号映射", "partMapping:new", "flat")
+          : "") +
+        "</div>") +
+    "</section>"
+  );
+}
 function openRevisions() {
   const list = s.demandRevisions || [];
   show(
@@ -5182,8 +5733,13 @@ document.addEventListener("click", (e) => {
   const el = e.target.closest("[data-a]"),
     aside = $("aside");
   if (aside.classList.contains("open") && aside.offsetWidth) {
-    aside.classList.remove("open");
-    if (!aside.contains(e.target)) return;
+    if (!aside.contains(e.target)) {
+      aside.classList.remove("open");
+      return;
+    }
+    if (!el?.dataset.a?.startsWith("navToggle:")) {
+      aside.classList.remove("open");
+    }
   }
   if (!el || busy) return;
   const [t, ...rest] = el.dataset.a.split(":"),
@@ -5283,6 +5839,7 @@ document.addEventListener("click", (e) => {
     case "day":
       periodDay = id;
       page = 2;
+      collapsedNav.delete(2);
       periodMode = "日";
       filter = q = "";
       render();
@@ -5308,11 +5865,112 @@ document.addEventListener("click", (e) => {
       if (modal.open) modal.close();
       window.__pendingBomKey = decodeURIComponent(id);
       window.__pendingBomTab = "bom";
+      bomTab = "bom";
       go(9);
+      break;
+    }
+    case "navToggle": {
+      const target = +id;
+      if (isNavExpanded(target)) {
+        collapsedNav.add(target);
+        expandedNav.delete(target);
+      } else {
+        collapsedNav.delete(target);
+        expandedNav.add(target);
+      }
+      renderSidebarNav();
+      break;
+    }
+    case "navSub": {
+      const sep = id.indexOf(":");
+      const mod = sep >= 0 ? id.slice(0, sep) : id;
+      const sub = sep >= 0 ? id.slice(sep + 1) : "";
+      if (modal.open) modal.close();
+      q = "";
+      if (mod === "demand") {
+        if (page !== 1) activeBomCtrl = null;
+        page = 1;
+        collapsedNav.delete(1);
+        demandTab = sub;
+        if (!sub) {
+          filter = "";
+        }
+        render();
+        window.scrollTo(0, 0);
+      } else if (mod === "delivery") {
+        if (page !== 2) activeBomCtrl = null;
+        page = 2;
+        collapsedNav.delete(2);
+        filter = sub;
+        periodMode = "";
+        render();
+        window.scrollTo(0, 0);
+      } else if (mod === "plan") {
+        if (page !== 3) activeBomCtrl = null;
+        page = 3;
+        collapsedNav.delete(3);
+        planView = "plans";
+        filter = sub;
+        render();
+        window.scrollTo(0, 0);
+      } else if (mod === "kitting") {
+        if (page !== 4) activeBomCtrl = null;
+        page = 4;
+        collapsedNav.delete(4);
+        filter = sub;
+        render();
+        window.scrollTo(0, 0);
+      } else if (mod === "inv") {
+        if (page !== 5) activeBomCtrl = null;
+        page = 5;
+        collapsedNav.delete(5);
+        invState.chip = sub || "all";
+        invState.page = 1;
+        render();
+        window.scrollTo(0, 0);
+      } else if (mod === "wh") {
+        if (page !== 6) activeBomCtrl = null;
+        page = 6;
+        collapsedNav.delete(6);
+        whTab = sub;
+        render();
+        window.scrollTo(0, 0);
+      } else if (mod === "bom") {
+        const nextBom = ["calc", "bom", "flat", "where"].includes(sub)
+          ? sub
+          : "calc";
+        collapsedNav.delete(9);
+        if (page === 9 && activeBomCtrl?.isAlive?.()) {
+          bomTab = nextBom;
+          const targetTab = nextBom === "where" ? "flat" : nextBom;
+          const targetSub = nextBom === "where" ? "where" : "flat";
+          activeBomCtrl.setView(targetTab, targetSub);
+          syncNavActive();
+          const descEl = $("article .title p");
+          if (descEl) descEl.textContent = currentSubMeta().desc;
+        } else {
+          bomTab = nextBom;
+          page = 9;
+          render();
+          window.scrollTo(0, 0);
+        }
+      } else if (mod === "risk") {
+        if (page !== 7) activeBomCtrl = null;
+        page = 7;
+        collapsedNav.delete(7);
+        filter = sub;
+        render();
+        window.scrollTo(0, 0);
+      }
       break;
     }
     case "go":
       if (id === "0") queue = "";
+      if (id === "5") {
+        invState.chip = "all";
+        invState.page = 1;
+      }
+      if (id === "6") whTab = "";
       go(id);
       break;
     case "reload":
@@ -5360,6 +6018,8 @@ document.addEventListener("click", (e) => {
       );
       break;
     case "demandTab":
+      page = 1;
+      collapsedNav.delete(1);
       demandTab = id;
       render();
       break;
@@ -5369,12 +6029,20 @@ document.addEventListener("click", (e) => {
       break;
     case "planView":
       if (modal.open) modal.close();
-      page = 3;
-      planView = id === "bom" ? "bom" : "plans";
-      render();
+      if (id === "bom") {
+        bomTab = "bom";
+        planView = "plans";
+        go(9);
+      } else {
+        page = 3;
+        collapsedNav.delete(3);
+        planView = "plans";
+        render();
+      }
       break;
     case "demandMonth":
       page = 1;
+      collapsedNav.delete(1);
       demandTab = "";
       demandKind = id === monthKey(0) ? kinds[0] : kinds[1];
       filter = "";
@@ -5384,6 +6052,7 @@ document.addEventListener("click", (e) => {
       break;
     case "demandFocus":
       page = 1;
+      collapsedNav.delete(1);
       demandTab = "";
       periodMode = "";
       if (id === "order") {
@@ -5399,13 +6068,25 @@ document.addEventListener("click", (e) => {
       render();
       break;
     case "revisions":
-      openRevisions();
+      if (modal.open) modal.close();
+      page = 1;
+      collapsedNav.delete(1);
+      demandTab = "revisions";
+      q = "";
+      render();
+      window.scrollTo(0, 0);
       break;
     case "diff":
       openRevisionDiff(id);
       break;
     case "customers":
-      openCustomers();
+      if (modal.open) modal.close();
+      page = 1;
+      collapsedNav.delete(1);
+      demandTab = "customers";
+      q = "";
+      render();
+      window.scrollTo(0, 0);
       break;
     case "removeCustomerInfo":
       show(
@@ -5420,7 +6101,13 @@ document.addEventListener("click", (e) => {
       );
       break;
     case "mappings":
-      openMappings();
+      if (modal.open) modal.close();
+      page = 1;
+      collapsedNav.delete(1);
+      demandTab = "mappings";
+      q = "";
+      render();
+      window.scrollTo(0, 0);
       break;
     case "removeMapping":
       show(

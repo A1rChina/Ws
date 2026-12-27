@@ -129,13 +129,30 @@ export class Ledger extends DurableObject {
         : blank();
     return { s, empty: !chunks.length };
   }
-  load(user, a) {
+  load(user, a, bomRows = null) {
     const { s, empty } = this.readLedger();
     if (a) {
       if (a.version !== s.version)
         return reply({ error: "数据已更新，请刷新后重新操作" }, 409);
+      let resolvedBom = bomRows;
+      if (
+        !resolvedBom &&
+        this.env.DEMO === "yes" &&
+        (a.type === "finish" || a.type === "whPickCreate")
+      ) {
+        try {
+          resolvedBom = handleDemoProductBomSql(
+            this.sql,
+            "list",
+            {},
+            user,
+          ).rows;
+        } catch {
+          resolvedBom = null;
+        }
+      }
       try {
-        apply(s, a, user);
+        apply(s, a, user, { bomRows: resolvedBom });
       } catch (e) {
         return reply({ error: e.message }, 400);
       }
@@ -365,8 +382,21 @@ export default {
         return reply({ error: e.message || "请求无效" }, e.status || 400);
       }
     }
+    let bomRows = null;
+    if (
+      env.DEMO !== "yes" &&
+      env.DB &&
+      a &&
+      (a.type === "finish" || a.type === "whPickCreate")
+    ) {
+      try {
+        bomRows = (await listProductBomD1(env.DB)).rows;
+      } catch {
+        bomRows = null;
+      }
+    }
     return env.STORE.getByName(
       env.DEMO === "yes" ? "demo-v2" : "company-v2",
-    ).load(user, a);
+    ).load(user, a, bomRows);
   },
 };

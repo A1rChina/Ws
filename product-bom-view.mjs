@@ -30,6 +30,13 @@ function ruleTextHtml(row) {
   if (rule.mode === "zero") {
     return `<div class="pbom-rule-text"><span>${tag("待补用量", "orange")}</span><small>0 / ${fmtNum(row.denominator)}</small></div>`;
   }
+  if (row.denominator > 1) {
+    return (
+      `<div class="pbom-rule-text">` +
+      `<span>${tag("按比例折算", "blue")} 每 ${fmtNum(row.denominator)} 件用 ${fmtNum(row.numerator)}${row.unit ? " " + escText(row.unit) : ""}</span>` +
+      `<small>${fmtNum(row.numerator)} / ${fmtNum(row.denominator)}</small></div>`
+    );
+  }
   return (
     `<div class="pbom-rule-text">` +
     `<span>${tag("按件直耗", "blue")} 每件 ${fmtNum(row.numerator)}${row.unit ? " " + escText(row.unit) : ""}</span>` +
@@ -103,11 +110,14 @@ export function mountProductBom(
     sites = [],
     getLedger,
     initialTab = "bom",
+    initialSubView = "flat",
     initialProductKey = "",
     hideBack = false,
+    hideTabs = false,
     onBack,
     onOpenPick,
     onChange,
+    onNavigate,
   },
 ) {
   if (typeof hostTag === "function") tag = hostTag;
@@ -122,7 +132,7 @@ export function mountProductBom(
   // Instance-scoped store (never leaks between page 3 and page 9).
   const store = {
     tab: initialTab === "calc" ? "calc" : initialTab === "flat" ? "flat" : "bom",
-    subView: "flat", // flat | where
+    subView: initialSubView === "where" ? "where" : "flat", // flat | where
     navSearch: "",
     navProject: "",
     collapsedProjects: new Set(),
@@ -408,12 +418,14 @@ export function mountProductBom(
     if (!isAlive()) return;
     destroyCombos();
     shell.innerHTML =
-      '<div class="pack-head pbom-no-print">' +
-      '<div class="tabs pack-tabs" role="tablist" aria-label="BOM 与配料视图">' +
-      `<button type="button" role="tab" data-pbom-tab="bom" class="tone-btn ${store.tab === "bom" ? "selected" : ""}" data-variant="ghost">BOM 浏览器</button>` +
-      `<button type="button" role="tab" data-pbom-tab="flat" class="tone-btn ${store.tab === "flat" ? "selected" : ""}" data-variant="ghost">全表 / 物料反查</button>` +
-      `<button type="button" role="tab" data-pbom-tab="calc" class="tone-btn ${store.tab === "calc" ? "selected" : ""}" data-variant="ghost">用料计算</button>` +
-      "</div>" +
+      `<div class="pack-head pbom-no-print${hideTabs ? " pack-head-meta-only" : ""}">` +
+      (hideTabs
+        ? ""
+        : '<div class="tabs pack-tabs" role="tablist" aria-label="BOM 与配料视图">' +
+          `<button type="button" role="tab" data-pbom-tab="bom" class="tone-btn ${store.tab === "bom" ? "selected" : ""}" data-variant="ghost">BOM 浏览器</button>` +
+          `<button type="button" role="tab" data-pbom-tab="flat" class="tone-btn ${store.tab === "flat" ? "selected" : ""}" data-variant="ghost">全表 / 物料反查</button>` +
+          `<button type="button" role="tab" data-pbom-tab="calc" class="tone-btn ${store.tab === "calc" ? "selected" : ""}" data-variant="ghost">用料计算</button>` +
+          "</div>") +
       '<div class="pack-meta" data-slot="meta"></div>' +
       "</div>" +
       '<div data-slot="panel-bom"></div>' +
@@ -449,7 +461,7 @@ export function mountProductBom(
         : "");
   }
 
-  function patchActiveTab() {
+  function patchActiveTab(notify = true) {
     destroyCombos();
     shell.querySelectorAll("[data-pbom-tab]").forEach((t) => {
       const sel = t.dataset.pbomTab === store.tab;
@@ -467,6 +479,7 @@ export function mountProductBom(
     if (store.tab === "bom") mountBomBrowser(pBom);
     else if (store.tab === "flat") mountFlatAndWhere(pFlat);
     else mountCalcWorkbench(pCalc);
+    if (notify) onNavigate?.(store.tab, store.subView);
   }
 
   /* ================= TAB 1: BOM 浏览器（左树右表） ================= */
@@ -752,15 +765,22 @@ export function mountProductBom(
   /* ================= TAB 2: 全表检索 / 物料反查 ================= */
   function mountFlatAndWhere(container) {
     container.innerHTML =
-      '<div class="between wrap" style="margin-top:14px;margin-bottom:10px">' +
-      '<div class="switch">' +
-      `<button type="button" class="tone-btn ${store.subView === "flat" ? "selected" : ""}" data-variant="ghost" data-pbom-sub="flat">全部明细 (${rows.length})</button>` +
-      `<button type="button" class="tone-btn ${store.subView === "where" ? "selected" : ""}" data-variant="ghost" data-pbom-sub="where">物料反查（Where-Used）</button>` +
-      "</div>" +
-      (canEdit
-        ? '<button type="button" class="tone-btn primary" data-variant="primary" data-pbom-add>＋ 新增 BOM</button>'
-        : "") +
-      "</div>" +
+      (hideTabs
+        ? canEdit
+          ? '<div class="between wrap" style="margin-top:8px;margin-bottom:10px">' +
+            `<span class="muted" style="font-size:12px">${store.subView === "where" ? "按子件物料汇总反查被引产品与项目" : `共 ${rows.length} 条统一 BOM 明细`}</span>` +
+            '<button type="button" class="tone-btn primary" data-variant="primary" data-pbom-add>＋ 新增 BOM</button>' +
+            "</div>"
+          : ""
+        : '<div class="between wrap" style="margin-top:14px;margin-bottom:10px">' +
+          '<div class="switch">' +
+          `<button type="button" class="tone-btn ${store.subView === "flat" ? "selected" : ""}" data-variant="ghost" data-pbom-sub="flat">全部明细 (${rows.length})</button>` +
+          `<button type="button" class="tone-btn ${store.subView === "where" ? "selected" : ""}" data-variant="ghost" data-pbom-sub="where">物料反查（Where-Used）</button>` +
+          "</div>" +
+          (canEdit
+            ? '<button type="button" class="tone-btn primary" data-variant="primary" data-pbom-add>＋ 新增 BOM</button>'
+            : "") +
+          "</div>") +
       '<section class="tone-card table" data-slot="sub-pane"></section>';
 
     if (store.subView === "where") mountWhereUsed(container.querySelector('[data-slot="sub-pane"]'));
@@ -2034,6 +2054,7 @@ export function mountProductBom(
     if (subBtn) {
       store.subView = subBtn.dataset.pbomSub;
       mountFlatAndWhere(shell.querySelector('[data-slot="panel-flat"]'));
+      onNavigate?.(store.tab, store.subView);
       return;
     }
     if (t.closest("[data-pbom-reload]")) {
@@ -2446,4 +2467,14 @@ export function mountProductBom(
   });
 
   reload(false);
+  return {
+    isAlive,
+    setView(tab, subView = "flat") {
+      if (!isAlive()) return false;
+      store.tab = tab === "calc" ? "calc" : tab === "flat" ? "flat" : "bom";
+      if (subView === "where" || subView === "flat") store.subView = subView;
+      if (!loading && !loadError) patchActiveTab(false);
+      return true;
+    },
+  };
 }

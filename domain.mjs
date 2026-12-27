@@ -20,6 +20,12 @@ import {
   findLocationByScan,
   applyWarehouseAction,
 } from "./warehouse.mjs";
+import {
+  buildProductBomCatalog,
+  computeBomLineNeed,
+  productKey,
+  round4,
+} from "./product-bom.mjs";
 export {
   kinds,
   demandSources,
@@ -498,18 +504,118 @@ function date(v) {
   );
   return v;
 }
-export function analyze(s) {
+function findBomForPlan(plan, bomCatalog) {
+  if (!bomCatalog?.products?.length) return null;
+  const proj = String(plan.project || "").trim();
+  const sku = String(plan.sku || "").trim();
+  const cust = String(plan.customerCode || "").trim();
+  if (!sku) return null;
+
+  // 1. Exact project + customer_code + sku
+  if (proj) {
+    const exact = bomCatalog.byKey.get(productKey(proj, sku, cust));
+    if (exact?.bom?.length) return exact.bom;
+  }
+  const projL = proj.toLowerCase();
+  const skuU = sku.toUpperCase();
+  const custU = cust.toUpperCase();
+  const site = String(plan.site || "").trim();
+
+  // 2. Case-insensitive project + customer_code + sku
+  if (proj && cust) {
+    const m = bomCatalog.products.find(
+      (pr) =>
+        pr.bom?.length &&
+        pr.project.toLowerCase() === projL &&
+        pr.sku.toUpperCase() === skuU &&
+        pr.customer_code.toUpperCase() === custU,
+    );
+    if (m) return m.bom;
+  }
+  // 3. Case-insensitive project + sku
+  if (proj) {
+    const matches = bomCatalog.products.filter(
+      (pr) =>
+        pr.bom?.length &&
+        pr.project.toLowerCase() === projL &&
+        pr.sku.toUpperCase() === skuU,
+    );
+    if (matches.length) {
+      const sameSite = site && matches.find((pr) => pr.site === site);
+      return (sameSite || matches[0]).bom;
+    }
+  }
+  // 4. Case-insensitive sku fallback (prefer matching site)
+  const skuMatches = bomCatalog.products.filter(
+    (pr) => pr.bom?.length && pr.sku.toUpperCase() === skuU,
+  );
+  if (skuMatches.length) {
+    const sameSite = site && skuMatches.find((pr) => pr.site === site);
+    return (sameSite || skuMatches[0]).bom;
+  }
+  return null;
+}
+
+function mergeBomLines(rawLines) {
+  const groups = new Map();
+  for (const line of rawLines) {
+    const skuKey = String(line.sku || "").trim().toUpperCase();
+    if (!skuKey) continue;
+    let g = groups.get(skuKey);
+    if (!g) {
+      g = {
+        sku: line.sku,
+        name: line.name || line.sku,
+        unit: line.unit || "",
+        spec: line.spec || "",
+        rate: 0,
+        lines: [],
+      };
+      groups.set(skuKey, g);
+    }
+    const num = Number(line.numerator ?? line.rate) || 0;
+    const rawDen = Number(line.denominator);
+    const den = Number.isFinite(rawDen) && rawDen > 0 ? rawDen : 1;
+    g.rate += num / den;
+    g.lines.push({
+      ...line,
+      numerator: num,
+      denominator: den,
+      component_name: line.component_name || line.name || "",
+    });
+  }
+  return [...groups.values()];
+}
+
+export function analyze(s, bomRows = null) {
   ensureDemandCollections(s);
   ensureWarehouseCollections(s);
   const available = new Map(s.items.map((i) => [key(i.site, i.sku), i.stock]));
   const items = new Map(s.items.map((i) => [key(i.site, i.sku), i]));
+  const itemsCI = new Map(
+    s.items.map((i) => [key(i.site, String(i.sku || "").toUpperCase()), i]),
+  );
+  const getItem = (site, sku) => {
+    if (!site || !sku) return null;
+    return (
+      items.get(key(site, sku)) ||
+      itemsCI.get(key(site, String(sku).toUpperCase())) ||
+      null
+    );
+  };
   const allocate = (site, sku, qty) => {
-    const k = key(site, sku),
+    const matched = getItem(site, sku);
+    if (!matched) return 0;
+    const k = key(matched.site, matched.sku),
       rem = available.get(k) ?? 0,
       amount = Math.max(0, Math.min(rem, qty));
-    available.set(k, rem - amount);
-    return amount;
+    available.set(k, round4(rem - amount));
+    return round4(amount);
   };
+  const bomCatalog =
+    Array.isArray(bomRows) && bomRows.length
+      ? buildProductBomCatalog(bomRows)
+      : null;
   const orders = analyzeDemands(s);
   const orderMap = new Map(orders.map((o) => [o.id, o]));
   // Actual stock only. Incoming production cannot be shipped until posted.
@@ -531,24 +637,74 @@ export function analyze(s) {
         late:
           b.received < b.qty &&
           b.when < new Date(Date.now() + 28800000).toISOString().slice(0, 16),
-        item: items.get(key(b.site, b.sku)),
+        item: getItem(b.site, b.sku),
       };
     });
   const planDate = (p) => p.startDate || p.due || "";
   const plans = [...s.plans]
     .sort((a, b) => planDate(a).localeCompare(planDate(b)))
     .map((p) => {
-      const item =
-        p.site && p.sku ? items.get(key(p.site, p.sku)) || null : null;
+      const item = getItem(p.site, p.sku);
       const left = p.qty - p.done;
-      const bomList = item?.bom || [];
-      let ready = bomList.length ? left : 0;
-      const parts = bomList.map((m) => {
-        const material = items.get(key(p.site, m.sku)),
-          need = m.rate * left,
-          held = allocate(p.site, m.sku, need);
-        ready = Math.min(ready, m.rate > 0 ? Math.floor(held / m.rate) : 0);
-        return { ...m, material, need, held, gap: need - held };
+      const unifiedBom = findBomForPlan(p, bomCatalog);
+      const legacyBom = item?.bom || [];
+      const rawBom = unifiedBom?.length ? unifiedBom : legacyBom;
+      const bomSource = unifiedBom?.length
+        ? "product_bom"
+        : legacyBom.length
+          ? "item"
+          : "";
+      const mergedBom = mergeBomLines(rawBom);
+      let ready = mergedBom.length ? left : 0;
+      const parts = mergedBom.map((g) => {
+        const material = getItem(item?.site || p.site, g.sku);
+        const lineCalcs = g.lines.map((sub) => computeBomLineNeed(sub, left));
+        const need = round4(lineCalcs.reduce((sum, c) => sum + c.need, 0));
+        const held = material
+          ? allocate(material.site, material.sku, need)
+          : 0;
+        const gap = round4(Math.max(0, need - held));
+        const isBox = lineCalcs.some((c) => c.rule === "per_box");
+        const ruleLabel =
+          lineCalcs.length === 1
+            ? lineCalcs[0].ruleLabel
+            : isBox
+              ? "按整箱"
+              : "合并折算";
+        const formula = lineCalcs.map((c) => c.formula).join(" + ");
+        if (!material) {
+          ready = 0;
+        } else if (
+          g.lines.length === 1 &&
+          lineCalcs[0].rule === "per_box" &&
+          g.lines[0].numerator > 0
+        ) {
+          const maxBoxes = Math.floor(
+            (held + 1e-9) / g.lines[0].numerator,
+          );
+          ready = Math.min(ready, maxBoxes * g.lines[0].denominator);
+        } else {
+          ready = Math.min(
+            ready,
+            g.rate > 0 ? Math.floor((held + 1e-9) / g.rate) : left,
+          );
+        }
+        return {
+          sku: material?.sku || g.sku,
+          name: material?.name || g.name || g.sku,
+          unit: g.unit || material?.unit || "",
+          spec: g.spec || "",
+          rate: g.rate,
+          lines: g.lines,
+          isBox,
+          ruleLabel,
+          formula,
+          material: material || null,
+          missingItem: !material,
+          need,
+          held,
+          gap,
+        };
       });
       const startDate = planDate(p);
       return {
@@ -558,6 +714,7 @@ export function analyze(s) {
         productName: p.productName || item?.name || p.sku || "未命名产品",
         item,
         unlinked: !item,
+        bomSource,
         left,
         ready,
         parts,
@@ -647,7 +804,13 @@ export function recordInventory(s, snapshot, source, user) {
   return true;
 }
 
-export function apply(s, a, user = { name: "演示管理员", role: "管理员" }) {
+export function apply(
+  s,
+  a,
+  user = { name: "演示管理员", role: "管理员" },
+  options = {},
+) {
+  const bomRows = options?.bomRows ?? null;
   ensure(can(user.role, a.type), "当前岗位无操作权限");
   const item = (site, sku) => {
     const i = s.items.find((i) => i.site === site && i.sku === sku);
@@ -864,12 +1027,21 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
         "请选择项目名称和产品",
       );
       if (!site && sku) {
-        const matched = s.items.find((i) => i.sku === sku);
+        const skuU = sku.toUpperCase();
+        const matched =
+          s.items.find((i) => i.sku === sku) ||
+          s.items.find((i) => String(i.sku || "").toUpperCase() === skuU);
         if (matched) site = matched.site;
       }
       const matchedItem =
         site && sku
-          ? s.items.find((i) => i.site === site && i.sku === sku) || null
+          ? s.items.find((i) => i.site === site && i.sku === sku) ||
+            s.items.find(
+              (i) =>
+                i.site === site &&
+                String(i.sku || "").toUpperCase() === sku.toUpperCase(),
+            ) ||
+            null
           : null;
       if (!project && !productName)
         ensure(matchedItem, "仓库中没有该编码 " + sku);
@@ -919,11 +1091,20 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
       break;
     }
     case "finish": {
-      const p = analyze(s).plans.find((p) => p.id === a.id);
+      const p = analyze(s, bomRows).plans.find((p) => p.id === a.id);
       ensure(p && p.item, "该计划尚未关联仓库与内部编码，暂不可完工入库");
       ensure(num(a.qty) <= p.ready, "超过齐套可生产数量");
-      for (const m of p.parts) m.material.stock -= m.rate * a.qty;
-      p.item.stock += a.qty;
+      for (const m of p.parts) {
+        ensure(m.material, "仓库中缺少子件档案 " + m.sku);
+        const deduct = round4(
+          (m.lines || [m]).reduce(
+            (sum, sub) => sum + computeBomLineNeed(sub, a.qty).need,
+            0,
+          ),
+        );
+        m.material.stock = round4(Math.max(0, m.material.stock - deduct));
+      }
+      p.item.stock = round4(p.item.stock + a.qty);
       s.plans.find((r) => r.id === a.id).done += a.qty;
       note = word(a.ref);
       break;
@@ -951,7 +1132,12 @@ export function apply(s, a, user = { name: "演示管理员", role: "管理员" 
     case "whPickCreate":
     case "whPickDo":
     case "whPickCancel":
-      note = applyWarehouseAction(s, a, user, { analyze, item, word, num });
+      note = applyWarehouseAction(s, a, user, {
+        analyze: (ledger) => analyze(ledger, bomRows),
+        item,
+        word,
+        num,
+      });
       break;
     default:
       throw Error("未知操作");
