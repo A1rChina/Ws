@@ -1,3 +1,4 @@
+import { initPackMaterials, readPackMaterials, writePackMaterials } from "./pack-materials-db.mjs";
 import { DurableObject } from "cloudflare:workers";
 import { enabled, pull } from "./kingdee.mjs";
 import { recordInventory, blank, sample, apply, can } from "./domain.mjs";
@@ -114,6 +115,7 @@ export class Ledger extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    ctx.storage.transactionSync(() => initPackMaterials(this.sql));
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY, content TEXT)",
     );
@@ -131,6 +133,8 @@ export class Ledger extends DurableObject {
   }
   load(user, a, bomRows = null) {
     const { s, empty } = this.readLedger();
+    const original = readPackMaterials(this.sql);
+    s.packMaterials = original;
     if (a) {
       if (a.version !== s.version)
         return reply({ error: "数据已更新，请刷新后重新操作" }, 409);
@@ -157,7 +161,12 @@ export class Ledger extends DurableObject {
         return reply({ error: e.message }, 400);
       }
     }
-    if (a || empty) this.save(s);
+    if (a || empty) {
+      const changes = a?.type === "packMaterial"
+        ? s.packMaterials.filter((row, i) => row !== original[i])
+        : [];
+      this.save(s, changes);
+    }
     return reply({
       ...s,
       user,
@@ -204,9 +213,10 @@ export class Ledger extends DurableObject {
     s.lastPull = { time: Date.now(), error };
     this.save(s);
   }
-  save(ledger) {
-    const { packaging: _legacyPackaging, ...clean } = ledger;
+  save(ledger, changes = []) {
+    const { packMaterials: _catalog, packaging: _legacyPackaging, ...clean } = ledger;
     this.ctx.storage.transactionSync(() => {
+      writePackMaterials(this.sql, changes);
       this.sql.exec("DELETE FROM ledger");
       const raw = JSON.stringify(clean);
       for (let i = 0; i < raw.length;) {

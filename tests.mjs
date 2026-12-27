@@ -430,6 +430,7 @@ test("D1 登录、动态权限、会话撤销和过期", async (t) => {
           bindings: { USERS: JSON.stringify([old]) },
           modules: [
             "worker.mjs",
+            "pack-materials-db.mjs",
             "domain.mjs",
             "demand.mjs",
             "warehouse.mjs",
@@ -1876,6 +1877,7 @@ test("重复包装仅告警并阻止受影响产品计算，不阻断整页加�
 import {
   buildProductBomCatalog,
   calculatePackagingForPlans,
+  packagingByProduct,
   calculateUnifiedBom,
   computeBomLineNeed,
   isCartonMaterial,
@@ -2173,6 +2175,7 @@ test("D1 统一 product_bom 迁移与 /api/product-bom 增删改查（支持重�
           bindings: { USERS: "[]" },
           modules: [
             "worker.mjs",
+            "pack-materials-db.mjs",
             "domain.mjs",
             "demand.mjs",
             "warehouse.mjs",
@@ -2238,6 +2241,31 @@ test("D1 统一 product_bom 迁移与 /api/product-bom 增删改查（支持重�
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
+
+  const empty = await (await req("/api","GET",techToken)).json();
+  assert.deepEqual(empty.packMaterials, []);
+  const codes = ["TEST-PAD","TEST-SHEET"];
+  for (const [index, code] of codes.entries()) {
+    const create = {type:"packMaterial", op:"create", code, name:"测试包材", version:empty.version + index};
+    assert.equal((await req("/api","POST",techToken,create)).status,200);
+  }
+  const initial = await (await req("/api","GET",techToken)).json();
+  assert.equal(initial.packMaterials.length, codes.length);
+  assert.ok(initial.packMaterials.every(r => r.active && r.site === "包材库"));
+  const change = {type:"packMaterial",op:"status",codes,active:false,version:initial.version};
+  assert.equal((await req("/api","POST",planToken,change)).status,400);
+  assert.equal((await req("/api","POST",techToken,change)).status,200);
+  assert.equal((await req("/api","POST",techToken,change)).status,409);
+  const updated = await (await req("/api","GET",techToken)).json();
+  assert.deepEqual(updated.packMaterials.filter(r=>!r.active).map(r=>r.code),codes);
+  const create = {type:"packMaterial",op:"create",code:"MAT-01",name:"垫板",version:updated.version};
+  assert.equal((await req("/api","POST",techToken,create)).status,200);
+  assert.equal((await req("/api","POST",techToken,{...create,code:"mat-01",version:++create.version})).status,400);
+  assert.equal((await req("/api","POST",techToken,{...create,op:"edit",name:"新垫板"})).status,200);
+  assert.equal((await req("/api","POST",techToken,{type:"packMaterial",op:"site",codes:[...codes,"MAT-01"],site:"备用库",version:create.version+1})).status,200);
+  const saved = await (await req("/api","GET",planToken)).json();
+  assert.equal(saved.packMaterials.find(r=>r.code==="MAT-01").name,"新垫板");
+  assert.equal(saved.packMaterials.filter(r=>r.site==="备用库").length,3);
 
   // 确认 packaging_bom 已被移除，统一为 product_bom
   const tables = await db
@@ -2320,14 +2348,11 @@ test("D1 统一 product_bom 迁移与 /api/product-bom 增删改查（支持重�
 });
 
 test("包装配料口径筛选、基于生产计划计料与直接发料 / PDA 拣料自动标识已配料", () => {
-  // 1. 口径识别：整箱包材 + 包装辅材 + 分母>1，排除普通生产原料
-  assert.equal(isPackagingMaterial({ component_name: "外箱990×460×280", denominator: 72 }), true);
-  assert.equal(isPackagingMaterial({ component_name: "珍珠棉", denominator: 72 }), true);
-  assert.equal(isPackagingMaterial({ component_name: "封箱胶带", denominator: 1 }), true);
-  assert.equal(isPackagingMaterial({ component_name: "外箱标签", denominator: 1 }), true);
-  assert.equal(isPackagingMaterial({ component_name: "自定义共享辅料", denominator: 50 }), true);
-  assert.equal(isPackagingMaterial({ component_name: "电线（红-原料）", denominator: 1 }), false);
-  assert.equal(isPackagingMaterial({ component_name: "发光模组", denominator: 1 }), false);
+  const materials = ["CTN-1","EPE-1"].map(code => ({code, active:true}));
+  const codes = new Set(["TEST-PAD"]);
+  assert.equal(isPackagingMaterial({component_sku:" test-pad ", component_name:"垫板"}, codes), true);
+  for (const component_name of ["外箱","标签","胶带","自定义共享辅料"])
+    assert.equal(isPackagingMaterial({component_sku:"OTHER",component_name,denominator:72}, codes), false);
 
   const bomRows = [
     { id: 1, seq: 1, project: "X1", sku: "AF-1", product_name: "灯具A", site: "主仓", component_sku: "MD-1", component_name: "发光模组", unit: "Pcs", numerator: 1, denominator: 1 },
@@ -2342,27 +2367,35 @@ test("包装配料口径筛选、基于生产计划计料与直接发料 / PDA �
   const calcRes = calculatePackagingForPlans(catalog, [
     { id: "PP-1", project: "X1", sku: "AF-1", productName: "灯具A", site: "主仓", qty: 120, done: 20, startDate: day(1) },
     { id: "PP-2", project: "X1", sku: "AF-1", productName: "灯具A", site: "主仓", qty: 50, done: 0, startDate: day(2) },
-  ]);
+  ], materials);
   const totMap = new Map(calcRes.totals.map((t) => [t.code, t]));
   assert.equal(totMap.has("MD-1"), false);
   // PP-1 left=100 -> ceil(100/72)=2箱；PP-2 left=50 -> ceil(50/72)=1箱；合计 3 箱
   assert.equal(totMap.get("CTN-1").need, 3);
   assert.equal(totMap.get("CTN-1").ruleKind, "box");
   assert.equal(totMap.get("EPE-1").need, 12); // (2+1)*4
-  // 胶带按比例折算：100/72 + 50/72 = 1.3889 + 0.6944 = 2.0833
-  assert.equal(totMap.get("TAPE-1").need, 2.0833);
-  assert.equal(totMap.get("TAPE-1").ruleKind, "aux");
-  // 标签按件：100*2 + 50*2 = 300
-  assert.equal(totMap.get("LBL-1").need, 300);
+  assert.equal(totMap.has("TAPE-1"), false);
+  assert.equal(totMap.has("LBL-1"), false);
+
+  const carton = totMap.get("CTN-1");
+  const usage = packagingByProduct([
+    ...carton.details,
+    { ...carton.details[0], project: "X2", need: 4 },
+    { ...carton.details[0], sku: "AF-2", product_name: "灯具B", need: 6 },
+  ], catalog);
+  assert.deepEqual(usage.map(u => [u.project, u.name, u.need]), [
+    ["X1", "灯具A", 3], ["X2", "灯具A", 4], ["X1", "灯具B", 6],
+  ]);
 
   // 3. 直接发料 packIssue 扣减台账+库位并标识已配料
   const s1 = blank();
+  s1.packMaterials = materials;
   s1.items.push(
     { site: "主仓", sku: "AF-1", name: "灯具A", stock: 0, lead: 0, bom: [] },
     { site: "主仓", sku: "CTN-1", name: "纸箱", stock: 5, lead: 7, bom: [] },
     { site: "主仓", sku: "EPE-1", name: "珍珠棉", stock: 20, lead: 7, bom: [] },
     { site: "主仓", sku: "TAPE-1", name: "封箱胶带", stock: 10, lead: 7, bom: [] },
-    // 故意不建 LBL-1 档案以验证未建档不阻塞发料
+
   );
   s1.whLocations.push({ id: "LOC-P1", site: "主仓", zone: "包材区", code: "P-01", type: "原料位", capacity: 0, active: true, note: "" });
   s1.whStocks.push(
@@ -2390,7 +2423,7 @@ test("包装配料口径筛选、基于生产计划计料与直接发料 / PDA �
   assert.equal(p1.packedBy, "仓管员");
   assert.equal(s1.items.find((i) => i.sku === "CTN-1").stock, 3);
   assert.equal(s1.items.find((i) => i.sku === "EPE-1").stock, 12);
-  assert.equal(s1.items.find((i) => i.sku === "TAPE-1").stock, 8.6111);
+  assert.equal(s1.items.find((i) => i.sku === "TAPE-1").stock, 10);
   assert.equal(s1.whDocs[0].bizType, "包装发料");
 
   // 4. 库存不足时默认拒绝，勾选 allowShortage 可扣至 0 并标识已配料
@@ -2408,8 +2441,9 @@ test("包装配料口径筛选、基于生产计划计料与直接发料 / PDA �
   assert.equal(s1.items.find((i) => i.sku === "CTN-1").stock, 0);
   assert.equal(analyze(s1, bomRows).plans.find((p) => p.id === "PP-2").packStatus, "已配料");
 
-  // 5. PDA 包装领料单流程：下发 -> 待拣料 -> 取消重置 -> 重新下发 -> 全部拣完(含小数胶带)自动标识已配料
+  // 5. PDA 包装领料单流程：下发 -> 待拣料 -> 取消重置 -> 重新下发 -> 全部拣完自动标识已配料
   const s2 = blank();
+  s2.packMaterials = materials;
   s2.items.push(
     { site: "主仓", sku: "AF-1", name: "灯具A", stock: 0, lead: 0, bom: [] },
     { site: "主仓", sku: "CTN-1", name: "纸箱", stock: 10, lead: 7, bom: [] },
@@ -2446,7 +2480,7 @@ test("包装配料口径筛选、基于生产计划计料与直接发料 / PDA �
   );
   const task = s2.whPickTasks.find((t) => t.id === "PK-PACK-2");
   assert.equal(task.category, "packaging");
-  assert.equal(task.items.length, 4);
+  assert.equal(task.items.length, 2);
   for (let i = 0; i < task.items.length; i++) {
     const line = task.items[i];
     apply(
@@ -2462,7 +2496,8 @@ test("包装配料口径筛选、基于生产计划计料与直接发料 / PDA �
   assert.equal(analyze(s2, bomRows).plans.find((p) => p.id === "PP-A").packStatus, "已配料");
   assert.equal(analyze(s2, bomRows).plans.find((p) => p.id === "PP-B").packStatus, "已配料");
   assert.equal(analyze(s2, bomRows).plans.find((p) => p.id === "PP-A").packedBy, "PDA仓管");
-  assert.equal(s2.items.find((i) => i.sku === "TAPE-1").stock, 7.9167);
+  assert.equal(s2.items.find((i) => i.sku === "TAPE-1").stock, 10);
+  assert.equal(s2.items.find(i => i.sku === "LBL-1").stock, 500);
 });
 
 test("生产计划矩阵快捷修改：拖拽改期、变更数量（不低于已完工）、默认备注与重置待配料", () => {
@@ -2512,3 +2547,146 @@ test("生产计划矩阵快捷修改：拖拽改期、变更数量（不低于�
 
 
 
+
+test("包材库独立于成品仓，停用后不再配料或下发任务", () => {
+  const s = blank();
+  const code = "TEST-PAD";
+  apply(s, { type: "packMaterial", op: "create", code, name: "垫板" });
+  assert.equal(s.packMaterials[0].site, "包材库");
+  s.items.push(
+    { site:"成品仓", sku:code, name:"垫板", stock:100, bom:[] },
+    { site:"包材库", sku:code, name:"垫板", stock:20, bom:[] }
+  );
+  const plan = { id:"TEST", project:"P", sku:"A", site:"成品仓", qty:3, done:0, startDate:day() };
+  s.plans.push(plan);
+  const bomRows = [{project:"P",sku:"A",product_name:"产品",component_sku:code,component_name:"垫板",numerator:1,denominator:1}];
+  const issue = {type:"packIssue",planIds:[plan.id]};
+  const pick = {type:"whPickCreate",scope:"packaging",planIds:[plan.id]};
+  const picked = structuredClone(s);
+  apply(picked, pick, undefined, {bomRows});
+  assert.equal(picked.whPickTasks[0].site, "包材库");
+  apply(s, {type:"packMaterial",op:"status",codes:[code],active:false});
+  assert.equal(analyze(s,bomRows).plans[0].packPartCount,0);
+  for (const action of [issue,pick])
+    assert.throws(()=>apply(s,action,undefined,{bomRows}),/未匹配启用/);
+  apply(s, {type:"packMaterial",op:"status",codes:[code],active:true});
+  apply(s,issue,undefined,{bomRows});
+  assert.equal(s.items[0].stock,100);
+  assert.equal(s.items[1].stock,17);
+});
+
+const cancelA = { type: "cancelPlan", id: "A", ref: "客户撤单" };
+const planner = { role: "生产计划", name: "计划员" };
+
+test("取消剩余生产数量，保留完工、发料记录并释放预占", () => {
+  const s = fixture();
+  apply(s, { type: "finish", id: "A", qty: 12, ref: "RK" });
+  Object.assign(s.plans[0], { packStatus: "已配料", packRef: "PG1" });
+  const before = structuredClone(s.items);
+  apply(s, cancelA, planner);
+  const [a, b] = analyze(s).plans;
+  assert.equal(a.qty, 40);
+  assert.equal(a.done, 12);
+  assert.equal(a.cancelledQty, 28);
+  assert.equal(a.left, 0);
+  assert.equal(a.ready, 0);
+  assert.deepEqual(a.parts, []);
+  assert.equal(b.ready, 38);
+  assert.deepEqual(s.items, before);
+  assert.equal(a.packRef, "PG1");
+  assert.equal(a.cancelledBy, planner.name);
+  assert.ok(Date.parse(a.cancelledAt));
+  assert.equal(a.cancelReason, cancelA.ref);
+  assert.equal(s.logs[0].qty, 28);
+  for (const action of [
+    cancelA, { type:"revise", id:"A", qty:45 },
+    { type:"finish", id:"A", qty:1, ref:"RK" },
+    { type:"whPickCreate", planId:"A" },
+    { type:"whPickCreate", scope:"packaging", planIds:["A"] },
+    { type:"packIssue", planIds:["A"], force:true },
+  ]) assert.throws(() => apply(s, action), /取消|完工/);
+});
+
+test("生产计划取消校验岗位、原因、完工状态", () => {
+  const s = fixture();
+  for (const role of ["仓库","只读","交付计划","技术","物料计划"])
+    assert.throws(() => apply(s, cancelA, {role}), /权限/);
+  assert.throws(() => apply(s, {...cancelA, ref:" "}), /必填/);
+  apply(s, { type:"finish", id:"A", qty:40, ref:"RK" });
+  assert.throws(() => apply(s, cancelA), /已完工/);
+  assert.equal(s.plans[0].cancelledAt, undefined);
+});
+
+test("合并或部分拣料时阻止取消，单计划未拣任务随计划撤销", () => {
+  const s = fixture();
+  apply(s, {type:"whPickCreate", planId:"A", id:"P1"});
+  s.whPickTasks.push({id:"P2", planId:"A", planIds:["A","B"], category:"packaging",
+    status:"待拣料", items:[{pickedQty:0}]});
+  assert.throws(() => apply(s, cancelA, planner), /P2/);
+  assert.equal(s.whPickTasks[0].status, "待拣料");
+  s.whPickTasks[1].planIds = ["A"];
+  s.whPickTasks[1].items[0].pickedQty = 1;
+  assert.throws(() => apply(s, cancelA, planner), /P2/);
+  s.whPickTasks[1].items[0].pickedQty = 0;
+  Object.assign(s.plans[0], {packStatus:"待拣料", packTaskId:"P2"});
+  apply(s, cancelA, planner);
+  assert.deepEqual(s.plans[0].cancelledTaskIds, ["P1","P2"]);
+  assert.ok(s.whPickTasks.every(t => t.status === "已取消"));
+  assert.equal(s.plans[0].packTaskId, "");
+  assert.throws(() => apply(s, {type:"whPickDo", taskId:"P1", lineId:"L1"}), /已结束/);
+});
+
+test("重复用量预警仅比较同一产品 BOM 的有效行，保留分段用量", () => {
+  const row = { project:"Project-A", sku:"SKU-A", customer_code:"CUSTOMER-A",
+    component_sku:"TEST-TRAY", component_name:"吸塑托盘", unit:"Pcs",
+    numerator:0.1, denominator:1, seq:29 };
+  const retained = { ...row, seq:30, numerator:0.0111111111111111 };
+  const others = [{...row, project:"other"}, {...row, sku:"other"},
+    {...row, customer_code:"other"}, {...row, numerator:0}, {...row, component_sku:""}];
+  const clean = buildProductBomCatalog([retained,...others]);
+  assert.ok(clean.products.every(p => p.duplicates.size === 0));
+  const plan = {...row, id:"PP-TEST", qty:3600, done:0};
+  const pack = [{code:row.component_sku, active:true}];
+  assert.equal(calculatePackagingForPlans(clean,[plan],pack).totals[0].need,40);
+  const duplicate = buildProductBomCatalog([row, {...retained, component_sku:" test-tray "}]);
+  const g = duplicate.products[0].duplicates.get(row.component_sku);
+  assert.equal(g.label,"用量不同");
+  assert.deepEqual(g.entries.map(r=>r.seq), [29,30]);
+  assert.equal(calculatePackagingForPlans(duplicate,[plan],pack).totals[0].need,400);
+  const label = change => buildProductBomCatalog([row,{...row,...change}])
+    .products[0].duplicates.get(row.component_sku).label;
+  assert.equal(label({numerator:1,denominator:10}),"用量相同");
+  assert.equal(label({unit:"M"}),"单位不同");
+});
+
+test("批量排产按产品和日期生成独立计划，每批只更新一次版本", () => {
+  const s = blank();
+  const rows = [day(), day(1)].flatMap(startDate => ["A","B"].map(sku => ({
+    project:"项目", productName:"产品"+sku, sku, startDate,
+    qty:sku === "A" ? 100 : 200, customerCode:"客户"+sku, site:"成品仓",
+  })));
+  apply(s, {type:"planBatch",rows}, planner);
+  assert.equal(s.version,1);
+  assert.equal(new Set(s.plans.map(p => p.id)).size,4);
+  assert.deepEqual(s.plans.map(({sku,startDate,qty})=>[sku,startDate,qty]),
+    rows.map(({sku,startDate,qty})=>[sku,startDate,qty]));
+  assert.equal(s.plans.reduce((n,p)=>n+p.qty,0),600);
+  assert.ok(s.plans.every(p=>p.owner===planner.name && p.done===0 &&
+    p.customerCode==="客户"+p.sku && s.logs.some(l=>l.ref===p.id)));
+  apply(s,{type:"cancelPlan",id:s.plans[0].id,ref:"撤单"},planner);
+  assert.equal(s.plans.filter(p => !p.cancelledAt).length,3);
+});
+
+test("批量排产权限制约及整批回滚，重复计划和无效日期均不写入", () => {
+  const s = fixture();
+  const before = structuredClone(s);
+  const row = {project:"P",productName:"灯",sku:"C",qty:20,startDate:day()};
+  for (const rows of [[], [row,row], [row,{...row,sku:"D",qty:0}],
+    [row,{...row,startDate:"2026-02-30"}], Array(201).fill(row)]) {
+    assert.throws(()=>apply(s,{type:"planBatch",rows},planner));
+    assert.deepEqual(s,before);
+  }
+  for (const role of ["只读","仓库","物料计划","技术","交付计划"])
+    assert.throws(()=>apply(s,{type:"planBatch",rows:[row]},{role}),/权限/);
+  assert.deepEqual(s,before);
+});

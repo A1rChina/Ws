@@ -167,25 +167,13 @@ export function isCartonMaterial({
   );
 }
 
-const PACKAGING_AUX_RE =
-  /(胶带|封箱|标签|贴纸|箱贴|标识|装箱单|贴标|唛头|缠绕膜|保护膜|缓冲|气泡|泡沫|海绵|护角|打包带|扎带|卡板|栈板|周转箱|周转筐|防尘袋|防潮|热缩|中空板|刀卡|内衬|保利龙)/i;
+export function packagingCodes(rows = []) {
+  return new Map(rows.filter(row => row.active).map(row => [row.code.trim().toUpperCase(), row.site || ""]));
+}
 
-/**
- * Identifies all packaging-related BOM rows:
- * - Whole-box packaging materials (isCartonMaterial: 纸箱/吸塑/托盘/隔板/卡格/珍珠棉/干燥剂/袋类)
- * - Packaging consumables/accessories (胶带/标签/贴纸/装箱单/唛头等)
- * - Any line configured with denominator > 1
- * Note: whole-box ceiling rounding is still governed solely by isCartonMaterial().
- */
-export function isPackagingMaterial(line = {}) {
-  if (!line) return false;
-  if (isCartonMaterial(line)) return true;
-  const den = Number(line.denominator ?? line.capacity);
-  if (Number.isFinite(den) && den > 1) return true;
-  const text =
-    `${line.component_name || line.name || ""} ${line.spec || ""} ${line.note || ""}`.trim();
-  if (!text) return false;
-  return PACKAGING_AUX_RE.test(text);
+export function isPackagingMaterial(line, codes) {
+  const code = String(line?.component_sku ?? line?.sku ?? "").trim().toUpperCase();
+  return !!code && !!codes?.has(code);
 }
 
 /**
@@ -352,15 +340,16 @@ export function findBomForPlan(plan, bomCatalog) {
 /**
  * Computes packaging material needs directly from production plans using the unified product_bom catalog.
  * Whole-box packaging materials (isCartonMaterial && denominator > 1) round up by full box;
- * packaging consumables (tape, labels, etc.) calculate proportionally.
+ * other registered materials calculate proportionally.
  */
-export function calculatePackagingForPlans(catalog, plans = []) {
+export function calculatePackagingForPlans(catalog, plans = [], materials = []) {
+  const codes = packagingCodes(materials);
   const details = [];
   const totals = new Map();
   const planResults = [];
 
   for (const plan of plans) {
-    if (!plan) continue;
+    if (!plan || plan.cancelledAt) continue;
     const rawQty =
       plan.left !== undefined
         ? Number(plan.left)
@@ -368,7 +357,7 @@ export function calculatePackagingForPlans(catalog, plans = []) {
     const planQty =
       Number.isFinite(rawQty) && rawQty > 0 ? Math.floor(rawQty) : 0;
     const bomLines = findBomForPlan(plan, catalog) || [];
-    const packLines = bomLines.filter(isPackagingMaterial);
+    const packLines = bomLines.filter(line => isPackagingMaterial(line, codes));
     const lineDetails = [];
 
     if (planQty > 0) {
@@ -379,7 +368,7 @@ export function calculatePackagingForPlans(catalog, plans = []) {
         const entry = {
           planId: plan.id || "",
           startDate: plan.startDate || plan.due || "",
-          site: plan.site || "",
+          site: codes.get(componentSku.toUpperCase()) || plan.site || "",
           project: plan.project || "",
           customer_code: plan.customerCode || plan.customer_code || "",
           sku: plan.sku || "",
@@ -427,7 +416,7 @@ export function calculatePackagingForPlans(catalog, plans = []) {
         else agg.hasAux = true;
         if (plan.id) agg.planIds.add(plan.id);
         if (plan.project) agg.projects.add(plan.project);
-        if (plan.site) agg.sites.add(plan.site);
+        if (entry.site) agg.sites.add(entry.site);
         agg.lines += 1;
         agg.details.push(entry);
       }
@@ -458,6 +447,43 @@ export function calculatePackagingForPlans(catalog, plans = []) {
       }))
       .sort((a, b) => a.code.localeCompare(b.code, "zh-CN")),
   };
+}
+
+// Sum each plan's already rounded demand, including repeated BOM lines.
+export function packagingByProduct(details, catalog) {
+  const groups = new Map();
+  for (const d of details) {
+    const key = productKey(d.project, d.sku || d.product_name, d.customer_code);
+    if (!groups.has(key)) {
+      const name = d.product_name && d.product_name !== d.sku
+        ? d.product_name : catalog?.byKey.get(key)?.product_name || d.sku;
+      groups.set(key, { project: d.project, sku: d.sku, customer: d.customer_code, name, need: 0 });
+    }
+    const group = groups.get(key);
+    group.need = round4(group.need + d.need);
+  }
+  return [...groups.values()];
+}
+
+// Scope the input to one product BOM (or one plan's computed details).
+export function duplicateComponents(lines) {
+  const grouped = new Map();
+  for (const line of lines) {
+    const code = (line.component_sku || "").trim().toUpperCase();
+    if (!code || !(line.numerator > 0)) continue;
+    if (!grouped.has(code)) grouped.set(code, []);
+    grouped.get(code).push(line);
+  }
+  const result = new Map();
+  for (const [code, entries] of grouped) {
+    if (entries.length < 2) continue;
+    const rates = entries.map(r => r.numerator / r.denominator);
+    const units = new Set(entries.map(r => (r.unit || "").trim().toUpperCase()));
+    const label = units.size > 1 ? "单位不同"
+      : new Set(rates.map(n => n.toPrecision(12))).size > 1 ? "用量不同" : "用量相同";
+    result.set(code, { code, entries, label });
+  }
+  return result;
 }
 
 export function productKey(project, sku, customerCode = "") {
@@ -537,6 +563,7 @@ export function buildProductBomCatalog(rows = []) {
   );
   const byProject = new Map();
   for (const p of products) {
+    p.duplicates = duplicateComponents(p.lines);
     const list = byProject.get(p.project) || [];
     list.push(p);
     byProject.set(p.project, list);

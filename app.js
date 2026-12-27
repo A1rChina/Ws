@@ -1,3 +1,5 @@
+import { mountPlanProducts } from "./plan-products.mjs";
+import { mountPackMaterials } from "./pack-materials-view.mjs";
 import { mountProductBom } from "./product-bom-view.mjs";
 import {
   buildProductBomCatalog,
@@ -55,6 +57,7 @@ import Papa from "papaparse";
 import { parseStock, stockTemplate } from "./stock-csv.mjs";
 import {
   inventoryPreview,
+  planCancellationTasks,
   previewStock,
   analyze,
   day,
@@ -187,6 +190,7 @@ const icons = [
 ];
 const types = {
   packaging: "维护统一 BOM",
+  packMaterial: "维护包材数据库",
   order: "新增需求",
   reviseDemand: "变更需求",
   confirmDemand: "确认需求变更",
@@ -197,6 +201,7 @@ const types = {
   reviseBatch: "调整交付批次",
   plan: "新增生产计划",
   revise: "调整生产计划",
+  cancelPlan: "取消生产计划",
   item: "建立库存档案",
   lead: "调整采购周期",
   count: "更新库存",
@@ -639,8 +644,8 @@ function show(title, html, submit, label = "保存", opts = {}) {
           const nextSnap = serialize();
           modalDirtyCheck = () => serialize() !== nextSnap;
         } else {
-          modalDirtyCheck = null;
           await submit(data);
+          if (!modal.open) modalDirtyCheck = null;
         }
       } catch (err) {
         if (errBox) errBox.textContent = err.message;
@@ -745,6 +750,10 @@ async function sync(a) {
           },
         },
       );
+    } else if (a.type === "planBatch") {
+      toast(`已新增 ${a.rows.length} 张生产计划，共 ${fmt(a.rows.reduce((sum, r) => sum + r.qty, 0))} 件`, { type: "success" });
+    } else if (a.type === "cancelPlan") {
+      toast(a.id + " 已取消，可在生产计划 → 已取消中查看", { type: "success" });
     } else if (a.type === "revise" && pendingMatrixUndo) {
       const undoInfo = pendingMatrixUndo;
       pendingMatrixUndo = null;
@@ -1220,7 +1229,7 @@ function buildNavTree() {
 
   const bomCount = Array.isArray(productBomRows) ? productBomRows.length : 0;
   const unpackedPlanCount = allPlans.filter(
-    (p) => (p.left ?? p.qty - p.done) > 0 && (p.packStatus || "待配料") === "待配料",
+    (p) => p.packPartCount > 0 && (p.left ?? p.qty - p.done) > 0 && (p.packStatus || "待配料") === "待配料",
   ).length;
 
   return [
@@ -1289,6 +1298,7 @@ function buildNavTree() {
           active: page === 3 && planLayout !== "matrix" && filter === "pending",
           count: planPending,
         },
+        { key: "plan:cancelled", label: "已取消", active: page === 3 && planLayout !== "matrix" && filter === "cancelled", count: allPlans.filter(p => p.cancelledAt).length },
         {
           key: "plan:matrix",
           label: "矩阵视图",
@@ -1384,6 +1394,7 @@ function buildNavTree() {
           count: unpackedPlanCount || null,
           tone: unpackedPlanCount ? "warning" : "",
         },
+        { key: "bom:materials", label: "包材数据库", active: page === 9 && bomTab === "materials", count: s.packMaterials?.length || null },
         { key: "bom:bom", label: "BOM 浏览器", active: page === 9 && bomTab === "bom" },
         {
           key: "bom:flat",
@@ -1466,7 +1477,7 @@ function currentSubMeta() {
         ? "矩阵视图"
         : filter === "pending"
           ? "未完工"
-          : "";
+          : filter === "cancelled" ? "已取消" : "";
     return {
       label: sub,
       title: sub ? "生产计划 · " + sub : "生产计划",
@@ -1533,6 +1544,7 @@ function currentSubMeta() {
     const labels = {
       calc: "用料计算",
       pack: "包装配料",
+      materials: "包材数据库",
       bom: "BOM 浏览器",
       flat: "全部明细",
       where: "物料反查",
@@ -1541,8 +1553,10 @@ function currentSubMeta() {
       label: labels[bomTab] || "",
       title: "BOM 与配料 · " + (labels[bomTab] || "用料计算"),
       desc:
-        bomTab === "pack"
-          ? "数据来源于生产计划 · 整箱包材按整箱取整，胶带/标签等辅材按比例折算 · 发料后在生产计划矩阵表标识「已配料」"
+        bomTab === "materials"
+          ? "按物料编码维护包材。仅启用的编码参与包装配料，辅料请勿录入。"
+          : bomTab === "pack"
+          ? "按 BOM 子项编码匹配包材数据库 · 仅计算已启用的包材，整箱取整或按比例折算"
           : "统一 BOM 数据库 · 纸箱 / 吸塑盘 / 隔板 / 珍珠棉 / 袋类 / 干燥剂等按整箱向上取整，其余按比例折算",
     };
   }
@@ -1766,6 +1780,13 @@ function render() {
       bomTab = focusTab;
       syncNavActive();
     }
+    if (bomTab === "materials") {
+      activeBomCtrl = null;
+      return mountPackMaterials($("#body"), {
+        rows: s.packMaterials || [], canEdit: allow("packMaterial"),
+        esc, tag, field, optField, show, sync,
+      });
+    }
     const initTab = bomTab === "where" ? "flat" : bomTab;
     const initSub = bomTab === "where" ? "where" : "flat";
     activeBomCtrl = mountProductBom($("#body"), {
@@ -1792,9 +1813,10 @@ function render() {
         items: s.items || [],
         whStocks: s.whStocks || [],
         available: d.available,
-        plans: d.plans || [],
+        plans: (d.plans || []).filter(p => !p.cancelledAt),
         key,
         canPick: allow("whPickCreate"),
+        packMaterials: s.packMaterials,
         canPackIssue: allow("packIssue"),
       }),
       initialTab: initTab,
@@ -1975,7 +1997,7 @@ function lookup() {
       ...s.items.map((i, n) => ["stock:" + n, "库存", i.sku, i.name, i.site]),
       ...d.plans.map((p) => [
         "production:" + p.id,
-        "生产",
+        p.cancelledAt ? "生产 · 已取消" : "生产",
         p.id,
         p.project || "",
         p.productName,
@@ -2856,6 +2878,7 @@ function planPackBadge(p) {
   if (p?.packedBy) titleParts.push(p.packedBy);
   if (p?.packedAt) titleParts.push(beijing(p.packedAt));
   const titleAttr = titleParts.length ? ` title="${esc(titleParts.join(" · "))}"` : "";
+  if (p.cancelledAt && st !== "已配料") return "—";
   if (st === "已配料") {
     return `<span class="tone-badge tag green plan-pack-pill is-packed" data-tone="neutral"${titleAttr}>✓ 已配料</span>`;
   }
@@ -2864,8 +2887,11 @@ function planPackBadge(p) {
   }
   return `<span class="tone-badge tag blue plan-pack-pill" data-tone="neutral">待配料</span>`;
 }
-function getFilteredPlansForView() {
+function getFilteredPlansForView(matrix = false) {
   return plans.filter((p) => {
+    if (matrix && p.cancelledAt) return false;
+    if (filter === "cancelled") return !!p.cancelledAt;
+    if (p.cancelledAt && planPackFilter) return false;
     if (filter === "pending" && !p.left) return false;
     if (planPackFilter && planPackStatus(p) !== planPackFilter) return false;
     return true;
@@ -2887,6 +2913,116 @@ function isWeekendIso(iso) {
   const d = new Date(ms).getUTCDay();
   return d === 0 || d === 6;
 }
+function mountPlanCalendar(root) {
+  const input = root.querySelector('[name="startDate"]');
+  const today = input.value;
+  let month = today.slice(0, 7);
+  const dates = new Set([today]);
+  let multi = false;
+  let touched = false;
+  const button = (attr, label) =>
+    `<button type="button" ${attr}>${label}</button>`;
+  root.insertAdjacentHTML(
+    "beforeend",
+    `<div class="between plan-date-heading"><span>开工日期</span>
+      <strong aria-live="polite"></strong></div>
+    <div class="plan-month">
+      <div class="between">
+        <b aria-live="polite"></b>
+        <div class="plan-month-nav">
+          ${button('data-multi aria-pressed="false"', "多选日期")}
+          ${button('data-clear-days hidden', "清空")}
+          ${button('data-step="-1" aria-label="上个月"', icon(ChevronLeft, 16))}
+          ${button('data-step="1" aria-label="下个月"', icon(ChevronRight, 16))}
+        </div>
+      </div>
+      <div class="plan-week" aria-hidden="true">${[..."一二三四五六日"].map((x) => `<span>${x}</span>`).join("")}</div>
+      <div class="plan-days" role="group" aria-label="选择开工日期"></div>
+    </div>
+    <div class="plan-shortcuts">${["今天", "明天", "后天"]
+      .map((label, i) =>
+        button(`data-shortcut="${shiftIsoDate(today, i)}"`, label),
+      )
+      .join("")}</div>`,
+  );
+  const grid = root.querySelector(".plan-days");
+  function draw(focusDate) {
+    const first = month + "-01";
+    const offset = (new Date(first).getUTCDay() + 6) % 7;
+    const selected = input.value;
+    root.querySelector("strong").textContent =
+      multi ? (dates.size ? `已选 ${dates.size} 天` : "请点选开工日")
+        : selected.replaceAll("-", "/") + " · " + weekdayShort(selected);
+    root.querySelector("[data-multi]").setAttribute("aria-pressed", String(multi));
+    root.querySelector("[data-clear-days]").hidden = !multi;
+    root.querySelector(".plan-month b").textContent =
+      month.replace("-", " 年 ") + " 月";
+    const tabDay = focusDate || (selected.startsWith(month) ? selected : first);
+    grid.innerHTML = Array.from({ length: 42 }, (_, i) => {
+      const iso = shiftIsoDate(first, i - offset);
+      const classes = [
+        iso.startsWith(month) ? "" : "outside",
+        isWeekendIso(iso) ? "weekend" : "",
+      ].join(" ");
+      return button(
+        `class="${classes}" data-date="${iso}" aria-label="${iso} ${weekdayShort(iso)}"
+        aria-pressed="${dates.has(iso)}" ${iso === today ? 'aria-current="date"' : ""}
+        tabindex="${iso === tabDay ? 0 : -1}"`,
+        Number(iso.slice(-2)),
+      );
+    }).join("");
+    for (const b of root.querySelectorAll("[data-shortcut]"))
+      b.setAttribute("aria-pressed", String(dates.has(b.dataset.shortcut)));
+    if (focusDate)
+      grid.querySelector('[tabindex="0"]').focus({ preventScroll: true });
+  }
+  root.onclick = (e) => {
+    const target = e.target.closest("button");
+    if (!target) return;
+    const { date, step, shortcut } = target.dataset;
+    if (step) {
+      const d = new Date(month + "-01");
+      d.setUTCMonth(d.getUTCMonth() + Number(step));
+      month = d.toISOString().slice(0, 7);
+    } else {
+      if (target.hasAttribute("data-multi")) {
+        multi = !multi;
+        if (multi && !touched) dates.clear();
+        if (!multi) {
+          const keep = input.value || today;
+          dates.clear();
+          dates.add(keep);
+          month = keep.slice(0, 7);
+        }
+      } else if (target.hasAttribute("data-clear-days")) {
+        dates.clear();
+      } else {
+        touched = true;
+        const iso = date || shortcut;
+        if (!multi) dates.clear();
+        if (dates.has(iso)) dates.delete(iso);
+        else dates.add(iso);
+        month = iso.slice(0, 7);
+      }
+      input.value = [...dates].at(-1) || "";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    draw(date);
+  };
+  grid.onkeydown = (e) => {
+    const delta = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[
+      e.key
+    ];
+    if (!delta || !e.target.dataset.date) return;
+    e.preventDefault();
+    const focusDate = shiftIsoDate(e.target.dataset.date, delta);
+    month = focusDate.slice(0, 7);
+    draw(focusDate);
+  };
+  draw();
+  return () => [...dates].sort();
+}
+
 function findProductBoxDen(planOrProd) {
   if (!Array.isArray(productBomRows) || !productBomRows.length || !planOrProd)
     return 0;
@@ -2945,7 +3081,7 @@ function buildMatrixDates(rowsData) {
   return [...set].sort();
 }
 function renderPlanMatrix() {
-  const rowsData = getFilteredPlansForView();
+  const rowsData = getFilteredPlansForView(true);
   const dates = buildMatrixDates(rowsData);
   const prodGroups = new Map();
   for (const p of rowsData) {
@@ -3295,7 +3431,7 @@ function attachPlanMatrixInteractions() {
       if (allow("revise") && plan.done < plan.qty) {
         openMatrixEditPopover(chip, plan);
       } else {
-        open("production", plan.id);
+        command("production", plan.id);
       }
       return;
     }
@@ -3399,12 +3535,15 @@ function openMatrixEditPopover(chipEl, plan) {
     `<div class="between pm-pop-foot">` +
     `<div class="row" style="gap:4px">` +
     `<button type="button" class="tone-btn flat" data-variant="ghost" data-open-detail>详情</button>` +
+    (allow("cancelPlan") && plan.left > 0
+      ? '<button type="button" class="tone-btn flat" data-variant="ghost" data-cancel-plan>取消计划</button>'
+      : "") +
     (!isPacked && plan.left > 0
       ? `<button type="button" class="tone-btn flat" data-variant="ghost" data-go-pack>去配料</button>`
       : "") +
     `</div>` +
     `<div class="row" style="gap:6px">` +
-    `<button type="button" class="tone-btn" data-variant="secondary" data-pop-cancel>取消</button>` +
+    `<button type="button" class="tone-btn" data-variant="secondary" data-pop-cancel>关闭</button>` +
     `<button type="submit" class="tone-btn primary" data-variant="primary">保存修改</button>` +
     `</div></div>` +
     `</form>`;
@@ -3457,8 +3596,12 @@ function openMatrixEditPopover(chipEl, plan) {
     form.querySelector("[data-pop-cancel]").onclick = close;
     form.querySelector("[data-open-detail]").onclick = () => {
       close();
-      open("production", plan.id);
+      command("production", plan.id);
     };
+    form.querySelector("[data-cancel-plan]")?.addEventListener("click", () => {
+      close();
+      command("cancelPlan", plan.id);
+    });
     const goPack = form.querySelector("[data-go-pack]");
     if (goPack) {
       goPack.onclick = () => {
@@ -3550,7 +3693,7 @@ function openMatrixAddPopover(cellEl, prod, targetDate) {
       : "") +
     `<div class="pm-pop-err tone-field-error" role="alert"></div>` +
     `<div class="between pm-pop-foot"><span></span><div class="row" style="gap:6px">` +
-    `<button type="button" class="tone-btn" data-variant="secondary" data-pop-cancel>取消</button>` +
+    `<button type="button" class="tone-btn" data-variant="secondary" data-pop-cancel>关闭</button>` +
     `<button type="submit" class="tone-btn primary" data-variant="primary">新增排产</button>` +
     `</div></div></form>`;
 
@@ -3603,7 +3746,7 @@ function openMatrixAddPopover(cellEl, prod, targetDate) {
   });
 }
 function exportPlanMatrixCsv() {
-  const rowsData = getFilteredPlansForView();
+  const rowsData = getFilteredPlansForView(true);
   const dates = [...new Set(rowsData.map((p) => p.startDate || p.due).filter(Boolean))].sort();
   const prodGroups = new Map();
   for (const p of rowsData) {
@@ -3643,7 +3786,7 @@ function exportPlanMatrixCsv() {
   toast(`已导出 ${body.length} 行矩阵数据`);
 }
 function openPackagingPickModal(pendingPlans, totals) {
-  const siteName = pendingPlans[0]?.site || "";
+  const siteName = totals[0]?.sites[0] || "";
   const unlinked = totals.filter((t) => !t.linked);
   show(
     "下发包装领料单（推送至 PDA）",
@@ -3852,7 +3995,7 @@ function listing(p, short = false) {
       fmt(p.qty),
       p.startDate || p.due,
       progress(p.done, p.qty),
-      !p.left
+      p.cancelledAt ? tag("已取消 " + fmt(p.cancelledQty) + " 件", "red") : !p.left
         ? tag("已完成", "green")
         : p.unlinked
           ? tag("待关联仓库", "orange")
@@ -3951,7 +4094,7 @@ function listing(p, short = false) {
             btn("列表视图", "planLayout:table", planLayout !== "matrix" ? "selected" : "") +
             btn("矩阵视图", "planLayout:matrix", planLayout === "matrix" ? "selected" : "") +
             "</div>" +
-            '<select class="tone-input" id="planPackFilter" aria-label="配料状态">' +
+            '<select class="tone-input" id="planPackFilter" aria-label="配料状态" ' + (filter === "cancelled" ? "disabled" : "") + '>' +
             opt("", "全部配料状态", planPackFilter) +
             opt("已配料", "已配料", planPackFilter) +
             opt("待拣料", "待拣料", planPackFilter) +
@@ -4810,101 +4953,53 @@ function command(type, id) {
           );
         }
         const firstProject = catalog.projects[0];
-        const buildProductOptions = (proj) =>
-          (catalog.byProject.get(proj) || [])
-            .map((prod) =>
-              opt(
-                prod.key,
-                prod.product_name +
-                  " · " +
-                  prod.sku +
-                  (prod.customer_code ? "（" + prod.customer_code + "）" : ""),
-              ),
-            )
-            .join("");
-        edit(
-          select(
-            "项目名称",
-            "project",
-            catalog.projects.map((proj) => opt(proj, proj, firstProject)).join(""),
-          ) +
-            select("产品", "productKey", buildProductOptions(firstProject)) +
-            pair(
-              number("数量", "qty"),
-              field("开工日", "startDate", "date", day()),
-            ) +
-            '<div id="planBomHint" role="status"></div>',
-          (a) => {
-            const chosen = catalog.byKey.get(a.productKey);
-            if (!chosen) throw Error("请选择有效产品");
-            let mappedSite = chosen.site || "";
-            if (!mappedSite) {
-              const pm = (s.partMappings || []).find(
-                (m) =>
-                  m.canProduce !== false &&
-                  (m.sku === chosen.sku ||
-                    (chosen.customer_code && m.part === chosen.customer_code)),
-              );
-              if (pm?.site) mappedSite = pm.site;
-              else {
-                const skuU = String(chosen.sku || "").toUpperCase();
-                const it =
-                  s.items.find((i) => i.sku === chosen.sku) ||
-                  s.items.find(
-                    (i) => String(i.sku || "").toUpperCase() === skuU,
-                  );
-                if (it?.site) mappedSite = it.site;
-              }
-            }
-            return {
-              project: chosen.project,
-              productName: chosen.product_name,
-              customerCode: chosen.customer_code || "",
-              sku: chosen.sku,
-              site: mappedSite,
-              qty: Number(a.qty),
-              startDate: a.startDate,
-            };
-          },
-        );
-        const projEl = modal.querySelector('select[name="project"]');
-        const prodEl = modal.querySelector('select[name="productKey"]');
-        const hintEl = modal.querySelector("#planBomHint");
-        const updateHint = () => {
-          const chosen = catalog.byKey.get(prodEl?.value);
-          if (!hintEl || !chosen) return;
-          const skuU = String(chosen.sku || "").toUpperCase();
-          const siteLabel =
-            chosen.site ||
-            (
-              s.items.find((i) => i.sku === chosen.sku) ||
-              s.items.find((i) => String(i.sku || "").toUpperCase() === skuU)
-            )?.site ||
-            "";
-          const linked =
-            siteLabel &&
-            s.items.some(
-              (i) =>
-                i.site === siteLabel &&
-                String(i.sku || "").toUpperCase() === skuU,
+        const resolveSite = (chosen) => {
+          let mappedSite = chosen.site || "";
+          if (!mappedSite) {
+            const pm = (s.partMappings || []).find(
+              (m) =>
+                m.canProduce !== false &&
+                (m.sku === chosen.sku ||
+                  (chosen.customer_code && m.part === chosen.customer_code)),
             );
-          const partsText = chosen.bom.length
-            ? `已配置 ${chosen.bom.length} 项子件 BOM`
-            : "待补充子件 BOM";
-          hintEl.innerHTML = notice(
-            linked
-              ? `自动关联仓库：${esc(siteLabel)} / ${esc(chosen.sku)} · ${partsText}`
-              : `产品编码：${esc(chosen.sku)} · ${partsText}（暂未关联仓库库存，仍可先行排产）`,
-          );
+            if (pm?.site) mappedSite = pm.site;
+            else {
+              const skuU = String(chosen.sku || "").toUpperCase();
+              const it =
+                s.items.find((i) => i.sku === chosen.sku) ||
+                s.items.find(
+                  (i) => String(i.sku || "").toUpperCase() === skuU,
+                );
+              if (it?.site) mappedSite = it.site;
+            }
+          }
+          return mappedSite;
         };
-        if (projEl && prodEl) {
-          projEl.onchange = () => {
-            prodEl.innerHTML = buildProductOptions(projEl.value);
-            updateHint();
-          };
-          prodEl.onchange = updateHint;
-          updateHint();
-        }
+        show(
+          "新增生产计划",
+          '<div class="plan-create"><div class="plan-fields">' +
+            select("项目名称", "project",
+              catalog.projects.map(proj => opt(proj, proj, firstProject)).join("")) +
+            '<div class="plan-tools"><input type="search" class="tone-input" data-plan-search aria-label="搜索产品" placeholder="搜索产品名称、编码或客户件号">' +
+            '<button type="button" class="tone-btn" data-variant="secondary" data-plan-review>已填产品</button></div>' +
+            '<div class="between plan-row-head"><span data-plan-count>产品</span><span data-qty-heading>计划数量（件）</span></div>' +
+            '<div data-plan-list></div></div>' +
+            '<section class="plan-calendar" aria-label="开工日期">' +
+            `<input type="hidden" name="startDate" value="${day()}"></section></div>` +
+            '<div data-plan-dates></div><div class="between wrap" data-plan-summary aria-live="polite"></div>',
+          async () => {
+            const rows = collect();
+            if (rows.length === 1) await sync({ ...rows[0], type: "plan" });
+            else await sync({ type: "planBatch", rows });
+          },
+          "保存计划",
+        );
+        const selectedDays = mountPlanCalendar(modal.querySelector(".plan-calendar"));
+        const collect = mountPlanProducts(modal.querySelector("form"), {
+          catalog, resolveSite, selectedDays, esc, fmt,
+        });
+        const form = modal.querySelector("form");
+        modalDirtyCheck = () => [...form.querySelectorAll("[data-plan-qty]")].some(el => el.value.trim());
       };
       if (Array.isArray(productBomRows)) return renderPlanForm(productBomRows);
       show("新增生产计划", notice("正在加载产品 BOM 数据库…"));
@@ -5271,7 +5366,32 @@ function command(type, id) {
         (a) => ({ ...a, id }),
       );
     }
+    case "cancelPlan": {
+      if (!p?.left || !allow("cancelPlan")) return;
+      const { pending, blocked } = planCancellationTasks(s, id);
+      const summary = detail(
+        ["生产计划", id], ["产品", p.productName],
+        ["原计划 / 已完工", fmt(p.qty) + " / " + fmt(p.done)],
+        ["本次取消", fmt(p.left) + " 件"],
+      );
+      if (blocked.length) return show("请先处理关联领料单",
+        summary + notice("合并领料单可能涉及其他计划，已拣物料需要核实退料。请先与仓库核对并处理以下领料单，再取消计划。") +
+        blocked.map(t => btn(esc(t.id) + (t.shared ? " · 合并领料" : "") +
+          (t.picked ? " · 已有拣料" : ""), "whPick:" + t.id)).join(""));
+      return show("取消生产计划", summary +
+        (pending.length ? notice("同时撤销未拣料的领料单：" + esc(pending.join("、"))) : "") +
+        notice("取消后释放剩余用料预占，保留完工记录。已出库物料需另行退库。客户订单和交付批次保持不变。取消后不能恢复。") +
+        field("取消原因", "ref", "text", "", 'maxlength="80" placeholder="如：客户取消订单"'),
+        ({ref}) => sync({type:"cancelPlan", id, ref}), "确认取消计划");
+    }
     case "production":
+      if (p.cancelledAt) return show(esc(id) + " · 已取消",
+        detail(["项目", p.project || "—"], ["产品", p.productName], ["开工日", p.startDate || p.due],
+          ["原计划 / 已完工", fmt(p.qty) + " / " + fmt(p.done)],
+          ["取消数量", fmt(p.cancelledQty) + " 件"], ["取消原因", p.cancelReason],
+          ["取消人", p.cancelledBy], ["取消时间", beijing(p.cancelledAt)],
+          ["同步撤销领料单", p.cancelledTaskIds?.join("、") || "—"],
+          ["原包装发料单", p.packRef || "—"]));
       return show(
         esc(id),
         (p.item
@@ -5327,7 +5447,7 @@ function command(type, id) {
             ? act("whPickCreate", "plan:" + p.id, "", "下发领料单")
             : "") +
           (p.ready ? act("finish", id) : "") +
-          (p.left ? act("revise", id, "") : ""),
+          (p.left ? act("revise", id, "") + act("cancelPlan", id, "danger", "取消计划") : ""),
       );
     case "revise":
       return edit(
@@ -6836,6 +6956,7 @@ document.addEventListener("click", (e) => {
       go(page);
       break;
     case "planLayout":
+      if (filter === "cancelled") filter = "";
       planLayout = id === "matrix" ? "matrix" : "table";
       render();
       break;
@@ -6928,6 +7049,8 @@ document.addEventListener("click", (e) => {
         page = 3;
         collapsedNav.delete(3);
         planView = "plans";
+        planPackFilter = "";
+        periodMode = "";
         if (sub === "matrix") {
           planLayout = "matrix";
           filter = "";
@@ -6960,11 +7083,11 @@ document.addEventListener("click", (e) => {
         render();
         window.scrollTo(0, 0);
       } else if (mod === "bom") {
-        const nextBom = ["calc", "pack", "bom", "flat", "where"].includes(sub)
+        const nextBom = ["calc", "pack", "bom", "flat", "where", "materials"].includes(sub)
           ? sub
           : "calc";
         collapsedNav.delete(9);
-        if (page === 9 && activeBomCtrl?.isAlive?.()) {
+        if (nextBom !== "materials" && page === 9 && activeBomCtrl?.isAlive?.()) {
           bomTab = nextBom;
           const targetTab = nextBom === "where" ? "flat" : nextBom;
           const targetSub = nextBom === "where" ? "where" : "flat";

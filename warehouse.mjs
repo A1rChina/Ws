@@ -1,6 +1,7 @@
 import {
   computeBomLineNeed,
   isPackagingMaterial,
+  packagingCodes,
   round4,
 } from "./product-bom.mjs";
 
@@ -389,24 +390,25 @@ export function applyWarehouseAction(s, a, user, ctx) {
           ensure(p && p.left > 0, `生产计划不存在或已全部完工：${pid}`);
           return p;
         });
-        const sitesSet = new Set(targets.map((p) => p.site).filter(Boolean));
-        ensure(sitesSet.size <= 1, "所选计划分属不同仓库，请按同一仓库分别下发包装领料单");
-        site = a.site ? word(a.site) : [...sitesSet][0] || "";
-        ensure(site, "所选生产计划尚未关联仓库，无法下发 PDA 领料单");
+        const sitesSet = new Set();
         planIds = targets.map((p) => p.id);
         planId = planIds[0];
 
+        const codes = packagingCodes(s.packMaterials);
         const agg = new Map();
         for (const plan of targets) {
+          let matched = false;
           for (const part of plan.parts || []) {
             const subLines = Array.isArray(part.lines) && part.lines.length ? part.lines : [part];
-            const packSubs = subLines.filter(isPackagingMaterial);
+            const packSubs = subLines.filter(line => isPackagingMaterial(line, codes));
             if (!packSubs.length) continue;
             const need = round4(
               packSubs.reduce((sum, sub) => sum + computeBomLineNeed(sub, plan.left).need, 0),
             );
             if (need <= 0) continue;
             const skuKey = String(part.sku || "").toUpperCase();
+            matched = true;
+            sitesSet.add(codes.get(skuKey) || plan.site || "");
             if (!agg.has(skuKey)) {
               agg.set(skuKey, {
                 sku: part.sku,
@@ -419,8 +421,11 @@ export function applyWarehouseAction(s, a, user, ctx) {
             const cur = agg.get(skuKey);
             cur.needQty = round4(cur.needQty + need);
           }
+          ensure(matched, "计划未匹配启用的包材：" + plan.id);
         }
-        ensure(agg.size > 0, "所选生产计划暂未维护包装物料 BOM");
+        ensure(sitesSet.size === 1, "包材分属不同仓库，请按同一仓库分别下发包装领料单");
+        site = [...sitesSet][0];
+        ensure(site && (!a.site || site === a.site), "请核对包材领料仓库");
         const missingSkus = [];
         for (const entry of agg.values()) {
           const matched = s.items.find(

@@ -214,7 +214,7 @@ function assessDownstreamImpact(s, order, nextQty, isCancel) {
   const mappings = matchMappings(s, order);
   const relatedPlans = (s.plans || []).filter(
     (p) =>
-      p.done < p.qty &&
+      !p.cancelledAt && p.done < p.qty &&
       mappings.some((m) => m.site === p.site && m.sku === p.sku),
   );
   const longLeadCount = relatedPlans.reduce((count, p) => {

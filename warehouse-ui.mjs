@@ -1,3 +1,4 @@
+import { packagingCodes } from "./product-bom.mjs";
 import {
   BrowserMultiFormatReader,
   BrowserQRCodeSvgWriter,
@@ -414,7 +415,18 @@ export function openWarehouseModal(t, id, ctx) {
       const activeLocs = s.whLocations.filter((l) => l.active && (!site || l.site === site));
       if (!activeLocs.length)
         return show("暂无可用库位", notice("请先新增至少一个启用的库位。") + actButton(allow, btn, "whLocation", "", "primary", "新增库位"));
-      const selLoc = activeLocs.find((l) => l.id === presetLoc) || activeLocs[0];
+      const codes = packagingCodes(s.packMaterials);
+      const preferredSite = codes.get(presetSku.toUpperCase());
+      const selLoc = activeLocs.find(l => l.id === presetLoc)
+        || activeLocs.find(l => l.site === preferredSite)
+        || activeLocs[0];
+      if (presetSku) {
+        const scanned = s.items.find(i => i.site === selLoc.site && i.sku.toUpperCase() === presetSku.toUpperCase());
+        if (!scanned) return show("请核对入库仓库", notice(
+          esc(presetSku) + " 在 " + esc(selLoc.site) + " 未建档。" +
+          (preferredSite ? "推荐入库仓库：" + esc(preferredSite) : "请检查仓库和物料编码。")));
+        presetSku = scanned.sku;
+      }
       const siteItems = s.items.filter((i) => i.site === selLoc.site);
       if (!siteItems.length)
         return show("仓库暂无物料", notice(`仓库 ${esc(selLoc.site)} 暂无物料档案，请先在「库存管理」建档。`));
@@ -436,6 +448,7 @@ export function openWarehouseModal(t, id, ctx) {
               );
             })
             .join("")}</select></label>` +
+          '<small id="whInRecommended" aria-live="polite"></small>' +
           '<div class="pair">' +
           qtyGroup("入库数量", "qty", 1, 1, "件") +
           optField("批次号（可选）", "batchNo", "text", "", 'placeholder="如 LOT-261223"') +
@@ -458,9 +471,18 @@ export function openWarehouseModal(t, id, ctx) {
       attachSelectFilter(locSel, "筛选库位…");
       const refreshInSkuFilter = attachSelectFilter(skuSel, "输入物料编码或名称筛选…");
       if (locSel && skuSel) {
+        const recommend = () => {
+          const preferred = codes.get(skuSel.value.toUpperCase());
+          const hint = modal.querySelector("#whInRecommended");
+          hint.hidden = !preferred;
+          hint.textContent = preferred ? "包材推荐仓库：" + preferred : "";
+        };
+        skuSel.addEventListener("change", recommend);
+        recommend();
         locSel.onchange = () => {
           const chosen = s.whLocations.find((l) => l.id === locSel.value);
           if (!chosen) return;
+          const previous = skuSel.value;
           skuSel.innerHTML = s.items
             .filter((i) => i.site === chosen.site)
             .map((i) => {
@@ -471,6 +493,8 @@ export function openWarehouseModal(t, id, ctx) {
               );
             })
             .join("");
+          if ([...skuSel.options].some(o => o.value === previous)) skuSel.value = previous;
+          recommend();
           refreshInSkuFilter?.();
         };
       }
