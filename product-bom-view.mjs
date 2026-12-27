@@ -95,11 +95,15 @@ export function mountProductBom(
     download,
     toast,
     csvCell = defaultCsvCell,
+    highlightMatch = (t) => esc(t),
+    copyUnit = (v, h) => h || `<span class="mono">${esc(v)}</span>`,
+    attachStickyHead = () => {},
     canEdit,
     api,
     sites = [],
     getLedger,
     initialTab = "bom",
+    initialProductKey = "",
     hideBack = false,
     onBack,
     onOpenPick,
@@ -122,7 +126,7 @@ export function mountProductBom(
     navSearch: "",
     navProject: "",
     collapsedProjects: new Set(),
-    selectedProductKey: "",
+    selectedProductKey: initialProductKey || "",
     detailSearch: "",
     detailMode: "",
     flatSearch: "",
@@ -145,6 +149,10 @@ export function mountProductBom(
   let refreshing = false;
   let loadError = "";
   let reqSeq = 0;
+  let flashRowId = null;
+  let lastCheckedId = null;
+  let prevTotalsMap = new Map();
+  let lastShiftState = false;
   const selectedIds = new Set();
   const activeCombos = [];
 
@@ -629,6 +637,7 @@ export function mountProductBom(
       });
       detailEl.querySelector("#pbomDetailCount").textContent = `显示 ${filtered.length} / ${prod.lines.length} 行`;
       const tbody = detailEl.querySelector('[data-slot="detail-tbody"]');
+      const dQuery = store.detailSearch;
       if (!filtered.length) {
         tbody.innerHTML = `<tr><td colspan="${canEdit ? 7 : 5}" class="empty">无匹配子件</td></tr>`;
       } else {
@@ -637,21 +646,29 @@ export function mountProductBom(
             const k = (r.component_sku || "").toUpperCase();
             const dInfo = k ? dupMap.get(k) : null;
             const isDup = dInfo && dInfo.count > 1;
+            const isFlash = flashRowId != null && r.id === flashRowId;
+            const noteHtml = canEdit
+              ? `<small class="inline-editable" tabindex="0" role="button" data-pbom-edit-note="${r.id}" title="点击快速修改备注">${r.note ? highlightMatch(r.note, dQuery) : isDup ? "＋ 备注" : "添加备注"}</small>`
+              : r.note
+                ? `<small>${highlightMatch(r.note, dQuery)}</small>`
+                : isDup
+                  ? ""
+                  : '<span class="muted">—</span>';
             return (
-              `<tr class="${isDup ? "pbom-dup-row" : ""}">` +
+              `<tr class="${[isDup ? "pbom-dup-row" : "", isFlash ? "row-flash" : ""].filter(Boolean).join(" ")}" data-pbom-row-id="${r.id}">` +
               (canEdit
                 ? `<td><input type="checkbox" data-pbom-sel="${r.id}" aria-label="选择 ${esc(r.component_sku || r.id)}" ${selectedIds.has(r.id) ? "checked" : ""}></td>`
                 : "") +
               `<td class="num-col muted">${r.seq || "—"}</td>` +
-              `<td><div class="cell-primary"><b>${r.component_sku ? `<span class="mono">${esc(r.component_sku)}</span>` : tag("待补子件", "orange")}</b>` +
-              `<small title="${esc(r.component_name + (r.spec ? " · " + r.spec : ""))}">${esc(r.component_name || "—")}${r.spec ? " · " + esc(r.spec) : ""}</small></div></td>` +
+              `<td><div class="cell-primary"><b>${r.component_sku ? copyUnit(r.component_sku, `<span class="mono">${highlightMatch(r.component_sku, dQuery)}</span>`) : tag("待补子件", "orange")}</b>` +
+              `<small title="${esc(r.component_name + (r.spec ? " · " + r.spec : ""))}">${highlightMatch(r.component_name || "—", dQuery)}${r.spec ? " · " + highlightMatch(r.spec, dQuery) : ""}</small></div></td>` +
               `<td class="center-col muted">${esc(r.unit || "—")}</td>` +
               `<td>${ruleTextHtml(r)}</td>` +
               `<td>${
                 isDup
                   ? `${tag(`同料 ×${dInfo.count} 段`, "purple")} <small>单件合计 ${fmtNum(round4(dInfo.perPieceSum))}${r.unit ? " " + esc(r.unit) : ""}</small>`
                   : ""
-              }${r.note ? `<small>${esc(r.note)}</small>` : isDup ? "" : '<span class="muted">—</span>'}</td>` +
+              }${noteHtml}</td>` +
               (canEdit
                 ? `<td class="col-sticky-right num-col"><div class="cell-actions">` +
                   `<button type="button" class="tone-btn flat" data-variant="ghost" data-pbom-edit="${r.id}">编辑</button>` +
@@ -663,6 +680,14 @@ export function mountProductBom(
             );
           })
           .join("");
+        if (flashRowId != null) {
+          const flashed = flashRowId;
+          flashRowId = null;
+          tbody.querySelector(`[data-pbom-row-id="${flashed}"]`)?.scrollIntoView?.({
+            block: "nearest",
+            behavior: "smooth",
+          });
+        }
       }
 
       const checkAll = detailEl.querySelector("#pbomDetailAll");
@@ -678,6 +703,7 @@ export function mountProductBom(
         };
       }
       patchBulkBar(detailEl.querySelector('[data-slot="detail-bulk"]'));
+      attachStickyHead(detailEl.querySelector(".table-scroll"));
     };
 
     const sInput = detailEl.querySelector("#pbomDetailSearch");
@@ -795,20 +821,22 @@ export function mountProductBom(
       const rst = pane.querySelector("[data-pbom-flat-reset]");
       if (rst) rst.hidden = !store.flatSearch && !store.flatProject && !store.flatMode;
 
+      const qFlat = store.flatSearch.trim();
       const tbody = pane.querySelector('[data-slot="flat-tbody"]');
       if (!slice.length) {
         tbody.innerHTML = `<tr><td colspan="${canEdit ? 7 : 5}" class="empty">暂无匹配记录</td></tr>`;
       } else {
         tbody.innerHTML = slice
-          .map(
-            (r) =>
-              "<tr>" +
+          .map((r) => {
+            const isFlash = flashRowId != null && r.id === flashRowId;
+            return (
+              `<tr data-pbom-row="${r.id}" class="${isFlash ? "row-flash" : ""}">` +
               (canEdit
                 ? `<td><input type="checkbox" data-pbom-sel="${r.id}" aria-label="选择 ${esc(r.sku)}" ${selectedIds.has(r.id) ? "checked" : ""}></td>`
                 : "") +
               `<td class="num-col muted">${r.seq || "—"}</td>` +
-              `<td class="col-sticky-left"><div class="cell-primary"><b>${esc(r.product_name)}</b><small>${esc(r.project)} · <span class="mono">${esc(r.sku)}</span>${r.customer_code ? " (" + esc(r.customer_code) + ")" : ""}</small></div></td>` +
-              `<td><div class="cell-primary"><b>${r.component_sku ? `<span class="mono">${esc(r.component_sku)}</span>` : tag("待补子件", "orange")}</b><small>${esc(r.component_name || "—")}${r.spec ? " · " + esc(r.spec) : ""}</small></div></td>` +
+              `<td class="col-sticky-left"><div class="cell-primary"><b>${highlightMatch(r.product_name, qFlat)}</b><small>${highlightMatch(r.project, qFlat)} · ${copyUnit(r.sku, highlightMatch(r.sku, qFlat))}${r.customer_code ? " (" + highlightMatch(r.customer_code, qFlat) + ")" : ""}</small></div></td>` +
+              `<td><div class="cell-primary"><b>${r.component_sku ? copyUnit(r.component_sku, highlightMatch(r.component_sku, qFlat)) : tag("待补子件", "orange")}</b><small>${highlightMatch(r.component_name || "—", qFlat)}${r.spec ? " · " + highlightMatch(r.spec, qFlat) : ""}</small></div></td>` +
               `<td class="center-col muted">${esc(r.unit || "—")}</td>` +
               `<td>${ruleTextHtml(r)}</td>` +
               (canEdit
@@ -818,9 +846,15 @@ export function mountProductBom(
                   `<button type="button" class="tone-btn flat" data-variant="ghost" style="color:var(--tone-danger)" data-pbom-del="${r.id}">删除</button>` +
                   `</div></td>`
                 : "") +
-              "</tr>",
-          )
+              "</tr>"
+            );
+          })
           .join("");
+        if (flashRowId != null) {
+          const flashed = flashRowId;
+          flashRowId = null;
+          tbody.querySelector(`tr[data-pbom-row="${flashed}"]`)?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+        }
       }
 
       const checkAll = pane.querySelector("#pbomFlatAll");
@@ -843,6 +877,7 @@ export function mountProductBom(
         store.flatPageSize,
         "pbomflat",
       );
+      attachStickyHead(pane.querySelector(".table-scroll"));
     };
 
     const sInput = pane.querySelector("#pbomFlatSearch");
@@ -998,13 +1033,14 @@ export function mountProductBom(
         tbody.innerHTML = '<tr><td colspan="7" class="empty">无匹配物料</td></tr>';
         return;
       }
+      const qWhere = store.whereSearch.trim();
       tbody.innerHTML = list
         .slice(0, 200)
         .map((g) => {
           const expanded = store.whereExpanded.has(g.key);
           return (
             `<tr data-pbom-where-toggle="${esc(g.key)}" tabindex="0">` +
-            `<td><div class="cell-primary"><b><span class="mono">${esc(g.code)}</span></b><small>${esc(g.name || "—")}${g.spec ? " · " + esc(g.spec) : ""}</small></div></td>` +
+            `<td><div class="cell-primary"><b>${copyUnit(g.code, highlightMatch(g.code, qWhere))}</b><small>${highlightMatch(g.name || "—", qWhere)}${g.spec ? " · " + highlightMatch(g.spec, qWhere) : ""}</small></div></td>` +
             `<td class="center-col muted">${esc(g.unit || "—")}</td>` +
             `<td class="num-col"><b>${g.products.size}</b></td>` +
             `<td class="num-col">${g.projects.size}</td>` +
@@ -1027,6 +1063,7 @@ export function mountProductBom(
         (list.length > 200
           ? `<tr><td colspan="7" class="empty">仅显示前 200 / ${list.length} 项物料，请输入关键词缩小范围</td></tr>`
           : "");
+      attachStickyHead(pane.querySelector(".table-scroll"));
     };
 
     const sInput = pane.querySelector("#pbomWhereSearch");
@@ -1213,7 +1250,7 @@ export function mountProductBom(
           "</div></div>" +
           `<div data-combo-slot="${idx}"></div>` +
           `<div class="row" style="gap:8px"><div class="tone-input-group" style="flex:1">` +
-          `<input class="tone-input" type="number" min="1" step="1" data-calc-qty="${idx}" aria-label="计划 #${idx + 1} 数量" placeholder="输入计划数量（正整数）" value="${esc(p.qty)}">` +
+          `<input class="tone-input" type="number" min="1" step="1" data-calc-qty="${idx}" aria-label="计划 #${idx + 1} 数量" placeholder="输入数量（Enter 加下一行）" value="${esc(p.qty)}">` +
           '<span class="tone-input-group-addon">件</span></div></div>' +
           `<div class="pbom-plan-hint ${cardErr ? "err" : ""}" data-plan-hint="${idx}">${
             cardErr
@@ -1223,7 +1260,9 @@ export function mountProductBom(
                 : prod
                   ? `已选：${esc(prod.project)} · ${prod.lines.length} 项子件`
                   : "可输入产品名称、内部编码或客户编码搜索"
-          }</div></div>`
+          }</div>` +
+          `<div class="pbom-quick-chips" data-plan-chips="${idx}">${buildFillBoxChips(prod, v.valid ? v.qty : 0, idx)}</div>` +
+          `</div>`
         );
       })
       .join("");
@@ -1247,12 +1286,23 @@ export function mountProductBom(
 
     listEl.querySelectorAll("[data-calc-qty]").forEach((inp) => {
       let tmr = null;
+      inp.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.isComposing) {
+          e.preventDefault();
+          store.plans.push({ key: "", qty: "" });
+          saveDraftPlans(store.plans);
+          patchPlanList();
+          const lastIdx = store.plans.length - 1;
+          listEl.querySelector(`[data-combo-slot="${lastIdx}"] .combo-input`)?.focus();
+        }
+      });
       inp.addEventListener("input", () => {
         const idx = Number(inp.dataset.calcQty);
         store.plans[idx].qty = inp.value;
         saveDraftPlans(store.plans);
         const card = listEl.querySelector(`[data-plan-card="${idx}"]`);
         const hint = listEl.querySelector(`[data-plan-hint="${idx}"]`);
+        const chipsEl = listEl.querySelector(`[data-plan-chips="${idx}"]`);
         const prod = store.plans[idx].key ? catalog.byKey.get(store.plans[idx].key) : null;
         const v = validateQtyInput(inp.value);
         const isErr = Boolean(store.plans[idx].key && !v.empty && !v.valid);
@@ -1267,10 +1317,37 @@ export function mountProductBom(
                 ? `已选：${prod.project} · ${prod.lines.length} 项子件`
                 : "可输入产品名称、内部编码或客户编码搜索";
         }
+        if (chipsEl) {
+          chipsEl.innerHTML = buildFillBoxChips(prod, v.valid ? v.qty : 0, idx);
+        }
         clearTimeout(tmr);
         tmr = setTimeout(patchCalcResults, 120);
       });
     });
+  }
+
+  function buildFillBoxChips(prod, qty, idx) {
+    if (!prod || !qty) return "";
+    const boxDens = [
+      ...new Set(
+        prod.lines.filter((l) => l.denominator > 1).map((l) => l.denominator),
+      ),
+    ].sort((a, b) => a - b);
+    if (!boxDens.length) return "";
+    const den = boxDens[0];
+    const rem = qty % den;
+    if (rem === 0) return "";
+    const upBoxes = ceilSafe(qty / den);
+    const addQty = den - rem;
+    const upTotal = qty + addQty;
+    const downBoxes = Math.floor(qty / den);
+    const downTotal = downBoxes * den;
+    return (
+      `<button type="button" class="pbom-chip-btn is-primary" data-fill-qty="${idx}:${upTotal}">凑满 ${upBoxes} 箱 (+${addQty})</button>` +
+      (downBoxes >= 1
+        ? `<button type="button" class="pbom-chip-btn" data-fill-qty="${idx}:${downTotal}">退至 ${downBoxes} 箱 (-${rem})</button>`
+        : "")
+    );
   }
 
   function getActiveCalcPayload() {
@@ -1312,9 +1389,7 @@ export function mountProductBom(
     const { activePlans, errors, dupBoxProducts } = getActiveCalcPayload();
     if (warnEl) {
       warnEl.innerHTML = dupBoxProducts.length
-        ? notice(
-            `⚠️ 检测到 <strong>${esc(dupBoxProducts.join("、"))}</strong> 被录入了多行且含整箱包材，按行向上取整可能导致多算尾箱材料，建议合并为一行计算。`,
-          )
+        ? `<div class="notice warn between wrap" style="gap:8px"><span>⚠️ <strong>${esc(dupBoxProducts.join("、"))}</strong> 有多行重复且含整箱包材，建议合并避免多算尾箱。</span><button type="button" class="pbom-chip-btn is-primary" data-calc-merge-dups>一键合并同类项</button></div>`
         : "";
     }
 
@@ -1405,54 +1480,63 @@ export function mountProductBom(
       '<th class="pbom-print-only">实发 / 已拣</th>' +
       "</tr></thead><tbody>" +
       (shownTotals.length
-        ? shownTotals
-            .map((t) => {
-              const exp = store.calcExpanded.has(t.key);
-              const ruleTag =
-                t.ruleKind === "mixed"
-                  ? tag("混合", "purple")
-                  : t.ruleKind === "box"
-                    ? tag("整箱", "green")
-                    : tag("直耗", "blue");
-              return (
-                `<tr data-calc-expand="${esc(t.key)}" tabindex="0">` +
-                `<td><div class="cell-primary"><b><span class="mono">${esc(t.code)}</span></b><small>${esc(t.name)}${t.spec ? " · " + esc(t.spec) : ""}</small></div></td>` +
-                `<td class="center-col muted">${esc(t.unit || "—")}</td>` +
-                `<td class="pbom-no-print">${ruleTag}</td>` +
-                `<td class="num-col"><b>${fmtNum(t.need)}</b></td>` +
-                `<td class="num-col pbom-no-print">${fmtNum(t.theo)}${
-                  t.roundExtra > 0
-                    ? `<small class="inv-delta-pos">余 +${fmtNum(t.roundExtra)}</small>`
-                    : ""
-                }</td>` +
-                `<td class="num-col pbom-no-print">${
-                  t.linked
-                    ? `${fmtNum(t.ledgerStock)}<small class="muted">可用 ${fmtNum(t.freeAvail)}</small>`
-                    : '<span class="muted">未建档</span>'
-                }</td>` +
-                `<td class="num-col pbom-no-print">${
-                  !t.linked
-                    ? '<span class="muted">—</span>'
-                    : t.shortage > 0
-                      ? `<span class="inv-delta-neg">缺 ${fmtNum(t.shortage)}</span>`
-                      : tag("充足", "green")
-                }</td>` +
-                `<td><small>${esc(t.bins.slice(0, 3).join("、") || "—")}</small></td>` +
-                `<td class="num-col pbom-no-print"><button type="button" class="tone-btn flat" data-variant="ghost">${exp ? "收起" : `${t.lines} 行`}</button></td>` +
-                `<td class="pbom-print-only">□ _____</td></tr>` +
-                (exp
-                  ? `<tr class="pbom-expand-row pbom-no-print"><td colspan="9"><div class="scroll"><table><thead><tr><th>项目</th><th>产品</th><th>计划量</th><th class="num-col">序</th><th>规则 / 公式</th><th>备注</th><th class="num-col">需求量</th></tr></thead><tbody>` +
-                    t.details
-                      .map(
-                        (d) =>
-                          `<tr><td>${esc(d.project)}</td><td>${esc(d.product_name)} <small class="mono">${esc(d.sku)}</small></td><td class="num-col">${fmtNum(d.planQty)}</td><td class="num-col muted">${d.seq || "—"}</td><td><span class="pbom-formula">${esc(d.formula)}</span></td><td>${esc(d.note || "—")}</td><td class="num-col"><b>${fmtNum(d.need)}</b></td></tr>`,
-                      )
-                      .join("") +
-                    "</tbody></table></div></td></tr>"
-                  : "")
-              );
-            })
-            .join("")
+        ? (() => {
+            const nextTotalsMap = new Map();
+            const cQ = store.calcSearch;
+            const out = shownTotals
+              .map((t) => {
+                const exp = store.calcExpanded.has(t.key);
+                const prevNeed = prevTotalsMap.get(t.key);
+                const changed = prevTotalsMap.size > 0 && prevNeed !== undefined && prevNeed !== t.need;
+                nextTotalsMap.set(t.key, t.need);
+                const ruleTag =
+                  t.ruleKind === "mixed"
+                    ? tag("混合", "purple")
+                    : t.ruleKind === "box"
+                      ? tag("整箱", "green")
+                      : tag("直耗", "blue");
+                return (
+                  `<tr data-calc-expand="${esc(t.key)}" tabindex="0">` +
+                  `<td><div class="cell-primary"><b>${copyUnit(t.code, `<span class="mono">${highlightMatch(t.code, cQ)}</span>`)}</b><small>${highlightMatch(t.name, cQ)}${t.spec ? " · " + highlightMatch(t.spec, cQ) : ""}</small></div></td>` +
+                  `<td class="center-col muted">${esc(t.unit || "—")}</td>` +
+                  `<td class="pbom-no-print">${ruleTag}</td>` +
+                  `<td class="num-col"><b class="${changed ? "num-flash" : ""}">${fmtNum(t.need)}</b></td>` +
+                  `<td class="num-col pbom-no-print">${fmtNum(t.theo)}${
+                    t.roundExtra > 0
+                      ? `<small class="inv-delta-pos">余 +${fmtNum(t.roundExtra)}</small>`
+                      : ""
+                  }</td>` +
+                  `<td class="num-col pbom-no-print">${
+                    t.linked
+                      ? `${fmtNum(t.ledgerStock)}<small class="muted">可用 ${fmtNum(t.freeAvail)}</small>`
+                      : '<span class="muted">未建档</span>'
+                  }</td>` +
+                  `<td class="num-col pbom-no-print">${
+                    !t.linked
+                      ? '<span class="muted">—</span>'
+                      : t.shortage > 0
+                        ? `<span class="inv-delta-neg">缺 ${fmtNum(t.shortage)}</span>`
+                        : tag("充足", "green")
+                  }</td>` +
+                  `<td><small>${esc(t.bins.slice(0, 3).join("、") || "—")}</small></td>` +
+                  `<td class="num-col pbom-no-print"><button type="button" class="tone-btn flat" data-variant="ghost">${exp ? "收起" : `${t.lines} 行`}</button></td>` +
+                  `<td class="pbom-print-only">□ _____</td></tr>` +
+                  (exp
+                    ? `<tr class="pbom-expand-row pbom-no-print"><td colspan="9"><div class="scroll"><table><thead><tr><th>项目</th><th>产品</th><th>计划量</th><th class="num-col">序</th><th>规则 / 公式</th><th>备注</th><th class="num-col">需求量</th></tr></thead><tbody>` +
+                      t.details
+                        .map(
+                          (d) =>
+                            `<tr><td>${esc(d.project)}</td><td>${esc(d.product_name)} <small class="mono">${esc(d.sku)}</small></td><td class="num-col">${fmtNum(d.planQty)}</td><td class="num-col muted">${d.seq || "—"}</td><td><span class="pbom-formula">${esc(d.formula)}</span></td><td>${esc(d.note || "—")}</td><td class="num-col"><b>${fmtNum(d.need)}</b></td></tr>`,
+                        )
+                        .join("") +
+                      "</tbody></table></div></td></tr>"
+                    : "")
+                );
+              })
+              .join("");
+            prevTotalsMap = nextTotalsMap;
+            return out;
+          })()
         : '<tr><td colspan="9" class="empty">当前筛选下无物料</td></tr>') +
       "</tbody></table></div></section>" +
       (store.showCalcDetails
@@ -1602,32 +1686,61 @@ export function mountProductBom(
       `<datalist id="pbomCompList">${compOptions}</datalist>` +
       "</div>";
 
+    let curMode = initialMode;
+    let updatePreview = () => {};
+
+    const cleanAndNormalize = (data) =>
+      normalizeProductBomRow({
+        ...data,
+        seq: Number.isFinite(data.seq) ? data.seq : 0,
+        numerator: Number.isFinite(data.numerator) ? data.numerator : 0,
+        denominator: Number.isFinite(data.denominator) ? data.denominator : 1,
+      });
+
     show(
       title,
       html,
       async (data) => {
-        const cleanData = {
-          ...data,
-          seq: Number.isFinite(data.seq) ? data.seq : 0,
-          numerator: Number.isFinite(data.numerator) ? data.numerator : 0,
-          denominator: Number.isFinite(data.denominator) ? data.denominator : 1,
-        };
-        const payload = normalizeProductBomRow(cleanData);
+        const payload = cleanAndNormalize(data);
         if (isEdit) {
           const res = await api.update(row.id, payload);
+          flashRowId = res.row.id;
           applyLocal("update", res.row);
           if (toast) toast("已更新 BOM 明细");
         } else {
           const res = await api.create(payload);
+          flashRowId = res.row.id;
           applyLocal("create", res.row);
           if (toast) toast("已新增 BOM 明细");
         }
         closeDialog();
       },
       isEdit ? "保存修改" : "确认新增",
+      !isEdit
+        ? {
+            saveAndContinueLabel: "保存并继续新增",
+            saveAndContinue: async (data, form) => {
+              const payload = cleanAndNormalize(data);
+              const res = await api.create(payload);
+              flashRowId = res.row.id;
+              applyLocal("create", res.row);
+              if (toast) toast("已新增子件，可继续录入下一条", { type: "success" });
+              // Keep product/project context, increment seq, clear component fields
+              const seqEl = form.querySelector('[name="seq"]');
+              if (seqEl) seqEl.value = String((Number(payload.seq) || 0) + 1);
+              for (const k of ["component_sku", "component_name", "spec", "unit", "material_attr", "note", "numerator"]) {
+                const el = form.querySelector(`[name="${k}"]`);
+                if (el) el.value = "";
+              }
+              const denEl = form.querySelector('[name="denominator"]');
+              if (denEl) denEl.value = curMode === "box" ? (Number(payload.denominator) > 1 ? String(payload.denominator) : "72") : "1";
+              updatePreview();
+              form.querySelector('[name="component_sku"]')?.focus();
+            },
+          }
+        : {},
     );
 
-    let curMode = initialMode;
     const compInp = dialog.querySelector('[name="component_sku"]');
     const nameInp = dialog.querySelector('[name="component_name"]');
     const specInp = dialog.querySelector('[name="spec"]');
@@ -1638,7 +1751,7 @@ export function mountProductBom(
     const denLbl = dialog.querySelector("#pbomDenLabel");
     const prevEl = dialog.querySelector("#pbomRulePreview");
 
-    const updatePreview = () => {
+    updatePreview = () => {
       const n = Number(numInp.value);
       const d = Number(denInp.value);
       const u = unitInp.value.trim();
@@ -1827,19 +1940,48 @@ export function mountProductBom(
   }
 
   /* ================= 单一事件委托 ================= */
+  shell.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("[data-pbom-sel]")) {
+      lastShiftState = Boolean(e.shiftKey);
+    }
+  });
+
   shell.addEventListener("change", (e) => {
     const selCb = e.target.closest("[data-pbom-sel]");
     if (selCb) {
       const id = Number(selCb.dataset.pbomSel);
-      if (selCb.checked) selectedIds.add(id);
-      else selectedIds.delete(id);
+      const checked = selCb.checked;
+      if (lastShiftState && lastCheckedId != null && lastCheckedId !== id) {
+        const tbody = selCb.closest("tbody") || shell;
+        const boxes = [...tbody.querySelectorAll("[data-pbom-sel]")];
+        const a = boxes.findIndex((b) => Number(b.dataset.pbomSel) === lastCheckedId);
+        const b = boxes.findIndex((b) => Number(b.dataset.pbomSel) === id);
+        if (a >= 0 && b >= 0) {
+          const [lo, hi] = a < b ? [a, b] : [b, a];
+          for (let i = lo; i <= hi; i++) {
+            const box = boxes[i];
+            const bid = Number(box.dataset.pbomSel);
+            box.checked = checked;
+            if (checked) selectedIds.add(bid);
+            else selectedIds.delete(bid);
+          }
+        } else {
+          if (checked) selectedIds.add(id);
+          else selectedIds.delete(id);
+        }
+      } else {
+        if (checked) selectedIds.add(id);
+        else selectedIds.delete(id);
+      }
+      lastCheckedId = id;
+      lastShiftState = false;
       patchBulkBar(shell.querySelector('[data-slot="detail-bulk"]'));
       patchBulkBar(shell.querySelector('[data-slot="flat-bulk"]'));
     }
   });
 
   shell.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && selectedIds.size) {
+    if (e.key === "Escape" && selectedIds.size && !e.target.closest("input,textarea")) {
       selectedIds.clear();
       patchActiveTab();
       return;
@@ -1853,6 +1995,30 @@ export function mountProductBom(
       store.tab = next;
       patchActiveTab();
       shell.querySelector(`[data-pbom-tab="${next}"]`)?.focus();
+      return;
+    }
+    const prodItem = e.target.closest(".pbom-prod-item");
+    if (prodItem && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      const items = [...shell.querySelectorAll('[data-slot="nav-list"] .pbom-prod-item')];
+      const idx = items.indexOf(prodItem);
+      const nextIdx = e.key === "ArrowDown" ? idx + 1 : idx - 1;
+      const nextEl = items[nextIdx];
+      if (nextEl) {
+        store.selectedProductKey = nextEl.dataset.pbomProd;
+        store.detailSearch = "";
+        store.detailMode = "";
+        items.forEach((el) => el.classList.toggle("is-active", el === nextEl));
+        nextEl.focus();
+        nextEl.scrollIntoView?.({ block: "nearest" });
+        patchBomDetail();
+      }
+      return;
+    }
+    const noteEl = e.target.closest("[data-pbom-edit-note]");
+    if (noteEl && (e.key === "Enter" || e.key === " ") && !noteEl.querySelector("input")) {
+      e.preventDefault();
+      noteEl.click();
     }
   });
 
@@ -1955,6 +2121,61 @@ export function mountProductBom(
       }
       return;
     }
+    const noteEl = t.closest("[data-pbom-edit-note]");
+    if (noteEl && canEdit && !noteEl.querySelector("input")) {
+      const id = Number(noteEl.dataset.pbomEditNote);
+      const row = rows.find((r) => r.id === id);
+      if (!row) return;
+      const origHtml = noteEl.innerHTML;
+      const oldVal = row.note || "";
+      const inp = document.createElement("input");
+      inp.type = "text";
+      inp.className = "inline-input is-text";
+      inp.value = oldVal;
+      inp.placeholder = "回车保存，Esc 取消";
+      noteEl.innerHTML = "";
+      noteEl.appendChild(inp);
+      inp.focus();
+      inp.select();
+      let done = false;
+      const cancel = () => {
+        if (done) return;
+        done = true;
+        noteEl.innerHTML = origHtml;
+      };
+      const commit = async () => {
+        if (done) return;
+        const nextVal = inp.value.trim();
+        if (nextVal === oldVal) {
+          cancel();
+          return;
+        }
+        done = true;
+        inp.disabled = true;
+        try {
+          const payload = normalizeProductBomRow({ ...row, note: nextVal });
+          const res = await api.update(row.id, payload);
+          flashRowId = res.row.id;
+          applyLocal("update", res.row);
+          if (toast) toast("已更新备注", { type: "success" });
+        } catch (err) {
+          noteEl.innerHTML = origHtml;
+          if (toast) toast("更新备注失败：" + (err?.message || "请重试"), { type: "error" });
+        }
+      };
+      inp.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          commit();
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          cancel();
+        }
+      });
+      inp.addEventListener("blur", commit);
+      return;
+    }
     const editBtn = t.closest("[data-pbom-edit]");
     if (editBtn) {
       const row = rows.find((r) => r.id === Number(editBtn.dataset.pbomEdit));
@@ -1969,8 +2190,61 @@ export function mountProductBom(
     }
     const delBtn = t.closest("[data-pbom-del]");
     if (delBtn) {
-      const row = rows.find((r) => r.id === Number(delBtn.dataset.pbomDel));
-      if (row) confirmDelete(row);
+      const id = Number(delBtn.dataset.pbomDel);
+      const box = delBtn.closest(".cell-actions");
+      if (!box) return;
+      if (!box.dataset.origHtml) box.dataset.origHtml = box.innerHTML;
+      box.innerHTML =
+        `<span class="popconfirm">删除？` +
+        `<button type="button" class="pc-yes" data-pbom-del-ok="${id}">删</button>` +
+        `<button type="button" class="pc-no" data-pbom-del-no>取消</button></span>`;
+      box.querySelector(".pc-no")?.focus();
+      return;
+    }
+    const delNo = t.closest("[data-pbom-del-no]");
+    if (delNo) {
+      const box = delNo.closest(".cell-actions");
+      if (box && box.dataset.origHtml) {
+        box.innerHTML = box.dataset.origHtml;
+        delete box.dataset.origHtml;
+      }
+      return;
+    }
+    const delOk = t.closest("[data-pbom-del-ok]");
+    if (delOk) {
+      const id = Number(delOk.dataset.pbomDelOk);
+      const row = rows.find((r) => r.id === id);
+      if (!row) return;
+      delOk.disabled = true;
+      const snap = { ...row };
+      delete snap.id;
+      delete snap.created_at;
+      delete snap.updated_at;
+      api
+        .remove(id)
+        .then(() => {
+          applyLocal("delete", id);
+          if (toast) {
+            toast("已删除 BOM 明细", {
+              type: "warn",
+              actionLabel: "撤销",
+              onAction: async () => {
+                try {
+                  const res = await api.create(normalizeProductBomRow(snap));
+                  flashRowId = res.row.id;
+                  applyLocal("create", res.row);
+                  toast("已恢复被删除的明细", { type: "success" });
+                } catch (err) {
+                  toast("撤销失败：" + (err?.message || "请重试"), { type: "error" });
+                }
+              },
+            });
+          }
+        })
+        .catch((err) => {
+          delOk.disabled = false;
+          if (toast) toast("删除失败：" + (err?.message || "请重试"), { type: "error" });
+        });
       return;
     }
     if (t.closest("[data-pbom-clear-sel]")) {
@@ -1983,6 +2257,40 @@ export function mountProductBom(
       return;
     }
     // Calc actions
+    const fillBtn = t.closest("[data-fill-qty]");
+    if (fillBtn) {
+      const [idxStr, qtyStr] = String(fillBtn.dataset.fillQty || "").split(":");
+      const idx = Number(idxStr);
+      if (Number.isInteger(idx) && store.plans[idx] && qtyStr) {
+        store.plans[idx].qty = qtyStr;
+        saveDraftPlans(store.plans);
+        patchPlanList();
+        patchCalcResults();
+        if (toast) toast(`已调整为 ${qtyStr} 件（整箱）`, { type: "success" });
+      }
+      return;
+    }
+    if (t.closest("[data-calc-merge-dups]")) {
+      const merged = new Map();
+      for (const p of store.plans) {
+        if (!p.key) continue;
+        const q = Number(p.qty);
+        const cur = merged.get(p.key);
+        if (cur) {
+          const sum = (Number(cur.qty) || 0) + (Number.isFinite(q) && q > 0 ? q : 0);
+          cur.qty = sum > 0 ? String(sum) : cur.qty;
+        } else {
+          merged.set(p.key, { key: p.key, qty: p.qty });
+        }
+      }
+      const next = [...merged.values()];
+      store.plans = next.length ? next : [{ key: "", qty: "" }];
+      saveDraftPlans(store.plans);
+      patchPlanList();
+      patchCalcResults();
+      if (toast) toast("已合并同类计划产品", { type: "success" });
+      return;
+    }
     if (t.closest("[data-calc-add]")) {
       store.plans.push({ key: "", qty: "" });
       saveDraftPlans(store.plans);
@@ -1991,20 +2299,46 @@ export function mountProductBom(
     }
     const calcDel = t.closest("[data-calc-del]");
     if (calcDel) {
+      const prevPlans = store.plans.map((p) => ({ ...p }));
       store.plans.splice(Number(calcDel.dataset.calcDel), 1);
       if (!store.plans.length) store.plans = [{ key: "", qty: "" }];
       saveDraftPlans(store.plans);
       patchPlanList();
       patchCalcResults();
+      if (prevPlans.some((p) => p.key || p.qty) && toast) {
+        toast("已移除计划行", {
+          type: "info",
+          actionLabel: "撤销",
+          onAction: () => {
+            store.plans = prevPlans;
+            saveDraftPlans(prevPlans);
+            patchPlanList();
+            patchCalcResults();
+          },
+        });
+      }
       return;
     }
     if (t.closest("[data-calc-clear]")) {
+      const prevPlans = store.plans.map((p) => ({ ...p }));
       store.plans = [{ key: "", qty: "" }];
       store.calcExpanded.clear();
       store.showCalcDetails = false;
       saveDraftPlans(store.plans);
       patchPlanList();
       patchCalcResults();
+      if (prevPlans.some((p) => p.key || p.qty) && toast) {
+        toast("已清空排产计划", {
+          type: "info",
+          actionLabel: "撤销",
+          onAction: () => {
+            store.plans = prevPlans;
+            saveDraftPlans(prevPlans);
+            patchPlanList();
+            patchCalcResults();
+          },
+        });
+      }
       return;
     }
     if (t.closest("[data-calc-paste]")) {

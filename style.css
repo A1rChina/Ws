@@ -2941,3 +2941,423 @@ tr.pbom-dup-row td:first-child {
   }
 }
 
+/* ================= Interaction Craft & Micro-Details ================= */
+
+/* 1. Stacked Toast Queue (severity + undo + persistent errors) */
+.toast-stack {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  z-index: 80;
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+  pointer-events: none;
+  max-width: min(460px, 92vw);
+}
+.toast-item {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 14px;
+  border-radius: 10px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 13px;
+  line-height: 1.4;
+  box-shadow: 0 8px 24px rgba(17, 17, 16, 0.2), 0 1px 3px rgba(17, 17, 16, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  animation: toastIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.toast-item.is-error {
+  background: var(--tone-danger);
+  color: #fff;
+}
+.toast-item.is-warn {
+  background: var(--tone-warning-soft);
+  color: var(--tone-warning-ink);
+  border-color: var(--tone-warning);
+}
+.toast-item.is-success::before {
+  content: "✓";
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: rgba(52, 211, 153, 0.22);
+  color: #6ee7b7;
+  font-size: 11px;
+  font-weight: 700;
+  flex: none;
+}
+.toast-item.is-leaving {
+  opacity: 0;
+  transform: translateY(8px) scale(0.98);
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+.toast-action {
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.18);
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.toast-action:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+.toast-item.is-warn .toast-action {
+  background: rgba(138, 79, 0, 0.12);
+}
+.toast-close {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  opacity: 0.72;
+  font-size: 14px;
+  line-height: 1;
+}
+.toast-close:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.18);
+}
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+}
+
+/* 2. Three-Section Drawer (fixed top + scrollable body + fixed bottom bar) */
+dialog[open]:not(.login):not(.finder) {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+dialog:not(.login):not(.finder) .panelTop {
+  flex: none;
+  padding: 16px 22px;
+  margin: 0;
+}
+dialog:not(.login):not(.finder) > form {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+dialog:not(.login):not(.finder) .panelBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 22px;
+  scrollbar-width: thin;
+}
+dialog:not(.login):not(.finder) .panelBottom {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 22px;
+  border-top: 1px solid var(--hair);
+  background: var(--paper);
+}
+dialog .panelBottom .error {
+  flex: 1 1 100%;
+  margin: 0 0 2px;
+  font-size: 12px;
+}
+dialog .panelBottom .dirty-bar {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--tone-warning-soft);
+  color: var(--tone-warning-ink);
+  font-size: 12px;
+  font-weight: 550;
+}
+dialog .panelBottom .tone-btn {
+  min-height: 36px;
+  padding: 0 14px;
+}
+dialog .panelBottom .hint-kbd {
+  margin-right: auto;
+  font-size: 11px;
+  color: var(--muted);
+}
+dialog.finder .result.is-active {
+  background: var(--tone-bg-selected);
+  box-shadow: inset 2px 0 0 var(--ink);
+}
+.field-err-msg {
+  font-size: 12px;
+  color: var(--tone-danger);
+  margin-top: 3px;
+}
+.tone-input.is-field-error {
+  border-color: var(--tone-danger) !important;
+  box-shadow: 0 0 0 2px var(--tone-danger-soft);
+}
+
+/* 3. One-Click Copy Button */
+.copy-unit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+.copy-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  color: var(--muted);
+  opacity: 0;
+  font-size: 11px;
+  flex: none;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+tr:hover .copy-btn,
+.copy-unit:hover .copy-btn,
+.copy-btn:focus-visible,
+.copy-btn.is-copied {
+  opacity: 1;
+}
+.copy-btn:hover {
+  background: var(--tone-bg-hover);
+  color: var(--ink);
+}
+.copy-btn.is-copied {
+  color: var(--tone-success-ink);
+  background: var(--tone-success-soft);
+}
+
+/* 4. Custom Search Box Clear Button + Keyword Highlight */
+.search-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+.search-wrap > input[type="search"] {
+  padding-right: 28px !important;
+}
+.search-wrap > input[type="search"]::-webkit-search-cancel-button {
+  display: none;
+}
+.search-clear {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--muted);
+}
+.search-clear:hover {
+  background: var(--tone-bg-hover);
+  color: var(--ink);
+}
+mark.hl {
+  background: #fef08a;
+  color: #1a1a17;
+  padding: 0 2px;
+  border-radius: 3px;
+}
+
+/* 5. Flash Highlight (Row Save Echo & Number Recalc Pulse) */
+tr.row-flash td,
+.row-flash {
+  animation: rowFlash 1.4s ease-out;
+}
+@keyframes rowFlash {
+  0% {
+    background: var(--tone-warning-soft);
+  }
+  30% {
+    background: #fef3c7;
+  }
+  100% {
+    background: transparent;
+  }
+}
+.num-flash {
+  animation: numPulse 650ms ease-out;
+  border-radius: 4px;
+}
+@keyframes numPulse {
+  0% {
+    background: var(--tone-warning-soft);
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+/* 6. Inline Quick Edit & Popconfirm */
+.inline-editable {
+  cursor: pointer;
+  border-radius: 5px;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border: 1px dashed transparent;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.inline-editable:hover {
+  border-color: var(--tone-border-strong);
+  background: var(--tone-bg-hover);
+}
+.inline-input {
+  height: 26px !important;
+  min-height: 26px !important;
+  padding: 0 6px !important;
+  font-size: 12px !important;
+  width: 78px !important;
+  text-align: right;
+}
+.inline-input.is-text {
+  width: 150px !important;
+  text-align: left;
+}
+.popconfirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 7px;
+  background: var(--tone-danger-soft);
+  border: 1px solid var(--tone-danger);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.popconfirm button {
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-weight: 600;
+}
+.popconfirm .pc-yes {
+  background: var(--tone-danger);
+  color: #fff;
+}
+.popconfirm .pc-no {
+  color: var(--tone-ink-secondary);
+}
+
+/* 7. Cross-page Return Bar */
+.return-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  margin-bottom: 12px;
+  border-radius: var(--tone-radius-md);
+  background: var(--tone-bg-selected);
+  border: 1px solid var(--tone-border-strong);
+  font-size: 13px;
+}
+
+/* 8. Scroll-Aware Frozen Column Shadows & Sticky Header Clone */
+@media (min-width: 761px) {
+  .table-scroll.has-scroll-left .col-sticky-left {
+    box-shadow: inset -1px 0 0 var(--hair), 6px 0 12px -4px rgba(17, 17, 16, 0.1);
+  }
+  .table-scroll.has-scroll-right .col-sticky-right {
+    box-shadow: inset 1px 0 0 var(--hair), -6px 0 12px -4px rgba(17, 17, 16, 0.1);
+  }
+}
+.sticky-head-clone {
+  position: fixed;
+  top: 60px;
+  z-index: 7;
+  overflow: hidden;
+  background: var(--tone-bg);
+  border-bottom: 1px solid var(--hair);
+  box-shadow: 0 3px 10px rgba(17, 17, 16, 0.06);
+  pointer-events: auto;
+}
+.sticky-head-clone table {
+  margin: 0;
+  pointer-events: auto;
+}
+header {
+  position: sticky;
+  top: 0;
+  z-index: 8;
+  background: color-mix(in srgb, var(--tone-bg) 88%, transparent);
+  backdrop-filter: blur(10px);
+}
+
+/* 9. Fill-Box Quick Pill Buttons */
+.pbom-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.pbom-chip-btn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 550;
+  border: 1px solid var(--tone-border-strong);
+  background: var(--paper);
+  color: var(--ink);
+  cursor: pointer;
+}
+.pbom-chip-btn:hover {
+  background: var(--tone-bg-selected);
+  border-color: var(--ink);
+}
+.pbom-chip-btn.is-primary {
+  background: var(--ink);
+  color: var(--paper);
+  border-color: var(--ink);
+}
+.pbom-kbd-hint {
+  font-size: 11px;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.pbom-kbd-hint kbd {
+  font: 500 10px var(--mono);
+  padding: 1px 4px;
+  border-radius: 4px;
+  border: 1px solid var(--hair);
+  background: var(--paper);
+}
+.pbom-prod-item.is-active {
+  box-shadow: inset 3px 0 0 var(--ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast-item,
+  tr.row-flash td,
+  .row-flash,
+  .num-flash {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+

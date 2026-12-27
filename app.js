@@ -265,18 +265,281 @@ const quantityFormat = new Intl.NumberFormat("zh-CN", {
   maximumFractionDigits: 4,
 });
 const fmt = (n) => quantityFormat.format(n);
-function toast(m) {
-  clearTimeout(timer);
-  $("#toast").textContent = m;
-  timer = setTimeout(() => ($("#toast").textContent = ""), 3100);
+const highlightMatch = (text, query) => {
+  const safe = esc(text);
+  const terms = String(query || "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 5);
+  if (!terms.length || !safe) return safe;
+  const escaped = terms.map((t) =>
+    esc(t).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+  );
+  try {
+    return safe.replace(
+      new RegExp(`(${escaped.join("|")})`, "gi"),
+      '<mark class="hl">$1</mark>',
+    );
+  } catch {
+    return safe;
+  }
+};
+
+const copyUnit = (val, displayHtml = null) => {
+  const raw = String(val ?? "");
+  if (!raw) return displayHtml ?? "—";
+  return (
+    `<span class="copy-unit">${displayHtml ?? `<span class="mono">${esc(raw)}</span>`}` +
+    `<button type="button" class="copy-btn" data-copy="${esc(raw)}" title="复制 ${esc(raw)}" aria-label="复制 ${esc(raw)}">⧉</button></span>`
+  );
+};
+
+async function copyToClipboard(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {}
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
 }
+
+document.addEventListener(
+  "wheel",
+  (e) => {
+    const t = document.activeElement;
+    if (t && t.tagName === "INPUT" && t.type === "number" && t === e.target) {
+      t.blur();
+    }
+  },
+  { passive: true },
+);
+
+document.addEventListener("click", (e) => {
+  const cb = e.target.closest("[data-copy]");
+  if (!cb) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const val = cb.dataset.copy;
+  copyToClipboard(val).then((ok) => {
+    if (!ok) return toast("复制失败，请手动选中复制", { type: "warn" });
+    cb.classList.add("is-copied");
+    const prev = cb.textContent;
+    cb.textContent = "✓";
+    setTimeout(() => {
+      cb.classList.remove("is-copied");
+      cb.textContent = prev || "⧉";
+    }, 1200);
+    toast(`已复制：${val}`, { type: "success", duration: 1800 });
+  });
+});
+
+function toast(m, opts = {}) {
+  const stack = document.getElementById("toastStack");
+  if (!stack) return;
+  const text = String(m || "");
+  if (!text) return;
+  const isErr = opts.type === "error" || /失败|错误|无效|拒绝|异常|无法/.test(text) && !opts.type;
+  const type = opts.type || (isErr ? "error" : /已/.test(text) ? "success" : "info");
+  const duration =
+    opts.duration != null
+      ? opts.duration
+      : type === "error"
+        ? 0
+        : opts.actionLabel
+          ? 5200
+          : type === "warn"
+            ? 4500
+            : 2800;
+
+  while (stack.children.length >= 3) stack.firstElementChild.remove();
+  const item = document.createElement("div");
+  item.className = `toast-item is-${type}`;
+  const msgSpan = document.createElement("span");
+  msgSpan.textContent = text;
+  item.appendChild(msgSpan);
+
+  const dismiss = () => {
+    if (!item.isConnected) return;
+    item.classList.add("is-leaving");
+    setTimeout(() => item.remove(), 160);
+  };
+
+  if (opts.actionLabel && typeof opts.onAction === "function") {
+    const ab = document.createElement("button");
+    ab.type = "button";
+    ab.className = "toast-action";
+    ab.textContent = opts.actionLabel;
+    ab.onclick = () => {
+      opts.onAction();
+      dismiss();
+    };
+    item.appendChild(ab);
+  }
+  if (duration === 0 || opts.closable) {
+    const xb = document.createElement("button");
+    xb.type = "button";
+    xb.className = "toast-close";
+    xb.setAttribute("aria-label", "关闭提示");
+    xb.textContent = "×";
+    xb.onclick = dismiss;
+    item.appendChild(xb);
+  }
+  stack.appendChild(item);
+  if (duration > 0) setTimeout(dismiss, duration);
+}
+
+let activeStickyCleanup = null;
+function attachStickyHead(scrollWrap) {
+  if (!scrollWrap) return;
+  const table = scrollWrap.querySelector("table");
+  const thead = table?.querySelector("thead");
+  if (!table || !thead) return;
+  const syncShadows = () => {
+    const maxScroll = Math.max(0, scrollWrap.scrollWidth - scrollWrap.clientWidth);
+    scrollWrap.classList.toggle("has-scroll-left", scrollWrap.scrollLeft > 2);
+    scrollWrap.classList.toggle("has-scroll-right", scrollWrap.scrollLeft < maxScroll - 2);
+  };
+  scrollWrap.addEventListener("scroll", syncShadows, { passive: true });
+  requestAnimationFrame(syncShadows);
+
+  if (activeStickyCleanup) {
+    activeStickyCleanup();
+    activeStickyCleanup = null;
+  }
+  const cloneWrap = document.createElement("div");
+  cloneWrap.className = "sticky-head-clone";
+  cloneWrap.hidden = true;
+  document.body.appendChild(cloneWrap);
+
+  const updateClone = () => {
+    if (!scrollWrap.isConnected || window.innerWidth <= 760) {
+      cloneWrap.hidden = true;
+      return;
+    }
+    const headerH = document.querySelector("header")?.getBoundingClientRect().height || 60;
+    const tr = table.getBoundingClientRect();
+    const sr = scrollWrap.getBoundingClientRect();
+    if (tr.top < headerH && tr.bottom > headerH + 44 && sr.width > 0) {
+      const ths = [...thead.querySelectorAll("th")];
+      const cloneTable = document.createElement("table");
+      cloneTable.className = table.className;
+      cloneTable.style.width = table.getBoundingClientRect().width + "px";
+      cloneTable.style.tableLayout = "fixed";
+      const cg = document.createElement("colgroup");
+      ths.forEach((th) => {
+        const col = document.createElement("col");
+        col.style.width = th.getBoundingClientRect().width + "px";
+        cg.appendChild(col);
+      });
+      cloneTable.appendChild(cg);
+      const cloneHead = thead.cloneNode(true);
+      cloneHead.querySelectorAll("button").forEach((b, i) => {
+        const orig = thead.querySelectorAll("button")[i];
+        if (orig) b.onclick = () => orig.click();
+      });
+      cloneTable.appendChild(cloneHead);
+      cloneWrap.innerHTML = "";
+      cloneWrap.appendChild(cloneTable);
+      cloneWrap.style.top = headerH + "px";
+      cloneWrap.style.left = sr.left + "px";
+      cloneWrap.style.width = sr.width + "px";
+      cloneWrap.scrollLeft = scrollWrap.scrollLeft;
+      cloneWrap.hidden = false;
+    } else {
+      cloneWrap.hidden = true;
+    }
+  };
+  const onWinScroll = () => requestAnimationFrame(updateClone);
+  const onWrapScroll = () => {
+    if (!cloneWrap.hidden) cloneWrap.scrollLeft = scrollWrap.scrollLeft;
+  };
+  window.addEventListener("scroll", onWinScroll, { passive: true });
+  window.addEventListener("resize", onWinScroll, { passive: true });
+  scrollWrap.addEventListener("scroll", onWrapScroll, { passive: true });
+  activeStickyCleanup = () => {
+    window.removeEventListener("scroll", onWinScroll);
+    window.removeEventListener("resize", onWinScroll);
+    scrollWrap.removeEventListener("scroll", onWrapScroll);
+    cloneWrap.remove();
+  };
+}
+
+let returnContext = null;
+function renderReturnBar() {
+  if (!returnContext || returnContext.targetPage !== page) return "";
+  return (
+    `<div class="return-bar">` +
+    `<span>来自 <strong>${esc(returnContext.label)}</strong>${returnContext.detail ? " · " + esc(returnContext.detail) : ""}</span>` +
+    `<button type="button" class="tone-btn" data-variant="secondary" data-a="returnBack">← 返回${esc(returnContext.label)}</button>` +
+    `</div>`
+  );
+}
+
 let syncSeq = 0;
 const trail = [];
-function show(title, html, submit, label = "保存") {
+let modalDirtyCheck = null;
+function requestModalClose() {
+  if (!modal.open) return;
+  if (typeof modalDirtyCheck === "function" && modalDirtyCheck()) {
+    const bottom = modal.querySelector(".panelBottom");
+    if (bottom && !bottom.querySelector(".dirty-bar")) {
+      const bar = document.createElement("div");
+      bar.className = "dirty-bar";
+      bar.innerHTML =
+        '<span>有未保存的修改，确定放弃吗？</span>' +
+        '<div class="row" style="gap:6px">' +
+        '<button type="button" class="tone-btn" data-variant="secondary" data-dirty-stay>继续编辑</button>' +
+        '<button type="button" class="tone-btn" data-variant="destructive" data-dirty-drop>放弃修改</button>' +
+        "</div>";
+      bar.querySelector("[data-dirty-stay]").onclick = () => bar.remove();
+      bar.querySelector("[data-dirty-drop]").onclick = () => {
+        modalDirtyCheck = null;
+        modal.close();
+      };
+      bottom.prepend(bar);
+      return;
+    }
+    return;
+  }
+  modal.close();
+}
+
+modal.addEventListener("cancel", (e) => {
+  if (!s) return;
+  e.preventDefault();
+  requestModalClose();
+});
+modal.addEventListener("mousedown", (e) => {
+  if (!s || e.target !== modal) return;
+  modal._backdropDown = true;
+});
+modal.addEventListener("click", (e) => {
+  if (s && e.target === modal && modal._backdropDown) {
+    modal._backdropDown = false;
+    requestModalClose();
+  }
+});
+
+function show(title, html, submit, label = "保存", opts = {}) {
   if (typeof modal._viewCleanup === "function") {
     modal._viewCleanup();
     modal._viewCleanup = null;
   }
+  modalDirtyCheck = null;
   if (modal.open && s)
     trail.push({
       nodes: [...modal.childNodes],
@@ -285,11 +548,13 @@ function show(title, html, submit, label = "保存") {
       focus: document.activeElement,
     });
   else trail.length = 0;
-  modal.classList.toggle("login", !s);
-  modal.classList.toggle("finder", s && html.includes('id="query"'));
+  const isLogin = !s;
+  const isFinder = s && html.includes('id="query"');
+  modal.classList.toggle("login", isLogin);
+  modal.classList.toggle("finder", isFinder);
   modal.innerHTML =
     '<div class="between panelTop">' +
-    (!s ? document.querySelector(".brand").outerHTML : "") +
+    (isLogin ? document.querySelector(".brand").outerHTML : "") +
     (trail.length ? btn(icon(ChevronLeft, 16) + "返回", "back", "flat") : "") +
     '<h2 id="modalTitle">' +
     title +
@@ -297,49 +562,103 @@ function show(title, html, submit, label = "保存") {
     (s ? btn(icon(X) + '<span class="sr">关闭</span>', "close", "flat") : "") +
     "</div>" +
     (submit
-      ? "<form>" +
-        html +
-        '<div role="alert" class="error tone-field-error"></div>' +
-        '<div class="row" style="justify-content:flex-end">' +
-        (s ? btn("取消", "close", "") : "") +
-        '<button class="primary tone-btn" data-variant="primary">' +
-        label +
-        "</button></div></form>"
-      : '<div class="stack">' + html + "</div>");
+      ? isLogin
+        ? "<form>" +
+          html +
+          '<div role="alert" class="error tone-field-error"></div>' +
+          '<button class="primary tone-btn" data-variant="primary">' +
+          label +
+          "</button></form>"
+        : '<form><div class="panelBody">' +
+          html +
+          '</div><div class="panelBottom">' +
+          '<div role="alert" class="error tone-field-error"></div>' +
+          '<span class="hint-kbd">Ctrl+Enter 保存</span>' +
+          '<button type="button" class="tone-btn" data-variant="secondary" data-modal-cancel>取消</button>' +
+          (opts.saveAndContinue
+            ? `<button type="button" class="tone-btn" data-variant="secondary" data-save-continue>${esc(opts.saveAndContinueLabel || "保存并继续新增")}</button>`
+            : "") +
+          '<button class="primary tone-btn" data-variant="primary">' +
+          label +
+          "</button></div></form>"
+      : `<div class="${isFinder ? "stack" : "panelBody stack"}">` + html + "</div>");
+
   if (modal.querySelector("#itemFilter")) setupItemFilter();
   if (modal.querySelector(".tone-dropzone")) setupDropzones(modal);
   if (!modal.open) modal.showModal();
-  modal.scrollTop = 0;
+  const bodyEl = modal.querySelector(".panelBody");
+  if (bodyEl) bodyEl.scrollTop = 0;
+  else modal.scrollTop = 0;
   if (submit) modal.querySelector("input,select,textarea")?.focus();
   else if (s)
     modal.querySelector("[data-a=close]")?.focus({ preventScroll: true });
+
   if (submit) {
-    $("form").addEventListener("input", (ev) => {
-      if (ev.target?.getAttribute?.("aria-invalid") === "true")
-        ev.target.removeAttribute("aria-invalid");
-    });
-    $("form").onsubmit = async (e) => {
-      e.preventDefault();
+    const form = modal.querySelector("form");
+    const serialize = () => {
+      const fd = new FormData(form);
+      return JSON.stringify([...fd.entries()]);
+    };
+    const initialSnap = serialize();
+    if (s && !opts.skipDirtyCheck) {
+      modalDirtyCheck = () => serialize() !== initialSnap;
+    }
+
+    const cancelBtn = modal.querySelector("[data-modal-cancel]");
+    if (cancelBtn) cancelBtn.onclick = () => requestModalClose();
+
+    const doSubmit = async (keepOpen = false) => {
       if (busy) return;
       busy = true;
-      const form = e.target;
       const data = Object.fromEntries(new FormData(form));
       for (const input of form.querySelectorAll("[type=number]"))
         data[input.name] = input.valueAsNumber;
       const save = form.querySelector(".primary");
+      const contBtn = form.querySelector("[data-save-continue]");
       save.disabled = true;
+      if (contBtn) contBtn.disabled = true;
       save.textContent = s ? "正在保存…" : "正在登录…";
+      const errBox = modal.querySelector(".error");
+      if (errBox) errBox.textContent = "";
       try {
-        await submit(data);
+        if (keepOpen && opts.saveAndContinue) {
+          await opts.saveAndContinue(data, form);
+          const nextSnap = serialize();
+          modalDirtyCheck = () => serialize() !== nextSnap;
+        } else {
+          modalDirtyCheck = null;
+          await submit(data);
+        }
       } catch (err) {
-        const errBox = modal.querySelector(".error");
         if (errBox) errBox.textContent = err.message;
-        else toast(err.message);
+        else toast(err.message, { type: "error" });
       } finally {
         save.disabled = false;
+        if (contBtn) contBtn.disabled = false;
         save.textContent = label;
         busy = false;
       }
+    };
+
+    const contBtn = modal.querySelector("[data-save-continue]");
+    if (contBtn) contBtn.onclick = () => doSubmit(true);
+
+    form.addEventListener("input", (ev) => {
+      if (ev.target?.getAttribute?.("aria-invalid") === "true")
+        ev.target.removeAttribute("aria-invalid");
+      ev.target?.classList?.remove?.("is-field-error");
+      const bar = modal.querySelector(".dirty-bar");
+      if (bar) bar.remove();
+    });
+    form.addEventListener("keydown", (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+        ev.preventDefault();
+        doSubmit(false);
+      }
+    });
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      doSubmit(false);
     };
   }
 }
@@ -911,8 +1230,16 @@ function render() {
                 ? btn("从订单分批", "focus:1", "primary", Plus)
                 : ""
               : "") +
-    '</div></div><div id="body"></div>';
-  if ((page === 3 && planView === "bom") || page === 9)
+    '</div></div>' + renderReturnBar() + '<div id="body"></div>';
+  if (activeStickyCleanup) {
+    activeStickyCleanup();
+    activeStickyCleanup = null;
+  }
+  if ((page === 3 && planView === "bom") || page === 9) {
+    const focusKey = window.__pendingBomKey || "";
+    const focusTab = window.__pendingBomTab || (page === 9 ? "calc" : "bom");
+    window.__pendingBomKey = "";
+    window.__pendingBomTab = "";
     return mountProductBom($("#body"), {
       esc,
       opt,
@@ -926,6 +1253,9 @@ function render() {
       toast,
       fmt,
       csvCell: csvCellSafe,
+      highlightMatch,
+      copyUnit,
+      attachStickyHead,
       canEdit: allow("bom") || allow("packaging"),
       api: createProductBomApi(),
       sites: [...new Set(s.items.map((x) => x.site).filter(Boolean))],
@@ -937,7 +1267,8 @@ function render() {
         key,
         canPick: allow("whPickCreate"),
       }),
-      initialTab: page === 9 ? "calc" : "bom",
+      initialTab: focusTab,
+      initialProductKey: focusKey,
       hideBack: page === 3,
       onBack:
         page === 3
@@ -947,6 +1278,15 @@ function render() {
             }
           : null,
       onOpenPick: () => {
+        returnContext = {
+          targetPage: 6,
+          label: "BOM 与配料",
+          detail: "配料计算",
+          restore: () => {
+            window.__pendingBomTab = "calc";
+            go(9);
+          },
+        };
         whTab = "picks";
         go(6);
       },
@@ -954,6 +1294,7 @@ function render() {
         productBomRows = rows;
       },
     });
+  }
   if (page === 5) {
     renderInventoryPage($("#body"));
     if ($("#site"))
@@ -1037,87 +1378,172 @@ function search() {
   $("#noResults").hidden = count > 0;
 }
 function lookup() {
-  const records = [
-    ...d.orders.map((o) => [
-      "demand:" + o.id,
-      "需求",
-      o.id,
-      o.customer,
-      o.project,
-      o.part,
-      o.owner,
-    ]),
-    ...d.batches.map((b) => [
-      "delivery:" + b.id,
-      "交付",
-      b.id,
-      b.order.customer,
-      b.item.name,
-      b.site,
-      b.po,
-    ]),
-    ...d.plans.map((p) => [
-      "production:" + p.id,
-      "生产",
-      p.id,
-      p.project || "",
-      p.productName,
-      p.sku || "",
-      p.site || "",
-      p.owner,
-    ]),
-    ...s.items.map((i, n) => ["stock:" + n, "库存", i.sku, i.name, i.site]),
-    ...(s.whLocations || []).map((l) => [
-      "whLoc:" + l.id,
-      "库位",
-      l.code,
-      l.id,
-      l.zone,
-      l.site,
-    ]),
-  ];
+  const buildRecords = () => {
+    const bomCat = Array.isArray(productBomRows)
+      ? buildProductBomCatalog(productBomRows)
+      : { products: [] };
+    return [
+      ...bomCat.products.map((pr) => [
+        "jumpBom:" + encodeURIComponent(pr.key),
+        "BOM",
+        pr.sku,
+        pr.product_name,
+        pr.project,
+        pr.customer_code,
+        ...pr.lines.map((l) => l.component_sku + " " + l.component_name).slice(0, 6),
+      ]),
+      ...s.items.map((i, n) => ["stock:" + n, "库存", i.sku, i.name, i.site]),
+      ...d.plans.map((p) => [
+        "production:" + p.id,
+        "生产",
+        p.id,
+        p.project || "",
+        p.productName,
+        p.sku || "",
+        p.site || "",
+        p.owner,
+      ]),
+      ...d.orders.map((o) => [
+        "demand:" + o.id,
+        "需求",
+        o.id,
+        o.customer,
+        o.project,
+        o.part,
+        o.owner,
+      ]),
+      ...d.batches.map((b) => [
+        "delivery:" + b.id,
+        "交付",
+        b.id,
+        b.order?.customer || "",
+        b.item?.name || "",
+        b.site,
+        b.po,
+      ]),
+      ...(s.whLocations || []).map((l) => [
+        "whLoc:" + l.id,
+        "库位",
+        l.code,
+        l.id,
+        l.zone,
+        l.site,
+      ]),
+    ];
+  };
+
+  let records = buildRecords();
+  let activeIdx = 0;
+  let lastMatches = [];
+
   show(
     "全局搜索",
-    '<input class="tone-input" type="search" id="query" placeholder="输入单号、客户、产品或物料名称" aria-label="搜索全部仓库"><div id="results"></div>',
+    '<div class="search-wrap" style="width:100%"><input class="tone-input" style="width:100%" type="search" id="query" placeholder="搜产品 / SKU / BOM子件 / 单号 / 客户 / 库位" aria-label="全局搜索"><button type="button" class="search-clear" id="queryClear" hidden aria-label="清空">×</button></div>' +
+      '<div id="results" style="max-height:56dvh;overflow:auto"></div>' +
+      '<div class="between" style="padding-top:6px;border-top:1px solid var(--hair);font-size:11px;color:var(--muted)"><span class="pbom-kbd-hint"><kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 直达 · <kbd>Esc</kbd> 关闭</span><span id="lookupHint"></span></div>',
   );
   const input = $("#query");
+  const clearBtn = $("#queryClear");
+  const resultsEl = $("#results");
+  const hintEl = $("#lookupHint");
   input.focus();
-  input.oninput = () => {
-    const term = input.value.trim().toLowerCase();
-    const matches = records.filter(([, ...fields]) =>
-      fields.join(" ").toLowerCase().includes(term),
-    );
-    $("#results").innerHTML =
-      "<small>全部仓库 · " +
-      matches.length +
-      " 条结果</small>" +
-      matches
-        .map(([action, kind, id, ...fields]) =>
-          btn(
-            tag(kind) +
-              "<span><b>" +
-              esc(id) +
-              "</b><small>" +
-              esc(fields.join(" · ")) +
-              "</small></span>",
-            action,
-            "result",
-          ),
-        )
-        .join("");
+
+  const drawResults = () => {
+    const rawTerm = input.value.trim();
+    const terms = rawTerm.toLowerCase().split(/\s+/).filter(Boolean);
+    clearBtn.hidden = !input.value;
+    lastMatches = terms.length
+      ? records.filter(([, ...fields]) => {
+          const hay = fields.join(" ").toLowerCase();
+          return terms.every((t) => hay.includes(t));
+        })
+      : records.slice(0, 40);
+    const shown = lastMatches.slice(0, 50);
+    if (activeIdx >= shown.length) activeIdx = 0;
+    if (activeIdx < 0) activeIdx = Math.max(0, shown.length - 1);
+    resultsEl.innerHTML =
+      `<small style="display:block;padding:6px 4px">${terms.length ? `匹配 ${lastMatches.length} 条结果${lastMatches.length > 50 ? "（显示前 50 条）" : ""}` : "快捷直达"}</small>` +
+      (shown.length
+        ? shown
+            .map(([action, kind, id, ...fields], i) => {
+              const previewFields = fields.filter(Boolean).slice(0, 4).join(" · ");
+              return (
+                `<button type="button" data-a="${esc(action)}" class="tone-btn result ${i === activeIdx ? "is-active" : ""}" data-variant="ghost">` +
+                tag(kind, kind === "BOM" ? "green" : kind === "库存" ? "blue" : "purple") +
+                `<span><b>${highlightMatch(id, rawTerm)}</b><small>${highlightMatch(previewFields, rawTerm)}</small></span></button>`
+              );
+            })
+            .join("")
+        : '<div class="empty" style="padding:18px">无匹配结果，请换个关键词</div>');
   };
-  input.oninput();
+
+  input.oninput = () => {
+    activeIdx = 0;
+    drawResults();
+  };
+  clearBtn.onclick = () => {
+    input.value = "";
+    activeIdx = 0;
+    drawResults();
+    input.focus();
+  };
   input.onkeydown = (e) => {
-    if (e.key === "Escape" && !e.isComposing) {
+    if (e.isComposing) return;
+    if (e.key === "Escape") {
       e.preventDefault();
-      modal.close();
+      if (input.value) {
+        input.value = "";
+        activeIdx = 0;
+        drawResults();
+      } else {
+        modal.close();
+      }
       return;
     }
-    if (e.key === "Enter" && !e.isComposing) {
+    const btns = [...resultsEl.querySelectorAll(".result")];
+    if (e.key === "ArrowDown") {
       e.preventDefault();
-      $(".result")?.click();
+      if (btns.length) {
+        activeIdx = (activeIdx + 1) % btns.length;
+        btns.forEach((b, i) => b.classList.toggle("is-active", i === activeIdx));
+        btns[activeIdx].scrollIntoView({ block: "nearest" });
+      }
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (btns.length) {
+        activeIdx = (activeIdx - 1 + btns.length) % btns.length;
+        btns.forEach((b, i) => b.classList.toggle("is-active", i === activeIdx));
+        btns[activeIdx].scrollIntoView({ block: "nearest" });
+      }
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      btns[activeIdx]?.click();
     }
   };
+
+  drawResults();
+  if (!Array.isArray(productBomRows)) {
+    if (hintEl) hintEl.textContent = "正在索引 BOM…";
+    createProductBomApi()
+      .list()
+      .then((res) => {
+        productBomRows = Array.isArray(res?.rows) ? res.rows : [];
+        if (input.isConnected) {
+          records = buildRecords();
+          if (hintEl) hintEl.textContent = `已索引 ${productBomRows.length} 条 BOM`;
+          drawResults();
+        }
+      })
+      .catch(() => {
+        if (hintEl) hintEl.textContent = "";
+      });
+  } else if (hintEl) {
+    hintEl.textContent = `已索引 ${productBomRows.length} 条 BOM`;
+  }
 }
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") $("aside").classList.remove("open");
@@ -1125,6 +1551,42 @@ document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
     e.preventDefault();
     lookup();
+    return;
+  }
+  const tagName = (e.target?.tagName || "").toUpperCase();
+  const isTyping = ["INPUT", "TEXTAREA", "SELECT"].includes(tagName) || e.target?.isContentEditable;
+  if (e.key === "/" && !isTyping && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const searchEl = [
+      ...document.querySelectorAll(
+        "#invSearch, #pbomNavSearch, #pbomFlatSearch, #pbomWhereSearch, #pbomCalcSearch, #search",
+      ),
+    ].find((el) => el.offsetParent !== null);
+    if (searchEl) {
+      e.preventDefault();
+      e.stopPropagation();
+      const prevVal = searchEl.value;
+      const guardUntil = Date.now() + 120;
+      const stripStraySlash = () => {
+        if (Date.now() <= guardUntil && searchEl.value === prevVal + "/") {
+          searchEl.value = prevVal;
+          searchEl.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      };
+      searchEl.focus();
+      searchEl.select?.();
+      searchEl.addEventListener(
+        "beforeinput",
+        (ev) => {
+          if (Date.now() <= guardUntil && ev.data === "/") {
+            ev.preventDefault();
+          }
+        },
+        { once: true },
+      );
+      setTimeout(stripStraySlash, 0);
+      setTimeout(stripStraySlash, 40);
+    }
+    return;
   }
   if (e.target.matches("tr[data-a]") && ["Enter", " "].includes(e.key)) {
     e.preventDefault();
@@ -3988,7 +4450,7 @@ function renderInventoryPage(root) {
     '<section class="tone-card table">' +
     '<div class="inv-toolbar">' +
     '<div class="row wrap">' +
-    `<input class="tone-input" id="invSearch" type="search" aria-label="搜索库存物料" placeholder="搜索编码 / 名称 / 规格 / 批号 / 货主" value="${esc(invState.q)}">` +
+    `<div class="search-wrap"><input class="tone-input" id="invSearch" type="search" aria-label="搜索库存物料" placeholder="搜索编码 / 名称 / 规格 / 批号（/ 聚焦）" value="${esc(invState.q)}"><button type="button" class="search-clear" id="invSearchClear" ${invState.q ? "" : "hidden"} aria-label="清空搜索">×</button></div>` +
     `<select class="tone-input" id="invSort" aria-label="排序方式">` +
     opt("absDiff:desc", "排序：差异绝对值 ↓", `${invState.sortBy}:${invState.sortDir}`) +
     opt("diff:asc", "排序：盘亏优先（差额 ↑）", `${invState.sortBy}:${invState.sortDir}`) +
@@ -4024,6 +4486,22 @@ function renderInventoryPage(root) {
 
   let searchTimer = null;
   let composing = false;
+  const flashKey = window.__flashInvKey || "";
+  window.__flashInvKey = "";
+
+  // Precompute allocation breakdowns for hover tooltips.
+  const delivHeld = new Map();
+  for (const b of d.batches || []) {
+    const k = key(b.site, b.sku);
+    delivHeld.set(k, (delivHeld.get(k) || 0) + (b.ready || 0));
+  }
+  const prodHeld = new Map();
+  for (const p of d.plans || []) {
+    for (const m of p.parts || []) {
+      const k = key(p.site, m.sku);
+      prodHeld.set(k, (prodHeld.get(k) || 0) + (m.held || 0));
+    }
+  }
 
   const patch = () => {
     const kpiBase = buildInventoryRows();
@@ -4061,6 +4539,8 @@ function renderInventoryPage(root) {
         : `共 ${total} 项物料`;
     const resetBtn = wrap.querySelector("[data-inv-reset]");
     if (resetBtn) resetBtn.hidden = !invState.q && invState.chip === "all";
+    const clearBtn = wrap.querySelector("#invSearchClear");
+    if (clearBtn) clearBtn.hidden = !wrap.querySelector("#invSearch").value;
 
     wrap.querySelectorAll("[data-inv-sort]").forEach((btnEl) => {
       const k = btnEl.dataset.invSort;
@@ -4086,8 +4566,13 @@ function renderInventoryPage(root) {
 
     wrapEl.hidden = false;
     emptyEl.hidden = true;
+    const canCount = allow("count");
+    const canLead = allow("lead");
+    const qText = invState.q;
+
     tbody.innerHTML = slice
       .map((r) => {
+        const rowKey = key(r.site, r.sku);
         const diffCls =
           r.diff == null
             ? ""
@@ -4096,6 +4581,7 @@ function renderInventoryPage(root) {
               : r.diff > 0
                 ? "inv-diff-pos"
                 : "";
+        const flashCls = flashKey && flashKey === rowKey ? "row-flash" : "";
         const diffHtml =
           r.diff == null
             ? '<span class="inv-zero">未同步</span>'
@@ -4108,22 +4594,29 @@ function renderInventoryPage(root) {
             : r.unbinned < 0
               ? `<small class="inv-delta-neg">超台账 ${fmt(-r.unbinned)}</small>`
               : "";
-        const canCount = allow("count");
+        const dH = delivHeld.get(rowKey) || 0;
+        const pH = prodHeld.get(rowKey) || 0;
+        const allocTitle = `台账 ${fmt(r.stock)} − 交付占 ${fmt(dH)} − 生产占 ${fmt(pH)} = 未分配 ${fmt(r.free)}`;
+        const leadCell = canLead
+          ? `<span class="inline-editable" data-inv-edit-lead="${r.idx}" title="点击快速修改采购周期">${r.lead ? `${r.lead} <small style="display:inline" class="muted">天</small>` : '<span class="inv-zero">设定</span>'}</span>`
+          : r.lead
+            ? `${r.lead} <small style="display:inline" class="muted">天</small>`
+            : '<span class="inv-zero">—</span>';
         return (
-          `<tr class="${diffCls}" tabindex="0" data-a="stock:${r.idx}">` +
-          `<td class="col-sticky-left"><div class="cell-primary"><b title="${esc(r.sku)}"><span class="mono">${esc(r.sku)}</span></b><small title="${esc(r.name + (r.spec ? " · " + r.spec : ""))}">${esc(r.name)}${r.spec ? " · " + esc(r.spec) : ""}</small></div></td>` +
+          `<tr class="${[diffCls, flashCls].filter(Boolean).join(" ")}" tabindex="0" data-a="stock:${r.idx}">` +
+          `<td class="col-sticky-left"><div class="cell-primary"><b title="${esc(r.sku)}">${copyUnit(r.sku, `<span class="mono">${highlightMatch(r.sku, qText)}</span>`)}</b><small title="${esc(r.name + (r.spec ? " · " + r.spec : ""))}">${highlightMatch(r.name, qText)}${r.spec ? " · " + highlightMatch(r.spec, qText) : ""}</small></div></td>` +
           `<td class="inv-desk-only">${esc(r.site)}</td>` +
           `<td class="center-col inv-desk-only muted">${esc(r.unit || "—")}</td>` +
           `<td class="num-col inv-desk-only">${r.stock === 0 ? '<span class="inv-zero">0</span>' : fmt(r.stock)}</td>` +
           `<td class="num-col inv-desk-only">${fmt(r.binQty)}${unbinnedHint}</td>` +
-          `<td class="num-col inv-desk-only">${r.free <= 0 ? '<span class="inv-delta-neg">0</span>' : `<b>${fmt(r.free)}</b>`}</td>` +
+          `<td class="num-col inv-desk-only" title="${esc(allocTitle)}">${r.free <= 0 ? '<span class="inv-delta-neg">0</span>' : `<b>${fmt(r.free)}</b>`}</td>` +
           `<td class="num-col inv-desk-only">${
             r.erpStock == null
               ? '<span class="inv-zero">—</span>'
               : `${fmt(r.erpStock)}${r.erpAvail != null ? `<small class="muted">可用 ${fmt(r.erpAvail)}</small>` : ""}`
           }</td>` +
           `<td class="num-col">${diffHtml}</td>` +
-          `<td class="num-col inv-desk-only">${r.lead ? `${r.lead} <small style="display:inline" class="muted">天</small>` : '<span class="inv-zero">—</span>'}</td>` +
+          `<td class="num-col inv-desk-only">${leadCell}</td>` +
           `<td class="num-col inv-desk-only">${r.bomCount ? `${r.bomCount}` : '<span class="inv-zero">—</span>'}</td>` +
           `<td class="inv-m-metrics"><div><span>台账</span><b>${fmt(r.stock)}</b></div><div><span>金蝶</span><b>${r.erpStock == null ? "—" : fmt(r.erpStock)}</b></div><div><span>未分配</span><b>${fmt(r.free)}</b></div></td>` +
           `<td class="col-sticky-right num-col"><div class="cell-actions">` +
@@ -4143,6 +4636,7 @@ function renderInventoryPage(root) {
       total,
       invState.pageSize,
     );
+    attachStickyHead(wrapEl);
   };
 
   const exportCsv = () => {
@@ -4185,10 +4679,11 @@ function renderInventoryPage(root) {
       .map((row) => row.map(csvCellSafe).join(","))
       .join("\r\n");
     download(`库存对账_${site || "全部仓库"}_${day()}.csv`, "\uFEFF" + lines, "text/csv;charset=utf-8");
-    toast(`已导出 ${filtered.length} 条库存记录`);
+    toast(`已导出 ${filtered.length} 条库存记录`, { type: "success" });
   };
 
   const searchInput = wrap.querySelector("#invSearch");
+  const clearSearchBtn = wrap.querySelector("#invSearchClear");
   searchInput.addEventListener("compositionstart", () => {
     composing = true;
   });
@@ -4199,6 +4694,7 @@ function renderInventoryPage(root) {
     patch();
   });
   searchInput.addEventListener("input", () => {
+    if (clearSearchBtn) clearSearchBtn.hidden = !searchInput.value;
     if (composing) return;
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
@@ -4207,6 +4703,28 @@ function renderInventoryPage(root) {
       patch();
     }, 150);
   });
+  searchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !e.isComposing) {
+      if (searchInput.value) {
+        e.preventDefault();
+        searchInput.value = "";
+        invState.q = "";
+        invState.page = 1;
+        patch();
+      } else {
+        searchInput.blur();
+      }
+    }
+  });
+  if (clearSearchBtn) {
+    clearSearchBtn.onclick = () => {
+      searchInput.value = "";
+      invState.q = "";
+      invState.page = 1;
+      patch();
+      searchInput.focus();
+    };
+  }
 
   wrap.querySelector("#invSort").onchange = (e) => {
     const [by, dir] = e.target.value.split(":");
@@ -4234,6 +4752,61 @@ function renderInventoryPage(root) {
   });
 
   wrap.addEventListener("click", (e) => {
+    const leadEl = e.target.closest("[data-inv-edit-lead]");
+    if (leadEl) {
+      e.stopPropagation();
+      const idx = Number(leadEl.dataset.invEditLead);
+      const it = s.items[idx];
+      if (!it || leadEl.querySelector("input")) return;
+      const inp = document.createElement("input");
+      inp.type = "number";
+      inp.min = "0";
+      inp.max = "365";
+      inp.step = "1";
+      inp.value = String(it.lead || 0);
+      inp.className = "tone-input inline-input";
+      const origHtml = leadEl.innerHTML;
+      leadEl.innerHTML = "";
+      leadEl.appendChild(inp);
+      inp.focus();
+      inp.select();
+      let done = false;
+      const cancel = () => {
+        if (done) return;
+        done = true;
+        leadEl.innerHTML = origHtml;
+      };
+      const commit = async () => {
+        if (done) return;
+        done = true;
+        const val = Math.floor(Number(inp.value));
+        if (!Number.isFinite(val) || val < 0 || val > 365 || val === (it.lead || 0)) {
+          leadEl.innerHTML = origHtml;
+          return;
+        }
+        window.__flashInvKey = key(it.site, it.sku);
+        try {
+          await sync({ type: "lead", site: it.site, sku: it.sku, lead: val });
+        } catch (err) {
+          toast(err.message || "更新采购周期失败", { type: "error" });
+          leadEl.innerHTML = origHtml;
+        }
+      };
+      inp.addEventListener("click", (ev) => ev.stopPropagation());
+      inp.addEventListener("blur", cancel);
+      inp.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          commit();
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          cancel();
+        }
+      });
+      return;
+    }
+
     const chipBtn = e.target.closest("[data-inv-chip]");
     if (chipBtn) {
       invState.chip = chipBtn.dataset.invChip;
@@ -4282,12 +4855,33 @@ function renderInventoryPage(root) {
       e.stopPropagation();
       const val = actBtn.dataset.invAct;
       if (val.startsWith("count:")) {
-        command("count", Number(val.slice(6)));
+        const idx = Number(val.slice(6));
+        const it = s.items[idx];
+        if (it) window.__flashInvKey = key(it.site, it.sku);
+        command("count", idx);
       } else if (val.startsWith("detail:")) {
         const it = s.items[Number(val.slice(7))];
         if (it) info(it);
       } else if (val.startsWith("loc:")) {
         const [st, sk] = val.slice(4).split("|").map(decodeURIComponent);
+        const prevSite = site;
+        const prevChip = invState.chip;
+        const prevQ = invState.q;
+        const prevPage = invState.page;
+        returnContext = {
+          targetPage: 6,
+          label: "库存管理",
+          detail: `${prevSite || "全部仓库"}${prevQ ? " · 搜索「" + prevQ + "」" : ""} · 第 ${prevPage} 页`,
+          restore: () => {
+            site = prevSite;
+            invState.chip = prevChip;
+            invState.q = prevQ;
+            invState.page = prevPage;
+            q = "";
+            page = 5;
+            render();
+          },
+        };
         site = st;
         q = sk;
         whTab = "";
@@ -4702,8 +5296,21 @@ document.addEventListener("click", (e) => {
       aside.classList.add("open");
       break;
     case "close":
-      if (s) modal.close();
+      if (s) requestModalClose();
       break;
+    case "returnBack": {
+      const ctx = returnContext;
+      returnContext = null;
+      if (ctx?.restore) ctx.restore();
+      break;
+    }
+    case "jumpBom": {
+      if (modal.open) modal.close();
+      window.__pendingBomKey = decodeURIComponent(id);
+      window.__pendingBomTab = "bom";
+      go(9);
+      break;
+    }
     case "go":
       if (id === "0") queue = "";
       go(id);
