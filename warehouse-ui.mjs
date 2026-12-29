@@ -1,3 +1,4 @@
+import { activePick, issueBalances } from "./material-issues.mjs";
 import {
   BrowserMultiFormatReader,
   BrowserQRCodeSvgWriter,
@@ -140,11 +141,14 @@ export function warehouseRows({ s, whTab, site, esc, fmt, tag }) {
   }
 
   if (whTab === "docs") {
-    const heads = "单号 方向 业务类型 仓库 物料编码 源库位 目标库位 数量 关联单据 操作人 时间";
+    const issues = new Map();
+    for (const r of issueBalances(s))
+      issues.set(r.doc.id, (issues.get(r.doc.id) || 0) + r.remaining);
+    const heads = "单号 方向 业务类型 仓库 物料编码 库位 目标库位 数量 关联单据 操作人 时间";
     const rows = s.whDocs
       .filter((doc) => !site || doc.site === site)
       .map((doc) => [
-        "",
+        issues.has(doc.id) || doc.sourceDocId ? "whReturnDoc:" + (doc.sourceDocId || doc.id) : "",
         esc(doc.id),
         tag(
           doc.direction,
@@ -154,13 +158,17 @@ export function warehouseRows({ s, whTab, site, esc, fmt, tag }) {
               ? "green"
               : "purple",
         ),
-        esc(doc.bizType),
+        esc(doc.bizType) + (issues.get(doc.id) > 0
+          ? " " + tag("可退 " + fmt(issues.get(doc.id)), "orange")
+          : issues.has(doc.id) ? " " + tag("已结清", "green") : ""),
         esc(doc.site),
         esc(doc.sku),
-        esc(locMap.get(doc.locId)?.code || doc.locId),
+        esc([...new Set((doc.lots || [doc]).map((r) =>
+          locMap.get(r.locId)?.code || r.locId || "未上架"))].join("、")),
         esc(doc.toLocId ? locMap.get(doc.toLocId)?.code || doc.toLocId : "—"),
         fmt(doc.qty),
-        esc(doc.batchId || doc.planId || doc.ref || "—"),
+        esc(doc.sourceDocId ? [doc.planId, doc.sourceDocId, doc.note].filter(Boolean).join(" · ")
+          : doc.batchId || [doc.planId, doc.ref].filter(Boolean).join(" · ") || "—"),
         esc(doc.operator),
         new Date(doc.time).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" }),
       ]);
@@ -527,6 +535,7 @@ export function openWarehouseModal(t, id, ctx) {
           `<label class="tone-field" id="whOutBatchWrap">关联交付批次（可选，联动发货）<select class="tone-input" name="batchId" id="whOutBatch">${opt("", "不关联交付批次（仅扣减台账）")}${openBatches(selLoc.site, selSku)
             .map((b) => opt(b.id, `${b.id} · ${b.dest} · 可发 ${fmt(b.ready)}`))
             .join("")}</select></label>` +
+          '<label class="tone-field" id="whOutPlanWrap" style="display:none">关联生产计划（可选，抵扣计划用料）<select class="tone-input" name="planId"></select></label>' +
           qtyGroup("出库数量", "qty", 1, 1, "件") +
           field("拣货/出库单号", "ref", "text", "拣货出库"),
         (a) =>
@@ -536,6 +545,7 @@ export function openWarehouseModal(t, id, ctx) {
             locId: a.locId,
             sku: a.sku,
             batchId: a.bizType === "交付拣货" ? a.batchId : "",
+            planId: a.bizType === "生产领料" ? a.planId : "",
             qty: +a.qty,
             ref: a.ref,
           }),
@@ -551,6 +561,13 @@ export function openWarehouseModal(t, id, ctx) {
       const refreshBatches = () => {
         const chosen = s.whLocations.find((l) => l.id === locSel.value);
         if (!chosen || !batchSel) return;
+        const planWrap = modal.querySelector("#whOutPlanWrap");
+        planWrap.style.display = typeSel.value === "生产领料" ? "" : "none";
+        planWrap.querySelector("select").innerHTML =
+          opt("", "不关联计划（可从出入库流水退料）") +
+          d.plans.filter((p) => p.site === chosen.site && p.left > 0 &&
+            p.parts.some((m) => m.sku === skuSel.value))
+            .map((p) => opt(p.id, p.id + " · " + p.productName)).join("");
         const list = openBatches(chosen.site, skuSel.value);
         batchSel.innerHTML =
           opt("", "不关联交付批次（仅扣减台账）") +
@@ -1121,6 +1138,69 @@ export function openWarehouseModal(t, id, ctx) {
       return true;
     }
 
+    case "whIssueSplit": {
+      const [docId, lotIndex] = JSON.parse(id);
+      const source = issueBalances(s).find((r) => r.doc.id === docId && r.index === lotIndex);
+      if (!source || !allow("whIssueSplit")) return true;
+      show("核对余料归属",
+        notice(esc(docId + " · " + source.doc.sku) + " · 待分配 " + fmt(source.remaining) +
+          "。请先登记实退数量，再按原单填写各计划留用量。确认后将用于齐套、补料和完工，不改变仓库库存。") +
+        source.planIds.map((pid, i) => field(esc(pid), "qty" + i, "number", 0,
+          'min="0" step="0.0001" max="' + source.remaining + '"')).join("") +
+        field("核对依据", "ref", "text", "", 'maxlength="80"'),
+        (a) => sync({
+          type: "whIssueSplit", id: docId, lotIndex, ref: a.ref,
+          quantities: source.planIds.map((_, i) => a["qty" + i]),
+        }), "确认归属");
+      return true;
+    }
+    case "whReturnPlan":
+    case "whReturnTask":
+    case "whReturnDoc": {
+      const plan = t === "whReturnPlan" && d.plans.find((p) => p.id === id);
+      const rows = issueBalances(s).filter((r) => plan ? r.planIds.includes(id)
+        : t === "whReturnTask" ? r.task?.id === id : r.doc.id === id);
+      const editable = (r) => allow("whReturn") && r.remaining > 0 && !activePick(r.task);
+      const canSubmit = rows.some(editable);
+      const cards = rows.map((r, i) => {
+        const { doc, task, locId } = r;
+        const material = s.items.find((it) => it.site === doc.site && it.sku === doc.sku);
+        const loc = s.whLocations.find((l) => l.id === locId && l.site === doc.site);
+        const history = s.whDocs.filter((x) => x.sourceDocId === doc.id && x.lotIndex === r.index);
+        const part = plan && plan.parts.find((m) => m.material === material);
+        const name = [doc.sku, material?.name !== doc.sku && material?.name, material?.unit || part?.unit].filter(Boolean).join(" · ");
+        return '<section class="tone-card box stack">' +
+          '<div class="between"><b>' + esc(name) + '</b>' + tag("可退 " + fmt(r.remaining), r.remaining ? "green" : "purple") + '</div>' +
+          '<small>' + esc([doc.id, doc.ref, doc.site, loc?.code || locId || "未上架",
+            r.batchNo && "批次 " + r.batchNo, ...r.planIds].filter(Boolean).join(" · ")) + '</small>' +
+          '<div>实发 ' + fmt(r.qty) + ' · 已耗 ' + fmt(r.used) + ' · 已退 ' + fmt(r.returned) + '</div>' +
+          (part && part.issued > part.need ? '<b>本计划该物料合计多领 ' + fmt(part.issued - part.need) + '</b>' : "") +
+          (r.planIds.length > 1 ? notice("历史合并单未按计划拆分，以上为整单数量。请核对所有关联计划后退料。") : "") +
+          (r.planIds.length > 1 && editable(r)
+            ? btn("核对余料归属", "whIssueSplit:" + JSON.stringify([doc.id, r.index])) : "") +
+          (!doc.lots || doc.legacy ? notice("历史出库未记录批次和完整库位，请核对实物、已耗量和退料库位。") : "") +
+          history.map((h) => '<small>' + esc([h.id, "退回 " + fmt(h.qty), h.locId || "未上架", h.operator, h.note].join(" · ")) + '</small>').join("") +
+          (activePick(task) ? btn("请先取消领料单 " + esc(task.id), "whPick:" + task.id)
+            : editable(r) ?
+              optField("本次实退数量", "qty" + i, "number", "", 'min="0" step="0.0001" max="' + r.remaining + '" placeholder="留空不退"') +
+              '<label class="tone-field">退料库位<select class="tone-input" name="loc' + i + '">' +
+              (!locId ? opt("", "未上架（仅回台账）") : !loc?.active ? opt("", "请选择同仓库位") : "") +
+              locOptions(doc.site, locId) + '</select></label>' : "") +
+          '</section>';
+      });
+      show("生产退料 · " + esc(id),
+        notice(canSubmit ? "请按实收数量登记。确认后增加原仓台账和所选库位库存，已领未退的余料可继续用于生产。" :
+          !allow("whReturn") ? "请由仓库或管理员核对实物后确认退料。" : "当前没有可直接退回的物料。") +
+          cards.join("") + (canSubmit ? field("退料原因 / 单号", "ref", "text", "", 'maxlength="80" placeholder="例如：计划减量，退回未使用的包材"') : ""),
+        canSubmit ? (a) => sync({
+          type: "whReturn", id, ref: a.ref,
+          rows: rows.flatMap((r, i) => editable(r) && a["qty" + i] ? [{
+            docId: r.doc.id, lotIndex: r.index, qty: a["qty" + i], locId: a["loc" + i],
+          }] : []),
+        }) : null, "确认退料入库");
+      return true;
+    }
+
     case "whPick": {
       const task = (s.whPickTasks || []).find((t) => t.id === id);
       if (!task) return true;
@@ -1155,6 +1235,8 @@ export function openWarehouseModal(t, id, ctx) {
             )
             .join("") +
           "</div>" +
+          (task.items.some((l) => l.pickedQty > 0)
+            ? btn("生产退料 / 记录", "whReturnTask:" + task.id) : "") +
           (task.status !== "已完成" && task.status !== "已取消" && allow("whPickCancel")
             ? '<div class="row">' + btn("取消领料单", `whPickCancel:${task.id}`, "") + "</div>"
             : ""),
@@ -1207,7 +1289,7 @@ export function openWarehouseModal(t, id, ctx) {
       if (!task) return true;
       show(
         "取消领料单",
-        notice(`确认取消领料单 ${esc(task.id)}？取消后将从 PDA 待办中移除。`),
+        notice(`确认取消领料单 ${esc(task.id)}？取消后将从 PDA 待办中移除。已拣数量不会自动回库，收回实物后请在本单登记生产退料。`),
         () => sync({ type: "whPickCancel", taskId: task.id }),
         "确认取消",
       );

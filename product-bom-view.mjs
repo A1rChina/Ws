@@ -1685,9 +1685,23 @@ export function mountProductBom(
   }
 
   function enrichPackTotals(calcResult, ledger) {
+    const byPlan = new Map(calcResult.planResults.map(({ plan }) => [plan.id, plan]));
     return calcResult.totals.map((t) => {
       const k = (t.code || "").toUpperCase();
-      const stockItems = ledger.itemBySku.get(k) || [];
+      // Deduct the balance per plan so surplus on one plan cannot offset another.
+      const byId = new Map();
+      for (const row of t.details) {
+        byId.set(row.planId, round4((byId.get(row.planId) || 0) + row.need));
+      }
+      let credited = 0;
+      for (const [id, need] of byId) {
+        const part = byPlan.get(id)?.parts?.find((m) => m.sku.toUpperCase() === k);
+        credited = round4(credited + Math.min(need, part?.issued || 0));
+      }
+      const need = round4(t.need - credited);
+      const stockItems = (ledger.itemBySku.get(k) || []).filter(
+        (it) => !t.sites.length || t.sites.includes(it.site),
+      );
       const linked = stockItems.length > 0;
       const ledgerStock = linked
         ? round4(stockItems.reduce((sum, x) => sum + (x.stock || 0), 0))
@@ -1700,10 +1714,12 @@ export function mountProductBom(
             ),
           )
         : null;
-      const shortage = linked ? round4(Math.max(0, t.need - ledgerStock)) : null;
+      const shortage = linked ? round4(Math.max(0, need - ledgerStock)) : null;
       const bins = [...(ledger.binsBySku.get(k) || [])].filter(Boolean);
       return {
         ...t,
+        need,
+        credited,
         linked,
         ledgerStock,
         freeAvail,
@@ -1890,7 +1906,7 @@ export function mountProductBom(
       return;
     }
 
-    const pendingIssuePlans = selectedPlans.filter((p) => packStatusOf(p) !== "已配料");
+    const pendingIssuePlans = selectedPlans.filter((p) => packStatusOf(p) === "待配料" && p.left > 0);
     const sitesSet = new Set(selectedPlans.map((p) => p.site).filter(Boolean));
     const canPickDispatch =
       Boolean(onIssuePackagingPick) &&
@@ -1955,7 +1971,7 @@ export function mountProductBom(
         : "") +
       "</div></div>" +
       (pendingIssuePlans.length < selectedPlans.length
-        ? `<div style="padding:8px 14px;border-bottom:1px solid var(--hair);font-size:12px;color:var(--muted)">已选 ${selectedPlans.length} 张计划，其中 <b>${selectedPlans.length - pendingIssuePlans.length}</b> 张已标识「已配料」，本次发料仅处理剩余 <b>${pendingIssuePlans.length}</b> 张。</div>`
+        ? `<div style="padding:8px 14px;border-bottom:1px solid var(--hair);font-size:12px;color:var(--muted)">已选 ${selectedPlans.length} 张计划，其中 <b>${selectedPlans.length - pendingIssuePlans.length}</b> 张已配料、待拣或完工，本次发料仅处理剩余 <b>${pendingIssuePlans.length}</b> 张。</div>`
         : "") +
       '<div class="table-scroll"><table><thead><tr>' +
       "<th>包材 / 规格</th>" +
@@ -1984,7 +2000,7 @@ export function mountProductBom(
                 `<td><div class="cell-primary"><b>${copyUnit(t.code, `<span class="mono">${highlightMatch(t.code, store.packSearch)}</span>`)}</b><small>${highlightMatch(t.name, store.packSearch)}${t.spec ? " · " + highlightMatch(t.spec, store.packSearch) : ""}</small></div></td>` +
                 `<td class="center-col muted">${esc(t.unit || "—")}</td>` +
                 `<td class="pbom-no-print">${ruleTag}</td>` +
-                `<td class="num-col"><b>${fmtNum(t.need)}</b></td>` +
+                `<td class="num-col"><b>${fmtNum(t.need)}</b>${t.credited ? `<small>已领抵扣 ${fmtNum(t.credited)}</small>` : ""}</td>` +
                 `<td class="num-col pbom-no-print">${fmtNum(t.theoretical)}${
                   t.roundExtra > 0
                     ? `<small class="inv-delta-pos">余 +${fmtNum(t.roundExtra)}</small>`
@@ -2024,7 +2040,7 @@ export function mountProductBom(
         ? `<section id="pbomPackDetails" class="tone-card table pbom-no-print">` +
           `<div class="pbom-pane-bar"><h2>包装配料计算明细 · ${calcResult.details.length} 行</h2>` +
           '<button type="button" class="tone-btn flat" data-variant="ghost" data-pack-toggle-details>收起</button></div>' +
-          '<div class="table-scroll"><table><thead><tr><th>计划单号</th><th>开工日</th><th>项目</th><th>产品</th><th class="num-col">待产数</th><th>包材编码</th><th>包材名称</th><th>规则 / 公式</th><th class="num-col">应领</th></tr></thead><tbody>' +
+          '<div class="table-scroll"><table><thead><tr><th>计划单号</th><th>开工日</th><th>项目</th><th>产品</th><th class="num-col">待产数</th><th>包材编码</th><th>包材名称</th><th>规则 / 公式</th><th class="num-col">BOM 需求</th></tr></thead><tbody>' +
           calcResult.details
             .map(
               (d) =>
@@ -2984,7 +3000,7 @@ export function mountProductBom(
       const enriched = enrichPackTotals(calcResult, ledger);
       exportCsv(
         "包装配料汇总单.csv",
-        ["包材编码", "包材名称", "规格型号", "单位", "计料类别", "应领数量", "理论净耗", "取整余量", "当前台账", "未分配可用", "库存缺口", "推荐库位", "关联计划", "涉及项目", "实发数量", "复核签名"],
+        ["包材编码", "包材名称", "规格型号", "单位", "计料类别", "应领数量", "已领抵扣", "理论净耗", "取整余量", "当前台账", "未分配可用", "库存缺口", "推荐库位", "关联计划", "涉及项目", "实发数量", "复核签名"],
         enriched.map((x) => [
           x.code,
           x.name,
@@ -2992,6 +3008,7 @@ export function mountProductBom(
           x.unit,
           x.ruleKind === "mixed" ? "整箱+辅材" : x.ruleKind === "box" ? "按整箱" : "包装辅材",
           x.need,
+          x.credited,
           x.theoretical,
           x.roundExtra,
           x.ledgerStock ?? "",
@@ -3006,25 +3023,18 @@ export function mountProductBom(
       );
       return;
     }
-    if (t.closest("[data-pack-pick-issue]")) {
-      const { selectedPlans, calcResult, ledger } = getCurrentPackSelection();
-      const pending = selectedPlans.filter((p) => packStatusOf(p) !== "已配料");
+    const dispatch = t.closest("[data-pack-pick-issue]");
+    if (dispatch || t.closest("[data-pack-direct-issue]")) {
+      const { selectedPlans, ledger } = getCurrentPackSelection();
+      const pending = selectedPlans.filter((p) => packStatusOf(p) === "待配料" && p.left > 0);
       if (!pending.length) {
-        toast?.("所选计划均已标识「已配料」");
+        toast?.("没有待配料的未完工计划");
         return;
       }
-      onIssuePackagingPick?.(pending, enrichPackTotals(calcResult, ledger));
-      return;
-    }
-    if (t.closest("[data-pack-direct-issue]")) {
-      const { selectedPlans, calcResult, ledger } = getCurrentPackSelection();
-      const pending = selectedPlans.filter((p) => packStatusOf(p) !== "已配料");
-      if (!pending.length) {
-        toast?.("所选计划均已标识「已配料」");
-        return;
-      }
-      onDirectIssuePackaging?.(pending, enrichPackTotals(calcResult, ledger));
-      return;
+      const totals = enrichPackTotals(calculatePackagingForPlans(catalog, pending), ledger)
+        .filter((t) => t.need > 0);
+      if (dispatch) onIssuePackagingPick?.(pending, totals);
+      else onDirectIssuePackaging?.(pending, totals);
     }
   });
 

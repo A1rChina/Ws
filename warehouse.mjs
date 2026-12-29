@@ -1,8 +1,5 @@
-import {
-  computeBomLineNeed,
-  isPackagingMaterial,
-  round4,
-} from "./product-bom.mjs";
+import { round4 } from "./product-bom.mjs";
+import { activePick, clearPacking, issueBalances, issueLots } from "./material-issues.mjs";
 
 export const locationTypes = [
   "成品位",
@@ -199,6 +196,102 @@ export function applyWarehouseAction(s, a, user, ctx) {
       return `${bizType} · ${loc.code} +${qty}（${sku}）· ${ref}`;
     }
 
+    case "whIssueSplit": {
+      const reason = word(a.ref);
+      const source = issueBalances(s).find((r) => r.doc.id === a.id && r.index === a.lotIndex);
+      ensure(source && source.planIds.length > 1 && source.remaining > 0, "没有待核对的合并出库余额");
+      ensure(!activePick(source.task), "请先取消未完成的领料单");
+      const { doc, planIds, locId, batchNo } = source;
+      ensure(Array.isArray(a.quantities) && a.quantities.length === planIds.length, "请逐张核对关联计划");
+      const assigned = [];
+      let total = 0;
+      for (const [i, planId] of planIds.entries()) {
+        const qty = a.quantities[i];
+        ensure(Number.isFinite(qty) && qty >= 0 && qty === round4(qty), "分配数量无效");
+        if (qty) assigned.push({ planId, locId, batchNo, qty });
+        total = round4(total + qty);
+      }
+      ensure(total === source.remaining, "分配合计须等于原单余额 " + source.remaining);
+      // Keep the original index for prior receipts. New allocations have distinct indices.
+      if (!doc.lots) {
+        doc.lots = [{ qty: doc.qty, locId }];
+        doc.legacy = true;
+      }
+      const original = doc.lots[source.index];
+      original.qty = round4(original.qty - total);
+      doc.lots.push(...assigned);
+      return reason + " · " + doc.sku + " · " +
+        assigned.map((r) => r.planId + " " + r.qty).join("、");
+    }
+
+    case "whReturn": {
+      const reason = word(a.ref);
+      ensure(Array.isArray(a.rows) && a.rows.length > 0 && a.rows.length <= 500,
+        "请填写本次实退数量，每次最多 500 行");
+      const balances = new Map(issueBalances(s).map((r) => [JSON.stringify([r.doc.id, r.index]), r]));
+      const additions = new Map();
+      const affected = new Set();
+      // Validate the entire receipt before changing either stock ledger.
+      const receipt = a.rows.map((row) => {
+        const key = JSON.stringify([row.docId, row.lotIndex]);
+        const source = balances.get(key);
+        ensure(source, "原领料出库明细不存在或重复");
+        balances.delete(key);
+        const { doc, task, planIds, batchNo } = source;
+        ensure(!activePick(task), "请先取消未完成的领料单，再按实收数量退料");
+        const qty = row.qty;
+        ensure(Number.isFinite(qty) && qty > 0 && round4(qty) === qty,
+          "退料数量须大于 0，最多四位小数");
+        ensure(qty <= source.remaining, doc.sku + " 超过可退数量 " + source.remaining);
+        const it = item(doc.site, doc.sku);
+        const locId = row.locId ?? source.locId;
+        if (locId) {
+          const loc = s.whLocations.find((l) => l.id === locId && l.site === doc.site && l.active);
+          ensure(loc, "退料库位不存在、已停用或不属于原仓库");
+          const total = round4((additions.get(locId) || 0) + qty);
+          ensure(!loc.capacity || round4(locationUsed(s, locId) + total) <= loc.capacity,
+            "超过库位容量 " + loc.code);
+          additions.set(locId, total);
+        } else {
+          ensure(!source.locId && locId === "", "请选择退料库位");
+        }
+        planIds.forEach((pid) => affected.add(pid));
+        return { doc, it, locId, qty, batchNo, planIds, lotIndex: source.index };
+      });
+      for (const { doc, it, locId, qty, batchNo, planIds, lotIndex } of receipt) {
+        const { site, sku } = doc;
+        it.stock = round4(it.stock + qty);
+        if (locId) {
+          const bin = s.whStocks.find((w) => w.site === site && w.sku === sku &&
+            w.locId === locId && (w.batchNo || "") === batchNo);
+          if (bin) {
+            bin.qty = round4(bin.qty + qty);
+            bin.updatedAt = now;
+          } else s.whStocks.push({ site, sku, locId, batchNo, qty, updatedAt: now });
+        }
+        s.whDocs.unshift({
+          id: nextDocId(s, "RT"), direction: "入库", bizType: "生产退料",
+          site, sku, locId, toLocId: "", qty, batchNo, batchId: "",
+          planId: planIds.join(","), sourceDocId: doc.id, lotIndex,
+          ref: doc.id, operator: user.name, time: now, note: reason,
+        });
+      }
+      if (affected.size) {
+        const plans = analyze(s).plans;
+        for (const p of s.plans) {
+          if (!affected.has(p.id) || p.packStatus !== "已配料") continue;
+          const plan = plans.find((r) => r.id === p.id);
+          const returned = receipt.filter((row) => row.planIds.includes(p.id));
+          const missing = returned.some(({ doc }) =>
+            plan.parts.some((m) => m.sku === doc.sku && m.packToIssue > 0));
+          const allBack = returned.some(({ doc }) => doc.bizType.startsWith("包装")) &&
+            !plan.issues.some((r) => r.remaining && r.doc.bizType.startsWith("包装"));
+          if (missing || allBack) clearPacking(p);
+        }
+      }
+      return reason + " · " + receipt.map(({ doc, qty }) => doc.id + " " + doc.sku + " +" + qty).join("、");
+    }
+
     case "whOutbound": {
       const loc = s.whLocations.find((l) => l.id === a.locId);
       ensure(loc, "库位不存在");
@@ -219,6 +312,12 @@ export function applyWarehouseAction(s, a, user, ctx) {
       const binQty = binRows.reduce((n, w) => n + w.qty, 0);
       ensure(qty <= binQty, `库位 ${loc.code} 可用库存不足（当前 ${binQty}）`);
 
+      const planId = optText(a.planId);
+      if (bizType === "生产领料" && planId) {
+        const plan = s.plans.find((p) => p.id === planId);
+        ensure(plan && plan.site === loc.site && plan.done < plan.qty, "请选择同仓未完工的生产计划");
+      }
+      const lots = bizType === "生产领料" ? issueLots(binRows, qty, [{ planId, qty }]) : undefined;
       let linkedBatchId = "";
       if (bizType === "交付拣货" && a.batchId) {
         const b = s.batches.find((x) => x.id === a.batchId);
@@ -259,7 +358,8 @@ export function applyWarehouseAction(s, a, user, ctx) {
         toLocId: "",
         qty,
         batchId: linkedBatchId,
-        planId: optText(a.planId),
+        planId,
+        lots,
         ref,
         operator: user.name,
         time: now,
@@ -387,24 +487,22 @@ export function applyWarehouseAction(s, a, user, ctx) {
         const targets = uniquePlanIds.map((pid) => {
           const p = analyzedPlans.find((x) => x.id === pid);
           ensure(p && p.left > 0, `生产计划不存在或已全部完工：${pid}`);
+          ensure(!p.activeTasks.length && !p.sharedIssue, "请先处理未完成的领料单或历史合并发料：" + pid);
+          ensure(p.packStatus === "待配料", "计划已配料：" + pid);
           return p;
         });
         const sitesSet = new Set(targets.map((p) => p.site).filter(Boolean));
         ensure(sitesSet.size <= 1, "所选计划分属不同仓库，请按同一仓库分别下发包装领料单");
         site = a.site ? word(a.site) : [...sitesSet][0] || "";
         ensure(site, "所选生产计划尚未关联仓库，无法下发 PDA 领料单");
+        ensure(targets.every((p) => !p.site || p.site === site), "领料仓库与计划不一致");
         planIds = targets.map((p) => p.id);
         planId = planIds[0];
 
         const agg = new Map();
         for (const plan of targets) {
           for (const part of plan.parts || []) {
-            const subLines = Array.isArray(part.lines) && part.lines.length ? part.lines : [part];
-            const packSubs = subLines.filter(isPackagingMaterial);
-            if (!packSubs.length) continue;
-            const need = round4(
-              packSubs.reduce((sum, sub) => sum + computeBomLineNeed(sub, plan.left).need, 0),
-            );
+            const need = part.packToIssue;
             if (need <= 0) continue;
             const skuKey = String(part.sku || "").toUpperCase();
             if (!agg.has(skuKey)) {
@@ -414,13 +512,15 @@ export function applyWarehouseAction(s, a, user, ctx) {
                 unit: part.unit || part.material?.unit || "",
                 ruleLabel: part.ruleLabel || "",
                 needQty: 0,
+                shares: [],
               });
             }
             const cur = agg.get(skuKey);
+            cur.shares.push({ planId: plan.id, qty: need });
             cur.needQty = round4(cur.needQty + need);
           }
         }
-        ensure(agg.size > 0, "所选生产计划暂未维护包装物料 BOM");
+        ensure(agg.size > 0, "所选计划没有待领包装物料");
         const missingSkus = [];
         for (const entry of agg.values()) {
           const matched = s.items.find(
@@ -448,6 +548,7 @@ export function applyWarehouseAction(s, a, user, ctx) {
               locId: loc.locId,
               locCode: loc.locCode,
               needQty: m.needQty,
+              shares: m.shares,
               pickedQty: 0,
               done: false,
             };
@@ -468,8 +569,9 @@ export function applyWarehouseAction(s, a, user, ctx) {
         planId = plan.id;
         planIds = [plan.id];
         title = optText(a.title) || `生产领料 · ${plan.id}（${plan.sku}）`;
-        lines = plan.parts.map((m, idx) => {
-          const needQty = m.need !== undefined ? m.need : round4(m.rate * plan.left);
+        ensure(!plan.activeTasks.length && !plan.sharedIssue, "请先处理未完成的领料单或历史合并发料");
+        lines = plan.parts.filter((m) => m.need > m.issued).map((m, idx) => {
+          const needQty = round4(m.need - m.issued);
           const loc = suggestLoc(site, m.sku);
           return {
             lineId: "L" + (idx + 1),
@@ -518,6 +620,7 @@ export function applyWarehouseAction(s, a, user, ctx) {
         });
       }
 
+      ensure(lines.length, "该计划没有待领物料");
       s.whPickTasks.unshift({
         id,
         category,
@@ -560,6 +663,9 @@ export function applyWarehouseAction(s, a, user, ctx) {
       ensure(qty <= binQty + 1e-9, `库位 ${loc.code} 可用库存不足（当前 ${binQty}）`);
       ensure(qty <= it.stock + 1e-9, `超过库存台账数量（台账 ${it.stock}）`);
 
+      ensure(qty > 0, "拣料数量至少为 0.0001");
+      const lots = issueLots(binRows, qty, line.shares || [{ planId: task.planIds?.length > 1 ? "" : task.planId, qty }],
+        line.shares ? line.pickedQty : 0);
       it.stock = round4(Math.max(0, it.stock - qty));
       let left = qty;
       for (const w of binRows) {
@@ -606,7 +712,9 @@ export function applyWarehouseAction(s, a, user, ctx) {
         toLocId: "",
         qty,
         batchId: "",
-        planId: task.planId || "",
+        planId: [...new Set(lots.map((r) => r.planId))].join(","),
+        taskId: task.id,
+        lots,
         ref: `${task.id} · ${line.lineId}`,
         operator: user.name,
         time: now,

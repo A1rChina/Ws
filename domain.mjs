@@ -1,3 +1,4 @@
+import { activePick, clearPacking, issueBalances, issueLots, taskPlans } from "./material-issues.mjs";
 import { importInstant } from "./instant.mjs";
 import {
   kinds,
@@ -22,7 +23,6 @@ import {
 } from "./warehouse.mjs";
 import {
   buildProductBomCatalog,
-  calculatePackagingForPlans,
   computeBomLineNeed,
   findBomForPlan,
   isPackagingMaterial,
@@ -77,6 +77,8 @@ export const rights = {
     "whLocation",
     "whInbound",
     "whOutbound",
+    "whReturn",
+    "whIssueSplit",
     "whMove",
     "whPickCreate",
     "whPickDo",
@@ -592,9 +594,13 @@ export function analyze(s, bomRows = null) {
       };
     });
   const planDate = (p) => p.startDate || p.due || "";
+  const balances = issueBalances(s);
+  const activeTasks = (s.whPickTasks || []).filter(activePick);
   const plans = [...s.plans]
     .sort((a, b) => planDate(a).localeCompare(planDate(b)))
     .map((p) => {
+      const issues = balances.filter((r) => r.planIds.includes(p.id));
+      const sharedIssue = issues.some((r) => r.planIds.length > 1 && r.remaining > 0);
       const item = getItem(p.site, p.sku);
       const left = p.qty - p.done;
       const unifiedBom = findBomForPlan(p, bomCatalog);
@@ -611,8 +617,14 @@ export function analyze(s, bomRows = null) {
         const material = getItem(item?.site || p.site, g.sku);
         const lineCalcs = g.lines.map((sub) => computeBomLineNeed(sub, left));
         const need = round4(lineCalcs.reduce((sum, c) => sum + c.need, 0));
+        const sources = issues.filter((r) => r.remaining > 0 && r.planIds.length === 1 &&
+          (material ? r.doc.site === material.site && r.doc.sku === material.sku
+            : !p.site && r.doc.sku.toUpperCase() === g.sku.toUpperCase()));
+        const issued = round4(sources.reduce((sum, r) => sum + r.remaining, 0));
+        const packNeed = round4(g.lines.reduce((sum, line, i) =>
+          sum + (isPackagingMaterial(line) ? lineCalcs[i].need : 0), 0));
         const held = material
-          ? allocate(material.site, material.sku, need)
+          ? round4(Math.min(issued, need) + allocate(material.site, material.sku, round4(need - issued)))
           : 0;
         const gap = round4(Math.max(0, need - held));
         const isBox = lineCalcs.some((c) => c.rule === "per_box");
@@ -652,6 +664,9 @@ export function analyze(s, bomRows = null) {
           formula,
           material: material || null,
           missingItem: !material,
+          sources,
+          issued,
+          packToIssue: round4(packNeed - issued),
           need,
           held,
           gap,
@@ -678,6 +693,9 @@ export function analyze(s, bomRows = null) {
         packTaskId: p.packTaskId || "",
         packRef: p.packRef || "",
         packPartCount,
+        issues,
+        sharedIssue,
+        activeTasks: activeTasks.filter((t) => taskPlans(t).includes(p.id)),
       };
     });
   return { orders, plans, batches, available };
@@ -1059,13 +1077,13 @@ export function apply(
       ensure(dateChanged || qtyChanged || resetPack, "未作任何变更");
       const parts = [];
       if (dateChanged) parts.push(`开工日 ${prevDate} → ${nextDate}`);
+      if (qtyChanged) {
+        const task = (s.whPickTasks || []).find((t) => activePick(t) && taskPlans(t).includes(p.id));
+        ensure(!task, "请先取消未完成的领料单 " + task?.id + "，已拣物料可在计划详情退回");
+      }
       if (qtyChanged) parts.push(`数量 ${prevQty} → ${nextQty}`);
-      if (resetPack) {
-        p.packStatus = "";
-        p.packedAt = "";
-        p.packedBy = "";
-        p.packRef = "";
-        p.packMode = "";
+      if (resetPack || (nextQty > prevQty && p.packStatus === "已配料")) {
+        clearPacking(p);
         parts.push("已重置为待配料");
       }
       const refText =
@@ -1083,6 +1101,8 @@ export function apply(
       const p = analyze(s, bomRows).plans.find((p) => p.id === a.id);
       ensure(p && p.item, "该计划尚未关联仓库与内部编码，暂不可完工入库");
       ensure(num(a.qty) <= p.ready, "超过齐套可生产数量");
+      ensure(!p.sharedIssue, "请在生产退料中核对历史合并单的余料归属");
+      note = word(a.ref);
       for (const m of p.parts) {
         ensure(m.material, "仓库中缺少子件档案 " + m.sku);
         const deduct = round4(
@@ -1091,11 +1111,19 @@ export function apply(
             0,
           ),
         );
-        m.material.stock = round4(Math.max(0, m.material.stock - deduct));
+        // Use material already on the line first. Only backflush the shortfall.
+        let pending = deduct;
+        for (const r of [...m.sources].reverse()) {
+          if (!pending) break;
+          const used = Math.min(r.remaining, pending);
+          r.doc.consumed ??= {};
+          r.doc.consumed[r.index] = round4(r.used + used);
+          pending = round4(pending - used);
+        }
+        m.material.stock = round4(m.material.stock - pending);
       }
       p.item.stock = round4(p.item.stock + a.qty);
       s.plans.find((r) => r.id === a.id).done += a.qty;
-      note = word(a.ref);
       break;
     }
     case "packIssue": {
@@ -1116,70 +1144,21 @@ export function apply(
       const pendingTargets = a.force
         ? targets
         : targets.filter((p) => p.packStatus !== "已配料");
-      const bomCatalog =
-        Array.isArray(bomRows) && bomRows.length
-          ? buildProductBomCatalog(bomRows)
-          : null;
+      const analyzed = analyze(s, bomRows).plans;
       const calcBySiteSku = new Map();
-      const totalPackLines = [];
-
-      if (bomCatalog) {
-        const res = calculatePackagingForPlans(bomCatalog, pendingTargets);
-        for (const dLine of res.details) {
-          if (dLine.need <= 0 || !dLine.component_sku) continue;
-          totalPackLines.push(dLine);
-          const k = JSON.stringify([
-            dLine.site || "",
-            String(dLine.component_sku).toUpperCase(),
-          ]);
-          const prev = calcBySiteSku.get(k);
-          if (prev) prev.need = round4(prev.need + dLine.need);
-          else
-            calcBySiteSku.set(k, {
-              site: dLine.site || "",
-              sku: dLine.component_sku,
-              name: dLine.component_name || dLine.component_sku,
-              unit: dLine.unit || "",
-              need: dLine.need,
-            });
-        }
-      } else {
-        const analyzedPlans = analyze(s, bomRows).plans;
-        for (const rawPlan of pendingTargets) {
-          const ap = analyzedPlans.find((x) => x.id === rawPlan.id);
-          if (!ap) continue;
-          for (const part of ap.parts || []) {
-            const subLines =
-              Array.isArray(part.lines) && part.lines.length ? part.lines : [part];
-            const packSubs = subLines.filter(isPackagingMaterial);
-            if (!packSubs.length) continue;
-            const need = round4(
-              packSubs.reduce(
-                (sum, sub) => sum + computeBomLineNeed(sub, ap.left).need,
-                0,
-              ),
-            );
-            if (need <= 0) continue;
-            totalPackLines.push({
-              planId: rawPlan.id,
-              component_sku: part.sku,
-              need,
-            });
-            const k = JSON.stringify([
-              rawPlan.site || "",
-              String(part.sku).toUpperCase(),
-            ]);
-            const prev = calcBySiteSku.get(k);
-            if (prev) prev.need = round4(prev.need + need);
-            else
-              calcBySiteSku.set(k, {
-                site: rawPlan.site || "",
-                sku: part.sku,
-                name: part.name || part.sku,
-                unit: part.unit || "",
-                need,
-              });
-          }
+      for (const target of pendingTargets) {
+        const plan = analyzed.find((p) => p.id === target.id);
+        ensure(plan.left > 0, "计划已完工：" + plan.id);
+        ensure(!plan.activeTasks.length && !plan.sharedIssue,
+          "请先处理未完成的领料单或历史合并发料：" + plan.id);
+        for (const part of plan.parts) {
+          if (!part.packToIssue) continue;
+          const k = key(plan.site, part.sku.toUpperCase());
+          if (!calcBySiteSku.has(k))
+            calcBySiteSku.set(k, { site: plan.site, sku: part.sku, need: 0, shares: [] });
+          const line = calcBySiteSku.get(k);
+          line.need = round4(line.need + part.packToIssue);
+          line.shares.push({ planId: plan.id, qty: part.packToIssue });
         }
       }
 
@@ -1210,10 +1189,9 @@ export function apply(
         const findItem = (siteName, skuCode) => {
           const u = String(skuCode || "").toUpperCase();
           if (siteName) {
-            const exact = s.items.find(
+            return s.items.find(
               (i) => i.site === siteName && String(i.sku || "").toUpperCase() === u,
             );
-            if (exact) return exact;
           }
           return s.items.find((i) => String(i.sku || "").toUpperCase() === u) || null;
         };
@@ -1239,13 +1217,12 @@ export function apply(
           const bins = s.whStocks
             .filter((w) => w.site === it.site && w.sku === it.sku && w.qty > 0)
             .sort((x, y) => y.qty - x.qty);
-          let lastLocId = bins[0]?.locId || "";
+          const lots = issueLots(bins, takeQty, reqLine.shares);
           for (const w of bins) {
             if (left <= 1e-9) break;
             const take = round4(Math.min(w.qty, left));
             w.qty = round4(w.qty - take);
             w.updatedAt = now;
-            lastLocId = w.locId;
             left = round4(left - take);
           }
           s.whStocks = s.whStocks.filter((w) => w.qty > 1e-9);
@@ -1256,11 +1233,12 @@ export function apply(
             bizType: "包装发料",
             site: it.site,
             sku: it.sku,
-            locId: lastLocId,
+            locId: lots[0].locId,
+            lots,
             toLocId: "",
             qty: takeQty,
             batchId: "",
-            planId: pendingTargets.map((p) => p.id).join(","),
+            planId: [...new Set(lots.map((r) => r.planId))].join(","),
             ref: issueRef,
             operator: user.name,
             time: now,
@@ -1275,6 +1253,7 @@ export function apply(
         p.packedBy = user.name;
         p.packRef = issueRef;
         p.packMode = "direct";
+        p.packTaskId = "";
       }
       note = [
         issueRef,
@@ -1307,6 +1286,8 @@ export function apply(
     case "whLocation":
     case "whInbound":
     case "whOutbound":
+    case "whReturn":
+    case "whIssueSplit":
     case "whMove":
     case "whPickCreate":
     case "whPickDo":

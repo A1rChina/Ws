@@ -211,6 +211,8 @@ const types = {
   whLocation: "维护库位",
   whInbound: "入库上架",
   whOutbound: "出库拣货",
+  whReturn: "生产退料",
+  whIssueSplit: "核对余料归属",
   whMove: "库位移动",
   whPickCreate: "下发领料单",
   whPickDo: "领料拣料",
@@ -730,7 +732,12 @@ async function sync(a) {
       .catch(() => {});
   }
   if (a) {
-    if (a.type === "packIssue") {
+    if (a.type === "whReturn") {
+      toast("已退料入库 · " + a.rows.length + " 笔", {
+        type: "success", actionLabel: "查看流水",
+        onAction: () => { whTab = "docs"; go(6); },
+      });
+    } else if (a.type === "packIssue") {
       toast(
         `已完成包装发料（${a.planIds?.length || 0} 张计划已标识「已配料」）`,
         {
@@ -3295,7 +3302,7 @@ function attachPlanMatrixInteractions() {
       if (allow("revise") && plan.done < plan.qty) {
         openMatrixEditPopover(chip, plan);
       } else {
-        open("production", plan.id);
+        command("production", plan.id);
       }
       return;
     }
@@ -3391,8 +3398,10 @@ function openMatrixEditPopover(chipEl, plan) {
       ? `<button type="button" class="pm-qbtn is-accent" data-round-box="${boxDen}">凑整箱(${boxDen})</button>`
       : "") +
     `</div>` +
+    (plan.issues.some((r) => r.remaining)
+      ? '<div class="pm-pop-sub">已领物料不会自动回库。减量后请在「详情 → 生产退料」核对余料。</div>' : "") +
     (isPacked
-      ? `<label class="pm-pop-check" id="pmResetPackWrap" hidden><input type="checkbox" name="resetPackStatus" value="1"> <span>数量变更后重置为「待配料」以便重新配包材</span></label>`
+      ? `<label class="pm-pop-check" id="pmResetPackWrap" hidden><input type="checkbox" name="resetPackStatus" value="1"> <span>重置为「待配料」，保留已领余料（增量时自动重置）</span></label>`
       : "") +
     `<label class="tone-field">调整备注（选填）<input class="tone-input" type="text" name="ref" maxlength="80" placeholder="矩阵排产调整"></label>` +
     `<div class="pm-pop-err tone-field-error" role="alert"></div>` +
@@ -3457,7 +3466,7 @@ function openMatrixEditPopover(chipEl, plan) {
     form.querySelector("[data-pop-cancel]").onclick = close;
     form.querySelector("[data-open-detail]").onclick = () => {
       close();
-      open("production", plan.id);
+      command("production", plan.id);
     };
     const goPack = form.querySelector("[data-go-pack]");
     if (goPack) {
@@ -5294,6 +5303,10 @@ function command(type, id) {
                 (p.packedAt ? " · " + beijing(p.packedAt) : ""),
             ],
           ) +
+          p.activeTasks.map((task) => btn("查看 / 取消领料单 " + esc(task.id), "whPick:" + task.id)).join("") +
+          (p.sharedIssue ? notice("历史合并发料尚有未分配余额。请在「生产退料 / 记录」中核对余料归属，再补料或完工。") : "") +
+          (p.issues.length ? btn("生产退料 / 记录", "whReturnPlan:" + p.id,
+            allow("whReturn") && p.issues.some((r) => r.remaining) ? "primary" : "") : "") +
           (p.parts
             .map((m) => {
               const unitText = m.unit ? " " + esc(m.unit) : "";
@@ -5303,6 +5316,8 @@ function command(type, id) {
                 " · 需 " +
                 fmt(m.need) +
                 unitText +
+                (m.issued ? " · 已领未用 " + fmt(m.issued) : "") +
+                (m.issued > m.need ? " · 多领 " + fmt(m.issued - m.need) : "") +
                 " · 缺 " +
                 fmt(m.gap) +
                 (m.ruleLabel ? "（" + esc(m.ruleLabel) + "）" : "");
@@ -5317,13 +5332,10 @@ function command(type, id) {
           (p.item
             ? btn("查看产出物料", "stock:" + s.items.indexOf(p.item))
             : "") +
-          (p.packTaskId && planPackStatus(p) === "待拣料"
-            ? btn("查看包装领料单", "whPick:" + p.packTaskId)
-            : "") +
-          (p.left && planPackStatus(p) === "待配料"
+          (p.left && !p.activeTasks.length && planPackStatus(p) === "待配料"
             ? btn("去包装配料", "navSub:bom:pack")
             : "") +
-          (p.left && p.parts.length
+          (p.left && !p.activeTasks.length && p.parts.some((m) => m.need > m.issued)
             ? act("whPickCreate", "plan:" + p.id, "", "下发领料单")
             : "") +
           (p.ready ? act("finish", id) : "") +
@@ -5331,6 +5343,8 @@ function command(type, id) {
       );
     case "revise":
       return edit(
+        (p.issues.some((r) => r.remaining)
+          ? notice("调整数量不会自动退料。请在生产计划详情的「生产退料」中核对余料，由仓库按实收数量入库。") : "") +
         pair(
           field("新开工日期", "startDate", "date", p.startDate || p.due),
           unitField("计划数量", "qty", p.qty, Math.max(1, p.done || 0), "件"),

@@ -433,6 +433,7 @@ test("D1 登录、动态权限、会话撤销和过期", async (t) => {
             "domain.mjs",
             "demand.mjs",
             "warehouse.mjs",
+            "material-issues.mjs",
             "auth.mjs",
             "legacy.mjs",
             "instant.mjs",
@@ -2176,6 +2177,7 @@ test("D1 统一 product_bom 迁移与 /api/product-bom 增删改查（支持重�
             "domain.mjs",
             "demand.mjs",
             "warehouse.mjs",
+            "material-issues.mjs",
             "auth.mjs",
             "legacy.mjs",
             "instant.mjs",
@@ -2512,3 +2514,143 @@ test("生产计划矩阵快捷修改：拖拽改期、变更数量（不低于�
 
 
 
+
+const warehouseUser = { name: "仓管", role: "仓库" };
+function returnFixture() {
+  const s = fixture();
+  for (const [id, qty] of [["W1", 60], ["W2", 40]]) {
+    s.whLocations.push({ site: "一厂", id, code: id, capacity: 100, active: true });
+    s.whStocks.push({ site: "一厂", locId: id, sku: "X", batchNo: id + "-批", qty });
+  }
+  return s;
+}
+function receipt(doc, qty, lotIndex = 0, locId) {
+  return {
+    type: "whReturn", ref: "计划减量", rows: [{ docId: doc.id, lotIndex, qty, locId }],
+  };
+}
+
+test("部分拣料先取消，退料不能超退、跨仓、超容或越权，整单失败不入账", () => {
+  const s = returnFixture();
+  apply(s, { type: "whPickCreate", planId: "A", id: "PK" });
+  apply(s, { type: "whPickDo", taskId: "PK", lineId: "L1", qty: 30 });
+  const doc = s.whDocs[0];
+  const action = receipt(doc, 12);
+  assert.throws(() => apply(s, action), /取消/);
+  assert.throws(() => apply(s, { type: "revise", id: "A", qty: 10 }), /取消/);
+  apply(s, { type: "whPickCancel", taskId: "PK" });
+  apply(s, { type: "revise", id: "A", qty: 10 });
+  assert.equal(s.items[2].stock, 70);
+  assert.throws(() => apply(s, action, { role: "生产计划" }), /权限/);
+  assert.throws(() => apply(s, action, { role: "只读" }), /权限/);
+  s.whLocations.push({ site: "二厂", id: "W3", capacity: 0, active: true });
+  s.whLocations[1].capacity = 45;
+  const before = structuredClone(s);
+  for (const qty of [0, -1, 0.00001, NaN, 31, "1"]) assert.throws(() => apply(s, receipt(doc, qty)));
+  assert.throws(() => apply(s, receipt(doc, 1, 0, "W3")), /原仓库/);
+  assert.throws(() => apply(s, receipt(doc, 6, 0, "W2")), /容量/);
+  assert.throws(() => apply(s, { ...action, rows: [...action.rows, ...action.rows] }), /重复/);
+  assert.throws(() => apply(s, { ...action, ref: " " }), /必填/);
+  assert.throws(() => apply(s, receipt(doc, 2, 5)), /不存在/);
+  assert.deepEqual(s, before);
+  apply(s, action, warehouseUser);
+  assert.equal(s.items[2].stock, 82);
+  assert.equal(s.whStocks[0].qty, 42);
+  assert.equal(s.whDocs[0].sourceDocId, doc.id);
+  assert.equal(s.whDocs[0].operator, "仓管");
+  assert.equal(s.whDocs[0].note, "计划减量");
+  assert.equal(s.logs[0].type, "whReturn");
+  assert.throws(() => apply(s, receipt(s.whDocs[0], 1)), /不存在/);
+  assert.throws(() => apply(s, receipt(doc, 19)), /超过可退/);
+  apply(s, { type: "whPickCreate", planId: "A" });
+  assert.equal(s.whPickTasks[0].items[0].needQty, 2);
+});
+
+test("生产领料完工按净领料冲抵，已消耗部分不可重复退回", () => {
+  const s = returnFixture();
+  apply(s, { type: "whPickCreate", planId: "A", id: "PK" });
+  for (const [locId, qty] of [["W1", 60], ["W2", 20]])
+    apply(s, { type: "whPickDo", taskId: "PK", lineId: "L1", locId, qty });
+  const [latest, first] = s.whDocs;
+  assert.equal(analyze(s).plans[0].ready, 40);
+  apply(s, { type: "finish", id: "A", qty: 25, ref: "入库" });
+  assert.equal(s.items[2].stock, 20);
+  assert.throws(() => apply(s, receipt(first, 11)), /可退数量 10/);
+  apply(s, { type: "revise", id: "A", qty: 25 });
+  apply(s, { ...receipt(first, 10), rows: [...receipt(first, 10).rows, ...receipt(latest, 20).rows] });
+  assert.equal(s.items[2].stock, 50);
+  assert.equal(s.whStocks.find((w) => w.batchNo === "W1-批").qty, 10);
+  assert.equal(s.whStocks.find((w) => w.batchNo === "W2-批").qty, 40);
+  assert.throws(() => apply(s, receipt(latest, 1)), /可退数量 0/);
+});
+
+test("合并包装发料按计划和批次退回，保留在用余料，只补发差额", () => {
+  for (const mode of ["direct", "pick"]) {
+    const s = returnFixture();
+    for (const it of s.items.slice(0, 2)) it.bom[0].name = "封箱胶带";
+    for (const p of s.plans) p.qty = 20;
+    if (mode === "direct") {
+      apply(s, { type: "packIssue", planIds: ["A", "B"] });
+    } else {
+      apply(s, { type: "whPickCreate", id: "PK", scope: "packaging", planIds: ["A", "B"] });
+      for (const qty of [10, 50, 20])
+        apply(s, { type: "whPickDo", taskId: "PK", lineId: "L1", locId: qty === 20 ? "W2" : "W1", qty });
+    }
+    const plans = () => analyze(s).plans;
+    assert.deepEqual(plans().map((p) => p.parts[0].issued), [40, 40]);
+    apply(s, { type: "revise", id: "B", qty: 15 });
+    const r = plans()[1].issues.find((r) => r.locId === "W2");
+    apply(s, receipt(r.doc, 10, r.index));
+    assert.equal(plans()[1].packStatus, "已配料");
+    apply(s, receipt(r.doc, 1.2222, r.index, "W1"));
+    assert.equal(s.whStocks.find((w) => w.locId === "W1" && w.batchNo === "W2-批").qty, 1.2222);
+    assert.deepEqual(plans().map((p) => p.packStatus), ["已配料", "待配料"]);
+    assert.equal(plans()[1].parts[0].packToIssue, 1.2222);
+    apply(s, { type: "packIssue", planIds: ["B"] });
+    assert.equal(s.whDocs[0].qty, 1.2222);
+    assert.equal(s.items[2].stock, 30);
+    assert.deepEqual(plans().map((p) => p.parts[0].issued), [40, 30]);
+  }
+});
+
+test("包装退料只认实扣库存，兼容未上架及旧出库流水", () => {
+  const s = fixture();
+  s.items[0].bom[0].name = "封箱胶带";
+  s.items[2].stock = 7;
+  apply(s, { type: "packIssue", planIds: ["A"], deductStock: false });
+  assert.equal(analyze(s).plans[0].issues.length, 0);
+  apply(s, { type: "revise", id: "A", resetPackStatus: true });
+  apply(s, { type: "packIssue", planIds: ["A"], allowShortage: true });
+  const doc = s.whDocs[0];
+  assert.throws(() => apply(s, receipt(doc, 8)), /可退数量 7/);
+  delete doc.lots;
+  doc.planId = "A,B";
+  assert.equal(analyze(s).plans[1].sharedIssue, true);
+  apply(s, receipt(doc, 7));
+  assert.equal(s.items[2].stock, 7);
+  assert.equal(s.whStocks.length, 0);
+  assert.equal(analyze(s).plans[0].packStatus, "待配料");
+  assert.throws(() => apply(s, receipt(doc, 1)), /超过可退/);
+});
+
+test("历史合并单退回一部分后，仓库可核对留用归属且不重复入库", () => {
+  const s = returnFixture();
+  apply(s, { type: "whOutbound", bizType: "生产领料", sku: "X", qty: 40, ref: "领料", locId: "W1" });
+  const doc = s.whDocs[0];
+  delete doc.lots;
+  doc.bizType = "包装发料";
+  doc.planId = "A,B";
+  apply(s, receipt(doc, 10));
+  const split = { type: "whIssueSplit", id: doc.id, lotIndex: 0, ref: "现场复核", quantities: [10,20] };
+  assert.throws(() => apply(s, split, { role: "生产计划" }), /权限/);
+  assert.throws(() => apply(s, { ...split, quantities: [15,20] }), /合计/);
+  apply(s, split, warehouseUser);
+  assert.throws(() => apply(s, split), /没有待核对/);
+  assert.equal(s.items[2].stock, 70);
+  assert.deepEqual(analyze(s).plans.map((p) => p.parts[0].issued), [10, 20]);
+  assert.throws(() => apply(s, receipt(doc, 1)), /可退数量 0/);
+  apply(s, { type: "finish", id: "A", qty: 5, ref: "完工" });
+  assert.equal(s.items[2].stock, 70);
+  apply(s, receipt(doc, 20, 2));
+  assert.equal(s.items[2].stock, 90);
+});

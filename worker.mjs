@@ -138,7 +138,7 @@ export class Ledger extends DurableObject {
       if (
         !resolvedBom &&
         this.env.DEMO === "yes" &&
-        (a.type === "finish" || a.type === "whPickCreate" || a.type === "packIssue")
+        ["finish", "whPickCreate", "packIssue", "whReturn"].includes(a.type)
       ) {
         try {
           resolvedBom = handleDemoProductBomSql(
@@ -387,7 +387,7 @@ export default {
       env.DEMO !== "yes" &&
       env.DB &&
       a &&
-      (a.type === "finish" || a.type === "whPickCreate" || a.type === "packIssue")
+      ["finish", "whPickCreate", "packIssue", "whReturn"].includes(a.type)
     ) {
       try {
         bomRows = (await listProductBomD1(env.DB)).rows;
