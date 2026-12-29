@@ -1,6 +1,9 @@
 import {
   buildProductBomCatalog,
+  duplicateComponents,
+  productKey,
   calculatePackagingForPlans,
+  packagingByProduct,
   calculateUnifiedBom,
   ceilSafe,
   inferBomRule,
@@ -234,6 +237,7 @@ export function mountProductBom(
       keyFn,
       itemBySku,
       binsBySku,
+      packMaterials: snap?.packMaterials || [],
       canPick: Boolean(snap?.canPick),
       canPackIssue: Boolean(snap?.canPackIssue),
     };
@@ -272,31 +276,35 @@ export function mountProductBom(
   }
 
   function getProductStats(prod) {
-    const counts = new Map();
-    let boxCount = 0;
-    let missingCount = 0;
-    for (const line of prod.lines) {
-      if (!line.component_sku) missingCount++;
-      if (line.denominator > 1) boxCount++;
-      const k = (line.component_sku || "").toUpperCase();
-      if (k) counts.set(k, (counts.get(k) || 0) + 1);
-    }
-    let dupKinds = 0;
-    for (const c of counts.values()) if (c > 1) dupKinds++;
-    return { total: prod.lines.length, boxCount, missingCount, dupKinds };
+    return {
+      total: prod.lines.length,
+      boxCount: prod.lines.filter(l => l.denominator > 1).length,
+      missingCount: prod.lines.filter(l => !l.component_sku).length,
+      dupKinds: prod.duplicates.size,
+    };
   }
 
-  function getDuplicateKeysInLines(lines) {
-    const byComp = new Map();
-    for (const l of lines) {
-      const k = (l.component_sku || "").toUpperCase();
-      if (!k) continue;
-      const prev = byComp.get(k) || { count: 0, perPieceSum: 0 };
-      prev.count++;
-      prev.perPieceSum += l.denominator > 0 ? l.numerator / l.denominator : 0;
-      byComp.set(k, prev);
-    }
-    return byComp;
+  function duplicateText(group) {
+    const usages = group.entries.map(r => {
+      const seq = r.seq ? "序 " + r.seq : r.id ? "#" + r.id : "当前行";
+      const amount = r.denominator === 1 ? r.numerator : r.numerator + "/" + r.denominator;
+      return seq + "：" + amount + " " + (r.unit || "") +
+        (r.need == null ? "" : " → 应领 " + fmtNum(r.need));
+    });
+    return esc(group.code + "（" + group.label + "） " + usages.join("，"));
+  }
+
+  function duplicateNotice(groups) {
+    if (!groups.length) return "";
+    return `<details class="notice warn pbom-duplicate" ${groups.length <= 2 ? "open" : ""}>
+      <summary>子项编码重复 · ${groups.length} 组，系统会逐行计算后累加，请核对用量</summary>
+      ${groups.map(([source, g]) => `<div>${esc(source)} ${duplicateText(g)}</div>`).join("")}
+    </details>`;
+  }
+
+  function duplicateForRow(r) {
+    const prod = catalog.byKey.get(productKey(r.project, r.sku, r.customer_code));
+    return r.numerator > 0 && prod?.duplicates.get((r.component_sku || "").trim().toUpperCase());
   }
 
   function ensureSelectedProduct() {
@@ -594,6 +602,7 @@ export function mountProductBom(
                     `<div class="pbom-prod-meta"><b title="${esc(pr.product_name)}">${esc(pr.product_name)}</b>` +
                     `<small class="mono">${esc(pr.sku)}${pr.customer_code ? " · " + esc(pr.customer_code) : ""}</small></div>` +
                     `<div class="pbom-prod-badges">` +
+                    (st.dupKinds ? tag("重复 " + st.dupKinds, "orange") : "") +
                     (st.missingCount ? '<span class="combo-opt-warn" title="有待补子件">●</span>' : "") +
                     (st.boxCount ? `<span class="pbom-box-pill" title="含 ${st.boxCount} 项整箱料">箱${st.boxCount}</span>` : "") +
                     `<span title="共 ${st.total} 行子件">${st.total}</span></div></button>`
@@ -622,7 +631,7 @@ export function mountProductBom(
       return;
     }
     const st = getProductStats(prod);
-    const dupMap = getDuplicateKeysInLines(prod.lines);
+    const dupMap = prod.duplicates;
     const prodSite = prod.lines.find((l) => l.site)?.site || "";
 
     detailEl.innerHTML =
@@ -635,7 +644,7 @@ export function mountProductBom(
       (prodSite ? `<span>仓库: ${esc(prodSite)}</span>` : "") +
       `<span>子件 ${st.total} 行</span>` +
       (st.boxCount ? `<span>整箱规则 ${st.boxCount} 项</span>` : "") +
-      (st.dupKinds ? `<span>同料分段 ${st.dupKinds} 组</span>` : "") +
+      (st.dupKinds ? `<span>重复编码 ${st.dupKinds} 组</span>` : "") +
       (st.missingCount ? tag(`待补子件 ${st.missingCount}`, "orange") : "") +
       "</div></div>" +
       '<div class="row wrap">' +
@@ -645,6 +654,7 @@ export function mountProductBom(
         ? `<button type="button" class="tone-btn primary" data-variant="primary" data-pbom-add-for-prod="${esc(prod.key)}">＋ 新增子件</button>`
         : "") +
       "</div></div>" +
+      duplicateNotice([...dupMap.values()].map(g => ["", g])) +
       '<div class="pbom-pane-bar">' +
       '<div class="row wrap">' +
       `<input class="tone-input" id="pbomDetailSearch" type="search" aria-label="筛选当前产品子件" placeholder="筛子件编码 / 名称 / 规格 / 备注" value="${esc(store.detailSearch)}">` +
@@ -652,7 +662,7 @@ export function mountProductBom(
       opt("", "全部子件", store.detailMode) +
       opt("box", "按整箱（分母>1）", store.detailMode) +
       opt("piece", "按件直耗（分母=1）", store.detailMode) +
-      opt("dup", "仅看同料分段", store.detailMode) +
+      opt("dup", "仅看重复编码", store.detailMode) +
       opt("missing", "仅看待补子件", store.detailMode) +
       "</select></div>" +
       '<span class="muted" id="pbomDetailCount" style="font-size:12px"></span>' +
@@ -676,7 +686,7 @@ export function mountProductBom(
         if (store.detailMode === "missing" && r.component_sku) return false;
         if (store.detailMode === "dup") {
           const info = dupMap.get((r.component_sku || "").toUpperCase());
-          if (!info || info.count < 2) return false;
+          if (!info || !(r.numerator > 0)) return false;
         }
         if (terms.length) {
           const hay = `${r.component_sku} ${r.component_name} ${r.spec} ${r.note} ${r.material_attr}`.toLowerCase();
@@ -694,7 +704,7 @@ export function mountProductBom(
           .map((r) => {
             const k = (r.component_sku || "").toUpperCase();
             const dInfo = k ? dupMap.get(k) : null;
-            const isDup = dInfo && dInfo.count > 1;
+            const isDup = dInfo && r.numerator > 0;
             const isFlash = flashRowId != null && r.id === flashRowId;
             const noteHtml = canEdit
               ? `<small class="inline-editable" tabindex="0" role="button" data-pbom-edit-note="${r.id}" title="点击快速修改备注">${r.note ? highlightMatch(r.note, dQuery) : isDup ? "＋ 备注" : "添加备注"}</small>`
@@ -715,7 +725,7 @@ export function mountProductBom(
               `<td>${ruleTextHtml(r)}</td>` +
               `<td>${
                 isDup
-                  ? `${tag(`同料 ×${dInfo.count} 段`, "purple")} <small>单件合计 ${fmtNum(round4(dInfo.perPieceSum))}${r.unit ? " " + esc(r.unit) : ""}</small>`
+                  ? tag("重复 " + dInfo.entries.length + " 行 · " + dInfo.label, "orange")
                   : ""
               }${noteHtml}</td>` +
               (canEdit
@@ -831,7 +841,7 @@ export function mountProductBom(
       `<select class="tone-input" id="pbomFlatProj" aria-label="筛选项目">${opt("", "全部项目", store.flatProject)}${catalog.projects
         .map((p) => opt(p, p, store.flatProject))
         .join("")}</select>` +
-      `<select class="tone-input" id="pbomFlatMode" aria-label="计料方式">${opt("", "全部方式", store.flatMode)}${opt("box", "按整箱（分母>1）", store.flatMode)}${opt("piece", "按件直耗（分母=1）", store.flatMode)}${opt("missing", "待补子件", store.flatMode)}</select>` +
+      `<select class="tone-input" id="pbomFlatMode" aria-label="计料方式">${opt("", "全部方式", store.flatMode)}${opt("box", "按整箱（分母>1）", store.flatMode)}${opt("piece", "按件直耗（分母=1）", store.flatMode)}${opt("dup", "重复编码", store.flatMode)}${opt("diff", "重复且用量或单位不同", store.flatMode)}${opt("missing", "待补子件", store.flatMode)}</select>` +
       '<button type="button" class="tone-btn" data-variant="secondary" data-pbom-export-flat>导出筛选 CSV</button>' +
       "</div>" +
       '<div class="row"><span class="muted" id="pbomFlatCount" style="font-size:12px"></span>' +
@@ -853,6 +863,11 @@ export function mountProductBom(
       const terms = store.flatSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
       return rows.filter((r) => {
         if (store.flatProject && r.project !== store.flatProject) return false;
+        if (store.flatMode === "dup" && !duplicateForRow(r)) return false;
+        if (store.flatMode === "diff") {
+          const group = duplicateForRow(r);
+          if (!group || group.label === "用量相同") return false;
+        }
         if (store.flatMode === "box" && !(r.denominator > 1)) return false;
         if (store.flatMode === "piece" && r.denominator > 1) return false;
         if (store.flatMode === "missing" && r.component_sku) return false;
@@ -884,6 +899,7 @@ export function mountProductBom(
       } else {
         tbody.innerHTML = slice
           .map((r) => {
+            const duplicate = duplicateForRow(r);
             const isFlash = flashRowId != null && r.id === flashRowId;
             return (
               `<tr data-pbom-row="${r.id}" class="${isFlash ? "row-flash" : ""}">` +
@@ -894,7 +910,7 @@ export function mountProductBom(
               `<td class="col-sticky-left"><div class="cell-primary"><b>${highlightMatch(r.product_name, qFlat)}</b><small>${highlightMatch(r.project, qFlat)} · ${copyUnit(r.sku, highlightMatch(r.sku, qFlat))}${r.customer_code ? " (" + highlightMatch(r.customer_code, qFlat) + ")" : ""}</small></div></td>` +
               `<td><div class="cell-primary"><b>${r.component_sku ? copyUnit(r.component_sku, highlightMatch(r.component_sku, qFlat)) : tag("待补子件", "orange")}</b><small>${highlightMatch(r.component_name || "—", qFlat)}${r.spec ? " · " + highlightMatch(r.spec, qFlat) : ""}</small></div></td>` +
               `<td class="center-col muted">${esc(r.unit || "—")}</td>` +
-              `<td>${ruleTextHtml(r)}</td>` +
+              `<td>${ruleTextHtml(r)} ${duplicate ? tag("重复 · " + duplicate.label, "orange") : ""}</td>` +
               (canEdit
                 ? `<td class="col-sticky-right num-col"><div class="cell-actions">` +
                   `<button type="button" class="tone-btn flat" data-variant="ghost" data-pbom-edit="${r.id}">编辑</button>` +
@@ -1447,6 +1463,12 @@ export function mountProductBom(
       warnEl.innerHTML = dupBoxProducts.length
         ? `<div class="notice warn between wrap" style="gap:8px"><span>⚠️ <strong>${esc(dupBoxProducts.join("、"))}</strong> 有多行重复且含整箱包材，建议合并避免多算尾箱。</span><button type="button" class="pbom-chip-btn is-primary" data-calc-merge-dups>一键合并同类项</button></div>`
         : "";
+      const groups = [];
+      for (const key of new Set(activePlans.map(p => p.key))) {
+        const prod = catalog.byKey.get(key);
+        if (prod) for (const g of prod.duplicates.values()) groups.push([prod.sku, g]);
+      }
+      warnEl.innerHTML += duplicateNotice(groups);
     }
 
     let calcResult = { totals: [], details: [] };
@@ -1517,7 +1539,7 @@ export function mountProductBom(
       }</button>` +
       "</div>" +
       '<div class="row wrap">' +
-      '<button type="button" class="tone-btn" data-variant="secondary" data-calc-print>打印发料单</button>' +
+      `<button type="button" class="tone-btn" data-variant="secondary" data-calc-print ${shownTotals.length ? "" : 'disabled title="没有可打印的物料"'}>打印发料单</button>` +
       (ledger.canPick && onOpenPick
         ? '<button type="button" class="tone-btn" data-variant="secondary" data-calc-go-pick>前往领料</button>'
         : "") +
@@ -1650,7 +1672,7 @@ export function mountProductBom(
   function getPackPlansMeta() {
     const ledger = getLedgerSnapshot();
     const allPlans = ledger.plans || [];
-    const perPlan = calculatePackagingForPlans(catalog, allPlans).planResults;
+    const perPlan = calculatePackagingForPlans(catalog, allPlans, ledger.packMaterials).planResults;
     const metaById = new Map(perPlan.map((r) => [r.plan.id, r]));
     return { ledger, allPlans, metaById };
   }
@@ -1680,8 +1702,24 @@ export function mountProductBom(
       if (!validIds.has(id)) store.packSelectedPlanIds.delete(id);
     }
     const selectedPlans = allPlans.filter((p) => store.packSelectedPlanIds.has(p.id));
-    const calcResult = calculatePackagingForPlans(catalog, selectedPlans);
+    const calcResult = calculatePackagingForPlans(catalog, selectedPlans, ledger.packMaterials);
     return { ledger, allPlans, metaById, selectedPlans, calcResult };
+  }
+
+  function packUsage(t) {
+    const shared = t.usage.length > 1;
+    const commonProject = shared && t.usage.every(u => u.project === t.usage[0].project)
+      ? t.usage[0].project : "";
+    const rows = t.usage.map(({ project, name, sku, customer, need }) => {
+      const showCustomer = t.usage.some(u => u.project === project && u.sku === sku && u.customer !== customer);
+      const codes = [sku !== name && sku, showCustomer && customer].filter(Boolean).join(" · ");
+      return `<div class="pack-recipient"><span>${commonProject ? "" : `<b>${esc(project || "未标项目")}</b> · `}${esc(name || "未标产品")}${codes ? `<small>${esc(codes)}</small>` : ""}</span>` +
+        (shared ? `<strong>${fmtNum(need)} ${esc(t.unit)}</strong>` : "") + "</div>";
+    });
+    const heading = shared
+      ? `<div class="pack-usage-heading">${commonProject ? `<b>${esc(commonProject)}</b>` : ""}<b class="pack-shared">${rows.length} 款共用</b></div>`
+      : "";
+    return heading + rows.join("");
   }
 
   function enrichPackTotals(calcResult, ledger) {
@@ -1696,8 +1734,15 @@ export function mountProductBom(
       let credited = 0;
       for (const [id, need] of byId) {
         const part = byPlan.get(id)?.parts?.find((m) => m.sku.toUpperCase() === k);
-        credited = round4(credited + Math.min(need, part?.issued || 0));
+        const credit = Math.min(need, part?.issued || 0);
+        credited = round4(credited + credit);
+        byId.set(id, credit);
       }
+      const netDetails = t.details.map(row => {
+        const credit = Math.min(row.need, byId.get(row.planId));
+        byId.set(row.planId, round4(byId.get(row.planId) - credit));
+        return { ...row, need: round4(row.need - credit) };
+      });
       const need = round4(t.need - credited);
       const stockItems = (ledger.itemBySku.get(k) || []).filter(
         (it) => !t.sites.length || t.sites.includes(it.site),
@@ -1715,11 +1760,14 @@ export function mountProductBom(
           )
         : null;
       const shortage = linked ? round4(Math.max(0, need - ledgerStock)) : null;
-      const bins = [...(ledger.binsBySku.get(k) || [])].filter(Boolean);
+      const bins = [...new Set(ledger.whStocks
+        .filter(w => w.qty > 0 && t.sites.includes(w.site) && w.sku?.toUpperCase() === k)
+        .map(w => w.locId || w.code).filter(Boolean))];
       return {
         ...t,
         need,
         credited,
+        netDetails,
         linked,
         ledgerStock,
         freeAvail,
@@ -1780,7 +1828,7 @@ export function mountProductBom(
       '<div class="pbom-print-only"><h2>包装配料 / 发料单</h2><div data-slot="pack-print-meta" style="font-size:12px;margin-bottom:10px"></div></div>' +
       '<div class="pbom-kpi-strip pbom-no-print" data-slot="pack-kpis"></div>' +
       '<div data-slot="pack-result"></div>' +
-      '<div class="pbom-print-only pbom-print-sign"><div>计划/物控：____________</div><div>仓管发料：____________</div><div>包装签收：____________</div></div>' +
+      '<div class="pbom-print-only pbom-print-sign"><div>计划/物控：____________</div><div>仓管发料：____________</div><div>生产签收：____________</div></div>' +
       "</div></div>";
 
     const statusSel = container.querySelector("#pbomPackStatus");
@@ -1852,7 +1900,7 @@ export function mountProductBom(
         return (
           `<label class="pbom-plan-card pbom-pack-plan-card ${checked ? "is-selected" : ""} ${st === "已配料" ? "is-packed" : ""}">` +
           `<div class="between" style="gap:6px">` +
-          `<span class="row" style="gap:6px;min-width:0"><input type="checkbox" data-pack-plan="${esc(p.id)}" ${checked ? "checked" : ""}><b class="mono" style="font-size:12px">${esc(p.id)}</b></span>` +
+          `<span class="row" style="gap:6px;min-width:0"><input type="checkbox" data-pack-plan="${esc(p.id)}" ${packCount && left > 0 ? "" : "disabled"} ${checked ? "checked" : ""}><b class="mono" style="font-size:12px">${esc(p.id)}</b></span>` +
           `${packStatusBadge(p)}</div>` +
           `<div class="pbom-pack-plan-title">${esc(p.project ? p.project + " · " : "")}${esc(p.productName || p.sku || "未命名产品")}</div>` +
           `<div class="pbom-pack-plan-meta">` +
@@ -1880,7 +1928,9 @@ export function mountProductBom(
     if (!kpiEl || !resEl) return;
 
     const { ledger, selectedPlans, calcResult } = getCurrentPackSelection();
-    const enriched = enrichPackTotals(calcResult, ledger);
+    const enriched = enrichPackTotals(calcResult, ledger).map(t => ({
+      ...t, usage: packagingByProduct(t.netDetails, catalog),
+    }));
     const boxCnt = enriched.filter((t) => t.ruleKind !== "aux").length;
     const auxCnt = enriched.filter((t) => t.ruleKind === "aux").length;
     const shortCnt = enriched.filter((t) => t.shortage > 0).length;
@@ -1890,24 +1940,30 @@ export function mountProductBom(
     kpiEl.innerHTML =
       kpi("all", "汇总包材", enriched.length) +
       kpi("box", "按整箱包材", boxCnt, boxCnt ? "warn" : "") +
-      kpi("aux", "包装辅材", auxCnt) +
+      kpi("aux", "按比例包材", auxCnt) +
       kpi("shortage", "库存缺口", shortCnt, shortCnt ? "danger" : "");
 
     if (printMetaEl) {
-      const planSummary = selectedPlans
-        .map((p) => `${p.id}(${p.productName || p.sku} × ${p.left ?? p.qty - p.done})`)
-        .join("；");
-      printMetaEl.textContent = `打印时间：${new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })} · 关联计划：${planSummary || "—"}`;
+      const printedAt = new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" });
+      printMetaEl.textContent = `打印时间：${printedAt}　关联计划：${selectedPlans.length} 张`;
+      const plans = doc.createElement("div");
+      plans.className = "pack-print-plans";
+      for (const p of selectedPlans) {
+        const item = doc.createElement("span");
+        item.textContent = `${p.id}（${p.project || ""} · ${p.sku || p.productName}，待产 ${fmtNum(p.left ?? p.qty - (p.done || 0))}）`;
+        plans.append(item);
+      }
+      printMetaEl.append(plans);
     }
 
     if (!selectedPlans.length) {
       resEl.innerHTML =
-        '<section class="tone-card box"><div class="empty">请在左侧勾选需要配料的生产计划，系统将自动汇总整箱包材与包装辅材需求。</div></section>';
+        '<section class="tone-card box"><div class="empty">请在左侧勾选需要配料的生产计划，系统将自动汇总整箱包材与按比例包材需求。</div></section>';
       return;
     }
 
     const pendingIssuePlans = selectedPlans.filter((p) => packStatusOf(p) === "待配料" && p.left > 0);
-    const sitesSet = new Set(selectedPlans.map((p) => p.site).filter(Boolean));
+    const sitesSet = new Set(enriched.flatMap(t => t.sites));
     const canPickDispatch =
       Boolean(onIssuePackagingPick) &&
       ledger.canPick &&
@@ -1923,11 +1979,8 @@ export function mountProductBom(
       resEl.innerHTML =
         '<section class="tone-card box stack">' +
         notice(
-          `已选择 <b>${selectedPlans.length}</b> 张生产计划，但未在统一 product_bom 中匹配到包装物料（纸箱/吸塑/托盘/隔板/珍珠棉/袋类/干燥剂/胶带/标签等，或分母 &gt; 1 的子件）。`,
+          `已选择 <b>${selectedPlans.length}</b> 张生产计划，未匹配到启用的包材。请核对 BOM 子项编码与包材数据库。前往「BOM 与配料 → 包材数据库」维护。`,
         ) +
-        (canDirectIssue
-          ? '<div class="row"><button type="button" class="tone-btn primary" data-variant="primary" data-pack-direct-issue>仍标记已配料</button></div>'
-          : "") +
         "</section>";
       return;
     }
@@ -1938,7 +1991,7 @@ export function mountProductBom(
       if (store.packFilter === "aux" && t.ruleKind !== "aux") return false;
       if (store.packFilter === "shortage" && !(t.shortage > 0)) return false;
       if (terms.length) {
-        const hay = `${t.code} ${t.name} ${t.spec} ${t.projects.join(" ")} ${t.bins.join(" ")} ${t.planIds.join(" ")}`.toLowerCase();
+        const hay = `${t.code} ${t.name} ${t.spec} ${t.projects.join(" ")} ${t.bins.join(" ")} ${t.planIds.join(" ")} ${t.usage.map(u => [u.name, u.sku, u.customer].join(" ")).join(" ")}`.toLowerCase();
         if (!terms.every((x) => hay.includes(x))) return false;
       }
       return true;
@@ -1950,10 +2003,12 @@ export function mountProductBom(
         : "下发至 PDA 备料任务，拣完自动标识「已配料」";
 
     resEl.innerHTML =
+      duplicateNotice(calcResult.planResults.flatMap(({plan, details}) =>
+        [...duplicateComponents(details).values()].map(g => [plan.id, g]))) +
       '<section class="tone-card table">' +
       '<div class="pbom-pane-bar pbom-no-print">' +
       '<div class="row wrap">' +
-      `<input class="tone-input" id="pbomPackSearch" type="search" aria-label="筛选汇总包材" placeholder="筛编码 / 名称 / 计划" value="${esc(store.packSearch)}">` +
+      `<input class="tone-input" id="pbomPackSearch" type="search" aria-label="筛选汇总包材" placeholder="筛包材 / 项目 / 产品 / 计划" value="${esc(store.packSearch)}">` +
       `<button type="button" class="tone-btn" data-variant="secondary" data-pack-toggle-details aria-expanded="${store.showPackDetails}">${
         store.showPackDetails
           ? `收起明细 (${calcResult.details.length} 行)`
@@ -1961,7 +2016,7 @@ export function mountProductBom(
       }</button>` +
       "</div>" +
       '<div class="row wrap">' +
-      '<button type="button" class="tone-btn" data-variant="secondary" data-pack-print>打印发料单</button>' +
+      `<button type="button" class="tone-btn" data-variant="secondary" data-pack-print ${shown.length ? "" : 'disabled title="没有可打印的物料"'}>打印发料单</button>` +
       '<button type="button" class="tone-btn" data-variant="secondary" data-pack-export>导出 CSV</button>' +
       (onIssuePackagingPick && ledger.canPick
         ? `<button type="button" class="tone-btn" data-variant="secondary" data-pack-pick-issue ${canPickDispatch ? "" : "disabled"} title="${esc(pickHint)}">下发领料单 (PDA)</button>`
@@ -1977,12 +2032,12 @@ export function mountProductBom(
       "<th>包材 / 规格</th>" +
       '<th class="center-col">单位</th>' +
       '<th class="pbom-no-print">类别 / 规则</th>' +
-      '<th class="num-col">应领</th>' +
+      '<th class="num-col pack-total">应领</th>' +
       '<th class="num-col pbom-no-print">理论 / 余量</th>' +
       '<th class="num-col pbom-no-print">台账 / 可用</th>' +
       '<th class="num-col pbom-no-print">缺口</th>' +
       "<th>库位</th>" +
-      '<th class="num-col pbom-no-print">来源计划</th>' +
+      '<th class="pack-usage">领用项目 / 产品</th>' +
       '<th class="pbom-print-only">实发 / 签名</th>' +
       "</tr></thead><tbody>" +
       (shown.length
@@ -1991,16 +2046,16 @@ export function mountProductBom(
               const exp = store.packExpanded.has(t.key);
               const ruleTag =
                 t.ruleKind === "mixed"
-                  ? tag("整箱+辅材", "purple")
+                  ? tag("整箱+比例", "purple")
                   : t.ruleKind === "box"
                     ? tag("按整箱", "green")
-                    : tag("包装辅材", "blue");
+                    : tag("按比例包材", "blue");
               return (
                 `<tr data-pack-expand="${esc(t.key)}" tabindex="0">` +
-                `<td><div class="cell-primary"><b>${copyUnit(t.code, `<span class="mono">${highlightMatch(t.code, store.packSearch)}</span>`)}</b><small>${highlightMatch(t.name, store.packSearch)}${t.spec ? " · " + highlightMatch(t.spec, store.packSearch) : ""}</small></div></td>` +
+                `<td><div class="cell-primary"><b>${copyUnit(t.code, `<span class="mono">${highlightMatch(t.code, store.packSearch)}</span>`)}</b><small>${highlightMatch(t.name, store.packSearch)} · ${esc(t.sites.join(" / "))}${t.spec ? " · " + highlightMatch(t.spec, store.packSearch) : ""}</small></div></td>` +
                 `<td class="center-col muted">${esc(t.unit || "—")}</td>` +
                 `<td class="pbom-no-print">${ruleTag}</td>` +
-                `<td class="num-col"><b>${fmtNum(t.need)}</b>${t.credited ? `<small>已领抵扣 ${fmtNum(t.credited)}</small>` : ""}</td>` +
+                `<td class="num-col pack-total"><b>${fmtNum(t.need)}</b>${t.credited ? `<small>已领抵扣 ${fmtNum(t.credited)}</small>` : ""}</td>` +
                 `<td class="num-col pbom-no-print">${fmtNum(t.theoretical)}${
                   t.roundExtra > 0
                     ? `<small class="inv-delta-pos">余 +${fmtNum(t.roundExtra)}</small>`
@@ -2019,8 +2074,8 @@ export function mountProductBom(
                       : tag("充足", "green")
                 }</td>` +
                 `<td><small>${esc(t.bins.slice(0, 3).join("、") || "—")}</small></td>` +
-                `<td class="num-col pbom-no-print"><button type="button" class="tone-btn flat" data-variant="ghost">${exp ? "收起" : `${t.planIds.length} 张`}</button></td>` +
-                `<td class="pbom-print-only">□ _____</td></tr>` +
+                `<td class="pack-usage">${packUsage(t)}<button type="button" class="tone-btn flat pbom-no-print" data-variant="ghost">${exp ? "收起" : `查看 ${t.planIds.length} 张计划`}</button></td>` +
+                `<td class="pbom-print-only"><span class="pack-sign-line"></span></td></tr>` +
                 (exp
                   ? `<tr class="pbom-expand-row pbom-no-print"><td colspan="9"><div class="scroll"><table><thead><tr><th>计划单号</th><th>开工日</th><th>项目 / 产品</th><th class="num-col">待产数</th><th>规则 / 公式</th><th class="num-col">需求量</th></tr></thead><tbody>` +
                     t.details
@@ -2174,6 +2229,8 @@ export function mountProductBom(
       `<label class="tone-field"><span id="pbomDenLabel">${initialMode === "box" ? "每箱装产品数（分母 > 1）" : "分母用量（直耗固定为 1）"}</span><input class="tone-input" name="denominator" type="number" min="0.0001" step="any" value="${esc(base.denominator || 1)}" ${initialMode === "piece" ? "readonly" : ""}></label>` +
       "</div>" +
       '<div class="pbom-preview" id="pbomRulePreview"></div>' +
+      '<div class="notice warn pbom-duplicate" id="pbomDuplicate" hidden>' +
+      '<div role="status"></div><label class="check"><input type="checkbox">已核对，确认各行用量需要累加</label></div>' +
       "</div>" +
       `<datalist id="pbomProjectsList">${projectList.map((p) => `<option value="${esc(p)}"></option>`).join("")}</datalist>` +
       `<datalist id="pbomSitesList">${siteList.map((st) => `<option value="${esc(st)}"></option>`).join("")}</datalist>` +
@@ -2183,13 +2240,20 @@ export function mountProductBom(
     let curMode = initialMode;
     let updatePreview = () => {};
 
-    const cleanAndNormalize = (data) =>
-      normalizeProductBomRow({
+    const cleanAndNormalize = (data) => {
+      const payload = normalizeProductBomRow({
         ...data,
         seq: Number.isFinite(data.seq) ? data.seq : 0,
         numerator: Number.isFinite(data.numerator) ? data.numerator : 0,
         denominator: Number.isFinite(data.denominator) ? data.denominator : 1,
       });
+
+      if (checkDuplicate(payload) && !ack.checked) {
+        ack.focus();
+        throw Error("该子项编码重复，请核对各行用量后确认。");
+      }
+      return payload;
+    };
 
     show(
       title,
@@ -2245,7 +2309,34 @@ export function mountProductBom(
     const denLbl = dialog.querySelector("#pbomDenLabel");
     const prevEl = dialog.querySelector("#pbomRulePreview");
 
+    const warning = dialog.querySelector("#pbomDuplicate");
+    const ack = warning.querySelector("input");
+    const form = compInp.form;
+    function checkDuplicate(candidate) {
+      const prod = catalog.byKey.get(productKey(candidate.project, candidate.sku, candidate.customer_code));
+      const code = candidate.component_sku.trim().toUpperCase();
+      const others = prod?.lines.filter(l => (!isEdit || l.id !== row.id) &&
+        l.component_sku.toUpperCase() === code) || [];
+      const group = duplicateComponents([...others, candidate]).get(code);
+      const message = group ? "同一产品下编码重复，保存后将累加用量。<br>" + duplicateText(group) : "";
+      if (warning.dataset.message !== message) {
+        warning.dataset.message = message;
+        warning.querySelector('[role="status"]').innerHTML = message;
+        ack.checked = false;
+      }
+      warning.hidden = !group;
+      return !!group;
+    }
+    function previewDuplicate() {
+      const values = Object.fromEntries(new FormData(form));
+      checkDuplicate({ ...values, seq: Number(values.seq), numerator: Number(values.numerator),
+        denominator: Number(values.denominator), unit: values.unit.trim() });
+    }
+    for (const name of ["project", "sku", "customer_code", "component_sku", "seq"])
+      form.elements.namedItem(name).addEventListener("input", previewDuplicate);
+
     updatePreview = () => {
+      previewDuplicate();
       const n = Number(numInp.value);
       const d = Number(denInp.value);
       const u = unitInp.value.trim();
@@ -2956,7 +3047,9 @@ export function mountProductBom(
     if (t.closest("[data-pack-select-all]")) {
       const { allPlans, metaById } = getPackPlansMeta();
       const filtered = getPackFilteredPlans(allPlans, metaById);
-      for (const p of filtered) store.packSelectedPlanIds.add(p.id);
+      for (const p of filtered) {
+        if (metaById.get(p.id)?.details.length) store.packSelectedPlanIds.add(p.id);
+      }
       patchPackPlanList();
       patchPackResults();
       return;
@@ -3006,7 +3099,7 @@ export function mountProductBom(
           x.name,
           x.spec,
           x.unit,
-          x.ruleKind === "mixed" ? "整箱+辅材" : x.ruleKind === "box" ? "按整箱" : "包装辅材",
+          x.ruleKind === "mixed" ? "整箱+比例" : x.ruleKind === "box" ? "按整箱" : "按比例包材",
           x.need,
           x.credited,
           x.theoretical,
@@ -3031,7 +3124,7 @@ export function mountProductBom(
         toast?.("没有待配料的未完工计划");
         return;
       }
-      const totals = enrichPackTotals(calculatePackagingForPlans(catalog, pending), ledger)
+      const totals = enrichPackTotals(calculatePackagingForPlans(catalog, pending, ledger.packMaterials), ledger)
         .filter((t) => t.need > 0);
       if (dispatch) onIssuePackagingPick?.(pending, totals);
       else onDirectIssuePackaging?.(pending, totals);

@@ -26,6 +26,7 @@ import {
   computeBomLineNeed,
   findBomForPlan,
   isPackagingMaterial,
+  packagingCodes,
   round4,
 } from "./product-bom.mjs";
 export {
@@ -51,6 +52,7 @@ export const monthKey = (offset = 0) => {
 };
 export const blank = () => ({
   version: 0,
+  packMaterials: [],
   items: [],
   orders: [],
   batches: [],
@@ -84,7 +86,7 @@ export const rights = {
     "whPickDo",
     "whPickCancel",
   ],
-  技术: ["packaging", "importStock", "item", "bom", "partMapping"],
+  技术: ["packMaterial", "packaging", "importStock", "item", "bom", "partMapping"],
   物料计划: ["lead", "packIssue", "whPickCreate"],
   交付计划: [
     "order",
@@ -96,7 +98,7 @@ export const rights = {
     "reviseBatch",
     "receive",
   ],
-  生产计划: ["plan", "revise", "packIssue", "whPickCreate", "whPickCancel"],
+  生产计划: ["plan", "planBatch", "revise", "cancelPlan", "packIssue", "whPickCreate", "whPickCancel"],
   只读: [],
 };
 export const can = (role, type) =>
@@ -540,7 +542,22 @@ function mergeBomLines(rawLines) {
   return [...groups.values()];
 }
 
+export function planCancellationTasks(s, planId) {
+  const pending = [], blocked = [];
+  for (const task of s.whPickTasks || []) {
+    if (["已取消", "已完成"].includes(task.status)) continue;
+    const ids = new Set([task.planId, ...(task.planIds || [])].filter(Boolean));
+    if (!ids.has(planId)) continue;
+    const shared = ids.size > 1;
+    const picked = task.items?.some(line => line.done || line.pickedQty > 0);
+    if (shared || picked) blocked.push({ id: task.id, shared, picked });
+    else pending.push(task.id);
+  }
+  return { pending, blocked };
+}
+
 export function analyze(s, bomRows = null) {
+  const codes = packagingCodes(s.packMaterials);
   ensureDemandCollections(s);
   ensureWarehouseCollections(s);
   const available = new Map(s.items.map((i) => [key(i.site, i.sku), i.stock]));
@@ -602,7 +619,7 @@ export function analyze(s, bomRows = null) {
       const issues = balances.filter((r) => r.planIds.includes(p.id));
       const sharedIssue = issues.some((r) => r.planIds.length > 1 && r.remaining > 0);
       const item = getItem(p.site, p.sku);
-      const left = p.qty - p.done;
+      const left = p.cancelledAt ? 0 : p.qty - p.done;
       const unifiedBom = findBomForPlan(p, bomCatalog);
       const legacyBom = item?.bom || [];
       const rawBom = unifiedBom?.length ? unifiedBom : legacyBom;
@@ -611,18 +628,18 @@ export function analyze(s, bomRows = null) {
         : legacyBom.length
           ? "item"
           : "";
-      const mergedBom = mergeBomLines(rawBom);
+      const mergedBom = p.cancelledAt ? [] : mergeBomLines(rawBom);
       let ready = mergedBom.length ? left : 0;
       const parts = mergedBom.map((g) => {
-        const material = getItem(item?.site || p.site, g.sku);
+        const materialSite = codes.get(g.sku.toUpperCase()) || item?.site || p.site;
+        const material = getItem(materialSite, g.sku);
         const lineCalcs = g.lines.map((sub) => computeBomLineNeed(sub, left));
         const need = round4(lineCalcs.reduce((sum, c) => sum + c.need, 0));
         const sources = issues.filter((r) => r.remaining > 0 && r.planIds.length === 1 &&
-          (material ? r.doc.site === material.site && r.doc.sku === material.sku
-            : !p.site && r.doc.sku.toUpperCase() === g.sku.toUpperCase()));
+          r.doc.sku.toUpperCase() === g.sku.toUpperCase());
         const issued = round4(sources.reduce((sum, r) => sum + r.remaining, 0));
         const packNeed = round4(g.lines.reduce((sum, line, i) =>
-          sum + (isPackagingMaterial(line) ? lineCalcs[i].need : 0), 0));
+          sum + (isPackagingMaterial(line, codes) ? lineCalcs[i].need : 0), 0));
         const held = material
           ? round4(Math.min(issued, need) + allocate(material.site, material.sku, round4(need - issued)))
           : 0;
@@ -666,6 +683,7 @@ export function analyze(s, bomRows = null) {
           missingItem: !material,
           sources,
           issued,
+          materialSite,
           packToIssue: round4(packNeed - issued),
           need,
           held,
@@ -674,7 +692,7 @@ export function analyze(s, bomRows = null) {
       });
       const startDate = planDate(p);
       const packPartCount = parts.filter((m) =>
-        (m.lines || [m]).some(isPackagingMaterial),
+        (m.lines || [m]).some(line => isPackagingMaterial(line, codes)),
       ).length;
       return {
         ...p,
@@ -782,6 +800,10 @@ export function recordInventory(s, snapshot, source, user) {
   return true;
 }
 
+function planSlot(plan) {
+  return JSON.stringify([plan.project, plan.sku, plan.customerCode || "", plan.site || "", plan.startDate]);
+}
+
 export function apply(
   s,
   a,
@@ -813,6 +835,35 @@ export function apply(
     a.type === "reviseBatch" ? s.batches.find((b) => b.id === a.id)?.po : a.po;
   let note = "";
   switch (a.type) {
+    case "packMaterial": {
+      const rows = s.packMaterials || [];
+      if (a.op === "site" || a.op === "status") {
+        ensure(Array.isArray(a.codes) && a.codes.length, "请选择包材");
+        const selected = new Set(a.codes.map(word));
+        ensure(rows.filter(r => selected.has(r.code)).length === selected.size, "包材编码不存在");
+        const patch = a.op === "site" ? { site: word(a.site) } : { active: a.active };
+        if (a.op === "status") ensure(typeof a.active === "boolean", "状态无效");
+        s.packMaterials = rows.map(r => selected.has(r.code) ? { ...r, ...patch } : r);
+        const action = a.op === "site" ? "设置仓库 " + patch.site : a.active ? "启用" : "停用";
+        note = action + " · " + selected.size + " 种包材 · " + [...selected].slice(0, 5).join("、");
+      } else {
+        ensure(["create", "edit"].includes(a.op), "操作无效");
+        const code = word(a.code);
+        const old = rows.find(r => r.code.toUpperCase() === code.toUpperCase());
+        if (a.op === "create") ensure(!old, "包材编码已存在，请编辑或重新启用");
+        else ensure(old, "包材不存在");
+        const spec = a.spec ?? "";
+        ensure(typeof spec === "string" && spec.length <= 500, "规格最多 500 字");
+        const site = a.site ?? old?.site ?? "包材库";
+        const row = {
+          code: old?.code ?? code, name: word(a.name), spec: spec.trim(),
+          site: site === "" ? "" : word(site), active: old?.active ?? true,
+        };
+        s.packMaterials = old ? rows.map(r => r === old ? row : r) : [...rows, row];
+        note = (old ? "编辑" : "新增") + "包材 " + row.code + " · " + row.name;
+      }
+      break;
+    }
     case "instant":
       return importInstant(s, a, user);
     case "importStock": {
@@ -987,6 +1038,30 @@ export function apply(
           " 件";
       break;
     }
+    case "planBatch": {
+      ensure(Array.isArray(a.rows) && a.rows.length && a.rows.length <= 200,
+        "一次可保存 1 至 200 张生产计划");
+      // Stage single-plan validation and audit entries before publishing one ledger version.
+      const draft = { ...s, plans: [...s.plans], logs: [...s.logs] };
+      const seen = new Set();
+      for (const [index, row] of a.rows.entries()) {
+        try {
+          ensure(row && typeof row === "object", "计划信息不完整");
+          apply(draft, { ...row, type: "plan" }, user);
+          const plan = draft.plans.at(-1);
+          const slot = planSlot(plan);
+          ensure(!seen.has(slot), "同一产品及开工日已在本批计划中，请调整数量或日期");
+          seen.add(slot);
+          draft.logs[0].ref = plan.id;
+        } catch (e) {
+          throw Error(`第 ${index + 1} 张计划：${e.message}`);
+        }
+      }
+      s.plans = draft.plans;
+      s.logs = draft.logs;
+      s.version++;
+      return s;
+    }
     case "plan": {
       const project =
         typeof a.project === "string" ? a.project.trim().slice(0, 80) : "";
@@ -1056,8 +1131,28 @@ export function apply(
         .join(" · ");
       break;
     }
+    case "cancelPlan": {
+      const p = s.plans.find(plan => plan.id === a.id);
+      ensure(p, "生产计划不存在");
+      ensure(!p.cancelledAt, "该生产计划已取消");
+      ensure(p.done < p.qty, "已完工计划不能取消");
+      const reason = word(a.ref);
+      const { pending, blocked } = planCancellationTasks(s, p.id);
+      ensure(!blocked.length, "请先处理合并或已拣料的领料单：" + blocked.map(t => t.id).join("、"));
+      for (const taskId of pending)
+        applyWarehouseAction(s, { type: "whPickCancel", taskId }, user, {});
+      p.cancelledAt = new Date().toISOString();
+      p.cancelledBy = user.name;
+      p.cancelReason = reason;
+      p.cancelledQty = p.qty - p.done;
+      p.cancelledTaskIds = pending;
+      note = `取消 ${p.cancelledQty} 件 · 已完工 ${p.done} 件 · ${reason}` +
+        (pending.length ? " · 同步取消领料单 " + pending.join("、") : "");
+      break;
+    }
     case "revise": {
       const p = s.plans.find((p) => p.id === a.id);
+      ensure(!p?.cancelledAt, "已取消的计划不能调整");
       ensure(p && p.done < p.qty, "计划已完成或不存在");
       const prevDate = p.startDate || p.due || "";
       const prevQty = p.qty;
@@ -1099,6 +1194,7 @@ export function apply(
     }
     case "finish": {
       const p = analyze(s, bomRows).plans.find((p) => p.id === a.id);
+      ensure(!p?.cancelledAt, "已取消的计划不能完工");
       ensure(p && p.item, "该计划尚未关联仓库与内部编码，暂不可完工入库");
       ensure(num(a.qty) <= p.ready, "超过齐套可生产数量");
       ensure(!p.sharedIssue, "请在生产退料中核对历史合并单的余料归属");
@@ -1135,6 +1231,7 @@ export function apply(
       const targets = uniqueIds.map((pid) => {
         const p = s.plans.find((x) => x.id === pid);
         ensure(p, "生产计划不存在：" + pid);
+        ensure(!p.cancelledAt, "已取消的计划不能发料：" + pid);
         return p;
       });
       ensure(
@@ -1149,13 +1246,14 @@ export function apply(
       for (const target of pendingTargets) {
         const plan = analyzed.find((p) => p.id === target.id);
         ensure(plan.left > 0, "计划已完工：" + plan.id);
+        ensure(plan.packPartCount, "计划未匹配启用的包材：" + plan.id);
         ensure(!plan.activeTasks.length && !plan.sharedIssue,
           "请先处理未完成的领料单或历史合并发料：" + plan.id);
         for (const part of plan.parts) {
           if (!part.packToIssue) continue;
-          const k = key(plan.site, part.sku.toUpperCase());
+          const k = key(part.materialSite, part.sku.toUpperCase());
           if (!calcBySiteSku.has(k))
-            calcBySiteSku.set(k, { site: plan.site, sku: part.sku, need: 0, shares: [] });
+            calcBySiteSku.set(k, { site: part.materialSite, sku: part.sku, need: 0, shares: [] });
           const line = calcBySiteSku.get(k);
           line.need = round4(line.need + part.packToIssue);
           line.shares.push({ planId: plan.id, qty: part.packToIssue });
@@ -1337,7 +1435,7 @@ export function apply(
     type: a.type,
     ref: a.id || a.sku || "",
     site: a.site || "",
-    qty: a.qty || "",
+    qty: a.type === "cancelPlan" ? s.plans.find(p => p.id === a.id).cancelledQty : a.qty || "",
     note,
   });
   if (s.logs.length > 2000) s.logs.length = 2000;

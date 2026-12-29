@@ -1450,7 +1450,7 @@ dialog th {
     text-overflow: ellipsis;
   }
 }
-@media (max-width: 760px) {
+@media screen and (max-width: 760px) {
   :root {
     --space: 12px;
     --gutter: 13px;
@@ -1865,7 +1865,7 @@ dialog:has(#matrix) {
   object-fit: cover;
 }
 @media print {
-  body > *:not(dialog) {
+  body:has(> dialog[open]) > *:not(dialog) {
     display: none !important;
   }
   dialog {
@@ -2957,6 +2957,52 @@ tr.pbom-dup-row td:first-child {
     }
   }
 }
+.pbom-calc-sticky table .pack-usage {
+  width: 30%;
+  min-width: 210px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.pack-recipient {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: baseline;
+}
+.pack-recipient + .pack-recipient {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--hair);
+}
+.pack-recipient small {
+  display: block;
+  font-size: 11px;
+}
+.pack-recipient strong {
+  white-space: nowrap;
+}
+.pack-usage-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  break-after: avoid;
+}
+.pack-shared {
+  display: inline-block;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  padding: 0 5px;
+  margin-bottom: 4px;
+  font-size: 11px;
+}
+.pack-usage .tone-btn {
+  padding: 0;
+  min-height: 0;
+  height: auto;
+  font-size: 11px;
+}
 .pbom-print-only {
   display: none;
 }
@@ -3054,8 +3100,52 @@ tr.pbom-dup-row td:first-child {
 }
 
 @media print {
-  .pbom-print-only {
-    display: block !important;
+  @page packaging-slip {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+  body:not(:has(> dialog[open])):has([data-slot="panel-pack"]:not([hidden]) .pbom-pack-layout) {
+    page: packaging-slip;
+  }
+  .pack-print-plans {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 12px;
+    font-size: 11px;
+  }
+  .pack-print-plans span {
+    break-inside: avoid;
+  }
+  .pbom-pack-layout .pbom-calc-sticky table {
+    width: calc(100% - 2px);
+    margin-inline: 1px;
+  }
+  .pbom-pack-layout thead {
+    display: table-header-group;
+  }
+  /* 发料单在主页面，库位标签在弹窗内。只打印当前可见的汇总表。 */
+  body:has([data-slot]:not([hidden]) > .pbom-calc-layout) {
+    background: white;
+    color: black;
+    color-scheme: light;
+  }
+  body:has([data-slot]:not([hidden]) > .pbom-calc-layout) > :not(main, dialog),
+  main:has([data-slot]:not([hidden]) > .pbom-calc-layout) > header,
+  article:has([data-slot]:not([hidden]) > .pbom-calc-layout) > :not(#body),
+  .pbom-calc-sticky .copy-btn {
+    display: none !important;
+  }
+  main:has(.pbom-calc-layout),
+  article:has(.pbom-calc-layout) {
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  div.pbom-print-only {
+    display: block;
+    overflow-wrap: anywhere;
+  }
+  :is(th, td).pbom-print-only {
+    display: table-cell;
   }
   .pbom-no-print,
   .pack-head,
@@ -3065,10 +3155,82 @@ tr.pbom-dup-row td:first-child {
   .pbom-calc-layout {
     display: block !important;
   }
-  .pbom-calc-sticky {
-    position: static !important;
+  .pbom-calc-sticky,
+  .pbom-calc-sticky .tone-card,
+  .pbom-calc-sticky .table-scroll {
+    display: block;
+    position: static;
+    overflow: visible;
+    max-height: none;
+    border: none;
+    box-shadow: none;
+    background: white;
   }
+  .pbom-calc-sticky table {
+    width: 100%;
+    min-width: 0;
+    border-collapse: collapse;
+  }
+  .pbom-calc-sticky table :is(th, td) {
+    position: static;
+    background: white;
+    color: black;
+    border: 1px solid #999;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: 12px;
+    padding: 8px;
+  }
+  .pbom-calc-sticky table .cell-primary {
+    max-width: none;
+  }
+  .pbom-calc-sticky table .cell-primary > * {
+    overflow: visible;
+    white-space: normal;
+    color: black;
+  }
+  .pbom-pack-layout .pbom-calc-sticky table :is(th, td) {
+    padding: 3px 6px;
+    line-height: 1.35;
+  }
+  .pbom-pack-layout .pbom-calc-sticky table :is(th, .center-col, .pack-total) {
+    white-space: nowrap;
+    text-align: center;
+  }
+  .pbom-pack-layout .pbom-calc-sticky table :is(th:first-child, .pack-usage) {
+    text-align: left;
+  }
+  .pbom-pack-layout .pbom-calc-sticky table th:first-child {
+    width: 23%;
+  }
+  .pbom-pack-layout .pbom-calc-sticky table .pack-usage {
+    width: 46%;
+    min-width: 0;
+  }
+  .pbom-pack-layout .pack-sign-line {
+    display: block;
+    border-bottom: 1px solid #777;
+    margin: 12px 0 4px;
+  }
+  .pbom-pack-layout .pack-recipient small {
+    display: inline-block;
+    margin: 0 0 0 5px;
+    max-width: 100%;
+    color: #444;
+  }
+  .pbom-pack-layout .pack-recipient + .pack-recipient {
+    margin-top: 3px;
+    padding-top: 3px;
+  }
+  .pbom-calc-sticky table .pack-recipient {
+    break-inside: avoid;
+    border-color: #aaa;
+  }
+  .pbom-calc-sticky tr,
   .pbom-print-sign {
+    break-inside: avoid;
+  }
+  div.pbom-print-sign {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 24px;
@@ -4024,10 +4186,18 @@ header {
   font-size: 12px;
   min-height: 0;
 }
+.pm-pop-foot > .row:last-child {
+  margin-left: auto;
+}
+.pm-pop-foot [data-cancel-plan] {
+  color: var(--tone-danger-ink, #b42318);
+}
 .pm-pop-err:empty {
   display: none;
 }
 .pm-pop-foot {
+  flex-wrap: wrap;
+  gap: 8px;
   padding-top: 6px;
   border-top: 1px solid var(--hair);
 }
@@ -4059,3 +4229,181 @@ header {
 
 
 
+
+/* New production plan: keep the date and product visible together. */
+dialog[open]:not(.login):not(.finder):has(.plan-create) {
+  margin: auto;
+  width: min(886px, 96vw);
+  height: auto;
+  max-height: 94dvh;
+  border-radius: 18px;
+  animation: none;
+}
+dialog[open]:has(.plan-create) > form {
+  margin: 0;
+  gap: 0;
+}
+dialog[open]:not(.login):not(.finder) .panelBody:has(.plan-create) {
+  padding: 22px 24px;
+}
+.plan-create {
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(310px, 1fr);
+  gap: 26px;
+  color: var(--ink);
+  font-size: 13px;
+}
+.plan-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 12px;
+}
+.plan-fields .tone-field, .plan-date-heading {
+  font-weight: 550;
+  color: var(--tone-ink-secondary);
+}
+.plan-fields .tone-input {
+  min-height: 40px;
+  font-size: 14px;
+  font-weight: 450;
+  color: var(--ink);
+}
+.plan-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+.plan-tools [aria-pressed="true"] { background: var(--quiet); }
+.plan-row-head {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 0 10px;
+}
+[data-plan-list] {
+  margin-top: -6px;
+  overflow-y: auto;
+  max-height: clamp(218px, 38dvh, 390px);
+  scrollbar-width: thin;
+  border-block: 1px solid var(--hair);
+}
+.plan-product-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 100px;
+  gap: 10px;
+  align-items: center;
+  padding: 10px;
+  cursor: text;
+  overflow-wrap: anywhere;
+}
+.plan-product-row + .plan-product-row { border-top: 1px solid var(--hair); }
+.plan-product-row b { font-size: 14px; font-weight: 560; }
+.plan-product-row small { display: block; font-size: 12px; margin-top: 2px; }
+.plan-product-row.has-qty { background: var(--quiet); }
+.plan-product-row:focus-within { background: var(--tone-bg-selected); }
+.plan-product-row input { text-align: right; font-variant-numeric: tabular-nums; }
+.plan-product-row input[aria-invalid=true] { border-color: var(--tone-danger-ink); }
+[data-plan-summary] {
+  font-size: 13px;
+  padding: 12px 14px;
+  background: var(--quiet);
+  border-radius: 10px;
+  margin-top: 16px;
+}
+[data-plan-summary] strong { font-size: 15px; }
+[data-plan-dates]:not(:empty) { font-size: 13px; margin-top: 14px; color: var(--tone-ink-secondary); }
+.plan-month-nav button[data-multi], .plan-month-nav button[data-clear-days] {
+  width: auto;
+  padding-inline: 6px;
+  font-size: 12px;
+}
+.plan-month-nav button[data-multi] { border: 1px solid var(--hair); }
+.plan-month-nav button[data-multi][aria-pressed=true] {
+  background: var(--tone-accent-solid);
+  color: var(--tone-ink-on-accent);
+}
+.plan-month > .between { flex-wrap: wrap; gap: 4px; }
+.plan-calendar {
+  min-width: 0;
+  border-left: 1px solid var(--hair);
+  padding-left: 24px;
+}
+.plan-date-heading strong { color: var(--ink); font-size: 14px; }
+.plan-month { margin: 16px 0 12px; }
+.plan-month b { font-size: 15px; font-weight: 620; }
+.plan-month-nav { display: flex; gap: 4px; }
+.plan-calendar button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 8px;
+  color: var(--ink);
+  font-size: 13px;
+  height: 34px;
+  font-variant-numeric: tabular-nums;
+}
+.plan-month-nav button { width: 32px; height: 32px; }
+.plan-week, .plan-days, .plan-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 3px;
+  text-align: center;
+}
+.plan-week {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 10px 0 6px;
+}
+.plan-days .weekend { color: var(--tone-ink-secondary); }
+.plan-days .outside { color: var(--muted); opacity: .65; }
+.plan-days [aria-current="date"] {
+  box-shadow: inset 0 0 0 1px var(--tone-border-strong);
+  font-weight: 650;
+}
+.plan-shortcuts { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.plan-shortcuts button { border: 1px solid var(--hair); }
+.plan-calendar button:hover, .plan-shortcuts [aria-pressed="true"] {
+  background: var(--tone-bg-selected);
+  opacity: 1;
+}
+.plan-days button[aria-pressed="true"] {
+  background: var(--tone-accent-solid);
+  color: var(--tone-ink-on-accent);
+  font-weight: 650;
+  opacity: 1;
+}
+.plan-calendar button:focus-visible {
+  outline: 2px solid var(--tone-accent);
+  outline-offset: 1px;
+}
+@media (max-width: 690px) {
+  dialog[open]:not(.login):not(.finder):has(.plan-create) {
+    width: min(480px, 96vw);
+    max-height: 97dvh;
+  }
+  dialog[open]:not(.login):not(.finder) .panelBody:has(.plan-create) { padding: 15px 18px; }
+  .plan-create { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .plan-product-row { padding-inline: 4px; grid-template-columns: minmax(0, 1fr) 90px; }
+  [data-plan-list] { max-height: 28dvh; }
+  .plan-fields .tone-input { font-size: 16px; }
+  .plan-calendar { padding: 14px 0 0; border: 0; border-top: 1px solid var(--hair); }
+  .plan-month { margin: 8px 0 10px; }
+  .plan-week { margin: 4px 0; }
+  dialog:has(.plan-create) .hint-kbd { display: none; }
+}
+
+.pbom-duplicate {
+  margin: 10px 0;
+  max-height: 210px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.pbom-duplicate summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.pbom-duplicate > div + div {
+  border-top: 1px solid var(--hair);
+}
+.pbom-duplicate > div { padding-block: 4px; }
+.pbom-duplicate .check { font-weight: 600; margin-top: 6px; }

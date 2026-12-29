@@ -279,7 +279,7 @@ export function applyWarehouseAction(s, a, user, ctx) {
       if (affected.size) {
         const plans = analyze(s).plans;
         for (const p of s.plans) {
-          if (!affected.has(p.id) || p.packStatus !== "已配料") continue;
+          if (p.cancelledAt || !affected.has(p.id) || p.packStatus !== "已配料") continue;
           const plan = plans.find((r) => r.id === p.id);
           const returned = receipt.filter((row) => row.planIds.includes(p.id));
           const missing = returned.some(({ doc }) =>
@@ -315,7 +315,7 @@ export function applyWarehouseAction(s, a, user, ctx) {
       const planId = optText(a.planId);
       if (bizType === "生产领料" && planId) {
         const plan = s.plans.find((p) => p.id === planId);
-        ensure(plan && plan.site === loc.site && plan.done < plan.qty, "请选择同仓未完工的生产计划");
+        ensure(plan && !plan.cancelledAt && plan.site === loc.site && plan.done < plan.qty, "请选择同仓未完工的生产计划");
       }
       const lots = bizType === "生产领料" ? issueLots(binRows, qty, [{ planId, qty }]) : undefined;
       let linkedBatchId = "";
@@ -491,20 +491,18 @@ export function applyWarehouseAction(s, a, user, ctx) {
           ensure(p.packStatus === "待配料", "计划已配料：" + pid);
           return p;
         });
-        const sitesSet = new Set(targets.map((p) => p.site).filter(Boolean));
-        ensure(sitesSet.size <= 1, "所选计划分属不同仓库，请按同一仓库分别下发包装领料单");
-        site = a.site ? word(a.site) : [...sitesSet][0] || "";
-        ensure(site, "所选生产计划尚未关联仓库，无法下发 PDA 领料单");
-        ensure(targets.every((p) => !p.site || p.site === site), "领料仓库与计划不一致");
+        const sitesSet = new Set();
         planIds = targets.map((p) => p.id);
         planId = planIds[0];
 
         const agg = new Map();
         for (const plan of targets) {
+          ensure(plan.packPartCount, "计划未匹配启用的包材：" + plan.id);
           for (const part of plan.parts || []) {
             const need = part.packToIssue;
             if (need <= 0) continue;
             const skuKey = String(part.sku || "").toUpperCase();
+            sitesSet.add(part.materialSite);
             if (!agg.has(skuKey)) {
               agg.set(skuKey, {
                 sku: part.sku,
@@ -521,6 +519,9 @@ export function applyWarehouseAction(s, a, user, ctx) {
           }
         }
         ensure(agg.size > 0, "所选计划没有待领包装物料");
+        ensure(sitesSet.size === 1, "包材分属不同仓库，请按同一仓库分别下发包装领料单");
+        site = [...sitesSet][0];
+        ensure(site && (!a.site || site === a.site), "请核对包材领料仓库");
         const missingSkus = [];
         for (const entry of agg.values()) {
           const matched = s.items.find(
@@ -570,7 +571,7 @@ export function applyWarehouseAction(s, a, user, ctx) {
         planIds = [plan.id];
         title = optText(a.title) || `生产领料 · ${plan.id}（${plan.sku}）`;
         ensure(!plan.activeTasks.length && !plan.sharedIssue, "请先处理未完成的领料单或历史合并发料");
-        lines = plan.parts.filter((m) => m.need > m.issued).map((m, idx) => {
+        lines = plan.parts.filter((m) => m.materialSite === site && m.need > m.issued).map((m, idx) => {
           const needQty = round4(m.need - m.issued);
           const loc = suggestLoc(site, m.sku);
           return {
