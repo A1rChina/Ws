@@ -1,0 +1,472 @@
+/* ==========================================================================
+ * Tone UI · Component Recipe: Interactive Primitives
+ * (Tabs, Accordion, Checkbox, Select, ScrollArea)
+ * Tone DOM Contract v1 — Compatible with Base UI, Reka UI, Bits UI & Vanilla JS
+ * Note: Canonical .tone-switch / .tone-switch-thumb, .tone-control-row,
+ *       .tone-field-surface & .tone-field-trigger-trailing live in
+ *       styles/04-controls-tactile.css for React/CSS/Vue zero drift.
+ * ========================================================================== */
+
+/* Tabs — Sole Zero-Track Airy Liquid Droplet Glass */
+.tone-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.tone-tabs-list {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  overflow-x: auto;
+  gap: 0.25rem;
+  padding: 0.125rem 0;
+  border-radius: var(--tone-radius-pill);
+  corner-shape: round;
+  background-color: transparent;
+  border: 0;
+}
+
+.tone-tabs-trigger {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  min-height: var(--tone-control-h-sm, 2rem);
+  padding: 0 0.875rem;
+  border: 1px solid transparent;
+  border-radius: var(--tone-radius-pill);
+  corner-shape: round;
+  background-color: transparent;
+  color: var(--tone-ink-secondary);
+  font-family: var(--tone-font-sans);
+  font-size: var(--tone-text-sm, 0.8125rem);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    color var(--tone-dur-micro) var(--tone-ease-out),
+    background-color var(--tone-dur-micro) var(--tone-ease-out),
+    border-color var(--tone-dur-micro) var(--tone-ease-out),
+    box-shadow var(--tone-dur-control) var(--tone-ease-out);
+}
+
+@media (hover: hover) {
+  .tone-tabs-trigger:hover:not(:disabled):not([data-state="active"]):not(
+      [aria-selected="true"]
+    ):not([data-selected=""]):not([data-selected="true"]):not([data-active=""]):not(
+      [data-active="true"]
+    ) {
+    background-color: var(--tone-bg-hover);
+    color: var(--tone-ink);
+  }
+}
+
+.tone-tabs-trigger:focus-visible {
+  outline: none;
+  box-shadow: var(--tone-shadow-focus);
+}
+
+.tone-tabs-trigger:disabled,
+.tone-tabs-trigger[data-disabled="true"] {
+  opacity: var(--tone-opacity-disabled, 0.45);
+  cursor: not-allowed;
+}
+
+.tone-tabs-trigger:is(
+  [data-state="active"],
+  [aria-selected="true"],
+  [data-selected=""],
+  [data-selected="true"],
+  [data-active=""],
+  [data-active="true"]
+) {
+  background-color: var(--tone-bg-surface);
+  border-color: var(--tone-border-strong);
+  color: var(--tone-ink);
+  font-weight: 600;
+  box-shadow: var(--tone-shadow-xs);
+}
+
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .tone-tabs-trigger:is(
+    [data-state="active"],
+    [aria-selected="true"],
+    [data-selected=""],
+    [data-selected="true"],
+    [data-active=""],
+    [data-active="true"]
+  ) {
+    background-color: var(--tone-glass-pill-bg);
+    background-image: var(--tone-glass-pill-fill);
+    border-color: var(--tone-glass-pill-border);
+    box-shadow: var(--tone-glass-pill-shadow);
+    -webkit-backdrop-filter: blur(var(--tone-glass-pill-blur, 6px))
+      saturate(var(--tone-glass-pill-saturate, 178%)) brightness(var(--tone-glass-brightness, 1));
+    backdrop-filter: blur(var(--tone-glass-pill-blur, 6px))
+      saturate(var(--tone-glass-pill-saturate, 178%)) brightness(var(--tone-glass-brightness, 1));
+  }
+}
+
+[data-tone-surface="solid"].tone-tabs-trigger:is(
+    [data-state="active"],
+    [aria-selected="true"],
+    [data-selected=""],
+    [data-selected="true"],
+    [data-active=""],
+    [data-active="true"]
+  ),
+[data-tone-surface="solid"]
+  .tone-tabs-trigger:is(
+    [data-state="active"],
+    [aria-selected="true"],
+    [data-selected=""],
+    [data-selected="true"],
+    [data-active=""],
+    [data-active="true"]
+  ) {
+  background-color: var(--tone-bg-surface) !important;
+  background-image: none !important;
+  border-color: var(--tone-border-strong) !important;
+  box-shadow: var(--tone-shadow-xs) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+.tone-tabs-panel {
+  font-size: var(--tone-text-caption, 0.875rem);
+  color: var(--tone-ink);
+}
+
+.tone-tabs-panel[hidden],
+.tone-tabs-panel[data-state="inactive"] {
+  display: none;
+}
+
+/* Accordion — Sole Quiet Hairline Flush */
+.tone-accordion {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--tone-border);
+}
+
+.tone-accordion-item {
+  border-bottom: 1px solid var(--tone-border);
+}
+
+.tone-accordion-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.875rem 0;
+  border: 0;
+  background: transparent;
+  color: var(--tone-ink);
+  font-family: var(--tone-font-sans);
+  font-size: var(--tone-text-caption, 0.875rem);
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+}
+
+.tone-accordion-trigger:focus-visible {
+  outline: none;
+  box-shadow: var(--tone-shadow-focus);
+  border-radius: var(--tone-radius-sm);
+}
+
+.tone-accordion-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform var(--tone-dur-control) var(--tone-ease-out);
+}
+
+.tone-accordion-trigger[data-state="open"] .tone-accordion-chevron,
+.tone-accordion-trigger[aria-expanded="true"] .tone-accordion-chevron {
+  transform: rotate(180deg);
+}
+
+.tone-accordion-panel {
+  padding-bottom: 0.875rem;
+  font-size: var(--tone-text-caption, 0.875rem);
+  line-height: 1.6;
+  color: var(--tone-ink-secondary);
+}
+
+/* Checkbox (16px + WCAG 1.4.11 >= 3:1 --tone-border-control) */
+.tone-checkbox {
+  --tone-control-size: var(--tone-checkbox-size, 16px);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tone-control-gap, 10px);
+  font-size: var(--tone-text-caption, 0.875rem);
+  color: var(--tone-ink);
+  cursor: pointer;
+}
+
+.tone-checkbox[data-multiline="true"] {
+  align-items: flex-start;
+}
+
+.tone-checkbox[data-multiline="true"] .tone-checkbox-box {
+  margin-block-start: max(0px, calc((1.375em - var(--tone-control-size, 16px)) / 2));
+}
+
+.tone-checkbox-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--tone-checkbox-size, 16px);
+  height: var(--tone-checkbox-size, 16px);
+  flex-shrink: 0;
+  border: 1px solid var(--tone-border-control, var(--tone-border-strong));
+  border-radius: var(--tone-radius-sm, 6px);
+  corner-shape: var(--tone-corner-shape, superellipse(1.75));
+  background-color: var(--tone-bg-input, var(--tone-bg-surface));
+  box-shadow: var(--tone-input-trough, none);
+  color: var(--tone-ink-on-accent);
+  transition:
+    background-color var(--tone-dur-micro) var(--tone-ease-out),
+    border-color var(--tone-dur-micro) var(--tone-ease-out),
+    box-shadow var(--tone-dur-micro) var(--tone-ease-out);
+}
+
+.tone-checkbox-box:focus-visible {
+  outline: none;
+  box-shadow: var(--tone-shadow-focus);
+}
+
+.tone-checkbox-box[data-state="checked"],
+.tone-checkbox-box[data-state="indeterminate"],
+.tone-checkbox-box[data-checked=""],
+.tone-checkbox-box[data-checked="true"],
+.tone-checkbox-box[aria-checked="true"] {
+  background-color: var(--tone-control-accent, var(--tone-accent-solid));
+  border-color: var(--tone-control-accent, var(--tone-accent-solid));
+  box-shadow: var(--tone-bevel-solid, var(--tone-shadow-xs));
+}
+
+/* Select — Opaque Recessed Trigger (.tone-field-surface parity) + Floating Glass Popup */
+.tone-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: var(--tone-control-h, 36px);
+  padding: 0 var(--tone-input-px-md, 14px);
+  border: 1px solid var(--tone-border-control-soft, var(--tone-border-strong));
+  border-radius: var(--tone-radius-md);
+  corner-shape: var(--tone-corner-shape, superellipse(1.75));
+  background-color: var(--tone-bg-input, var(--tone-bg-surface));
+  color: var(--tone-ink);
+  font-family: var(--tone-font-sans);
+  font-size: var(--tone-text-caption, 0.875rem);
+  box-shadow: var(--tone-input-trough);
+  cursor: pointer;
+  transition:
+    border-color var(--tone-dur-micro) var(--tone-ease-out),
+    box-shadow var(--tone-dur-micro) var(--tone-ease-out),
+    background-color var(--tone-dur-micro) var(--tone-ease-out);
+}
+
+@media (hover: hover) {
+  .tone-select-trigger:hover:not(:disabled):not([data-disabled="true"]):not(
+      [aria-invalid="true"]
+    ):not([data-invalid="true"]) {
+    border-color: var(--tone-border-control);
+  }
+}
+
+.tone-select-trigger:focus,
+.tone-select-trigger:focus-visible,
+.tone-select-trigger:is([data-popup-open], [data-state="open"], [aria-expanded="true"]) {
+  outline: none;
+  border-color: var(--tone-control-accent, var(--tone-accent));
+  box-shadow: var(--tone-shadow-input-focus);
+}
+
+.tone-select-trigger:is([aria-invalid="true"], [data-invalid="true"]) {
+  border-color: var(--tone-danger);
+}
+
+.tone-select-trigger:is([aria-invalid="true"], [data-invalid="true"]):is(
+    :focus,
+    :focus-visible,
+    [data-popup-open],
+    [data-state="open"],
+    [aria-expanded="true"]
+  ) {
+  border-color: var(--tone-danger);
+  box-shadow: var(--tone-shadow-danger-focus);
+}
+
+.tone-select-trigger:disabled,
+.tone-select-trigger[data-disabled="true"] {
+  background-color: var(--tone-bg-disabled, var(--tone-bg-subtle));
+  color: var(--tone-ink-disabled);
+  opacity: var(--tone-opacity-disabled, 0.45);
+  cursor: not-allowed;
+}
+
+.tone-select-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--tone-ink-faint);
+  transition: transform var(--tone-dur-control) var(--tone-ease-out);
+}
+
+.tone-select-trigger[data-state="open"] .tone-select-chevron,
+.tone-select-trigger[aria-expanded="true"] .tone-select-chevron {
+  transform: rotate(180deg);
+}
+
+.tone-select-content {
+  z-index: var(--tone-z-popover, 60);
+  min-width: 10rem;
+  padding: 0.375rem;
+  border: 1px solid var(--tone-border);
+  border-radius: var(--tone-radius-lg);
+  corner-shape: var(--tone-corner-shape, superellipse(1.75));
+  background-color: var(--tone-bg-popover, var(--tone-bg-surface));
+  box-shadow: var(--tone-shadow-popover);
+}
+
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .tone-select-content {
+    background-color: var(--tone-glass-floating-bg);
+    background-image: var(--tone-glass-floating-fill);
+    border-color: var(--tone-glass-floating-border);
+    box-shadow: var(--tone-glass-floating-shadow);
+    -webkit-backdrop-filter: blur(var(--tone-glass-floating-blur, 18px))
+      saturate(var(--tone-glass-floating-saturate, 170%)) brightness(var(--tone-glass-brightness))
+      contrast(var(--tone-glass-contrast));
+    backdrop-filter: blur(var(--tone-glass-floating-blur, 18px))
+      saturate(var(--tone-glass-floating-saturate, 170%)) brightness(var(--tone-glass-brightness))
+      contrast(var(--tone-glass-contrast));
+  }
+
+  :where(.dark, [data-theme="dark"], [data-tn-mode="dark"], [data-tone-mode="dark"])
+    .tone-select-content {
+    border-color: var(--tone-glass-edge-outer);
+  }
+}
+
+[data-tone-surface="solid"].tone-select-content,
+[data-tone-surface="solid"] .tone-select-content {
+  background-color: var(--tone-bg-popover, var(--tone-bg-surface)) !important;
+  background-image: none !important;
+  border-color: var(--tone-border-strong) !important;
+  box-shadow: var(--tone-shadow-popover) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .tone-select-content {
+    background-color: var(--tone-bg-popover, var(--tone-bg-surface)) !important;
+    background-image: none !important;
+    border-color: var(--tone-border-strong) !important;
+    box-shadow: var(--tone-shadow-popover) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  .tone-tabs-trigger:is(
+    [data-state="active"],
+    [aria-selected="true"],
+    [data-selected=""],
+    [data-selected="true"],
+    [data-active=""],
+    [data-active="true"]
+  ) {
+    background-color: var(--tone-bg-surface) !important;
+    background-image: none !important;
+    border-color: var(--tone-border-strong) !important;
+    box-shadow: var(--tone-shadow-xs) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .tone-select-content,
+  .tone-tabs-trigger:is(
+    [data-state="active"],
+    [aria-selected="true"],
+    [data-selected=""],
+    [data-selected="true"],
+    [data-active=""],
+    [data-active="true"]
+  ) {
+    background-color: Canvas !important;
+    background-image: none !important;
+    color: CanvasText !important;
+    border: 1px solid CanvasText !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+@media print {
+  .tone-select-content,
+  .tone-tabs-trigger:is(
+    [data-state="active"],
+    [aria-selected="true"],
+    [data-selected=""],
+    [data-selected="true"],
+    [data-active=""],
+    [data-active="true"]
+  ) {
+    background-color: var(--tone-bg) !important;
+    background-image: none !important;
+    color: var(--tone-ink) !important;
+    border: 1px solid var(--tone-border) !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+.tone-select-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.375rem 0.625rem;
+  border-radius: var(--tone-radius-sm);
+  font-size: var(--tone-text-caption, 0.875rem);
+  color: var(--tone-ink);
+  cursor: pointer;
+  user-select: none;
+}
+
+.tone-select-item[data-highlighted="true"],
+.tone-select-item:focus-visible {
+  outline: none;
+  background-color: var(--tone-bg-hover);
+}
+
+.tone-select-item[data-state="checked"],
+.tone-select-item[aria-selected="true"] {
+  background-color: var(--tone-bg-selected);
+  font-weight: 500;
+}
+
+/* ScrollArea */
+.tone-scroll-area {
+  position: relative;
+  overflow: auto;
+}

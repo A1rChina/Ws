@@ -1,0 +1,428 @@
+/* ==========================================================================
+ * Module 04: Tactile Controls & Shared Layout Primitives (Light + Dark Paired)
+ * ========================================================================== */
+
+/* ==========================================================================
+ * Zero-Reflow 60/120fps Component Micro-Interactions & Motion Primitives
+ * ========================================================================== */
+
+/* 1. Asymmetric Tactile Button Press (90ms Zero-Lag Press-In / 200ms Short-Window Rebound) & Card Hover */
+.tone-press,
+.tone-pressable {
+  transition:
+    transform var(--tone-dur-press-out) var(--tone-ease-press-release),
+    background-color var(--tone-dur-micro) var(--tone-ease-out),
+    border-color var(--tone-dur-micro) var(--tone-ease-out),
+    color var(--tone-dur-micro) var(--tone-ease-out),
+    box-shadow var(--tone-dur-micro) var(--tone-ease-out),
+    opacity var(--tone-dur-micro) var(--tone-ease-out);
+}
+
+.tone-press-icon {
+  --tone-press-scale: var(--tone-press-scale-icon, 0.95);
+}
+
+.tone-press-card {
+  --tone-press-scale: var(--tone-press-scale-card, 0.99);
+}
+
+.tone-press:active:not(:disabled),
+.tone-pressable:active:not(:disabled) {
+  transform: scale(var(--tone-press-scale, 0.98));
+  transition:
+    transform var(--tone-dur-press-in) var(--tone-ease-out),
+    background-color var(--tone-dur-instant) var(--tone-ease-out),
+    border-color var(--tone-dur-instant) var(--tone-ease-out),
+    color var(--tone-dur-instant) var(--tone-ease-out),
+    box-shadow var(--tone-dur-instant) var(--tone-ease-out),
+    opacity var(--tone-dur-instant) var(--tone-ease-out);
+}
+
+.tone-hover-card {
+  transition:
+    border-color var(--tone-dur-control) var(--tone-ease-out),
+    background-color var(--tone-dur-control) var(--tone-ease-out),
+    box-shadow var(--tone-dur-control) var(--tone-ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tone-hover-card:hover {
+    border-color: var(--tone-border-hover);
+    box-shadow: var(--tone-shadow-sm);
+  }
+}
+
+/* 2. Switch Directional Stretch-on-Press (40x22 Balanced 2px Inset, 18px Orb, 18px Travel — Single Source of Truth) */
+.tone-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: var(--tone-switch-w, 40px);
+  height: var(--tone-switch-h, 22px);
+  padding: var(--tone-switch-pad, 2px);
+  border: 0;
+  border-radius: var(--tone-radius-pill);
+  corner-shape: round;
+  background-color: var(--tone-switch-track, var(--tone-border-strong));
+  box-shadow: var(--tone-input-trough);
+  cursor: pointer;
+  transition:
+    background-color var(--tone-dur-control) var(--tone-ease-out),
+    border-color var(--tone-dur-control) var(--tone-ease-out),
+    box-shadow var(--tone-dur-control) var(--tone-ease-out);
+}
+
+.tone-switch:focus-visible {
+  outline: none;
+  box-shadow: var(--tone-shadow-focus);
+}
+
+.tone-switch:disabled,
+.tone-switch[data-disabled="true"] {
+  opacity: var(--tone-opacity-disabled, 0.45);
+  cursor: not-allowed;
+}
+
+.tone-switch:is(
+  [data-state="checked"],
+  [data-checked="true"],
+  [data-checked=""],
+  [aria-checked="true"]
+) {
+  background-color: var(--tone-control-accent, var(--tone-accent-solid));
+}
+
+.tone-switch:not([data-state="checked"]):not([data-checked="true"]):not([data-checked=""]):not(
+    [aria-checked="true"]
+  ) {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--tone-border-control) 45%, transparent),
+    var(--tone-input-trough);
+}
+
+.tone-switch-thumb {
+  display: block;
+  width: var(--tone-switch-thumb, 18px);
+  height: var(--tone-switch-thumb, 18px);
+  border-radius: var(--tone-radius-pill);
+  corner-shape: round;
+  background-color: var(--tone-neutral-0);
+  box-shadow:
+    0 1px 3px rgba(26, 26, 23, 0.2),
+    0 0.5px 1px rgba(26, 26, 23, 0.1),
+    0 0 0 0.5px rgba(26, 26, 23, 0.06),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.92);
+  transform-origin: left center;
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform var(--tone-dur-spring-snappy) var(--tone-ease-spring-snappy),
+    background-color var(--tone-dur-control) var(--tone-ease-out),
+    border-color var(--tone-dur-control) var(--tone-ease-out),
+    box-shadow var(--tone-dur-control) var(--tone-ease-out);
+}
+
+.dark .tone-switch-thumb,
+[data-theme="dark"] .tone-switch-thumb,
+[data-tn-mode="dark"] .tone-switch-thumb,
+[data-tone-mode="dark"] .tone-switch-thumb {
+  background-color: var(--tone-neutral-50);
+  box-shadow:
+    0 1.5px 4px rgba(0, 0, 0, 0.5),
+    0 0.5px 1px rgba(0, 0, 0, 0.35),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.85);
+}
+
+.tone-switch[data-state="checked"] .tone-switch-thumb,
+.tone-switch[data-checked="true"] .tone-switch-thumb,
+.tone-switch[data-checked=""] .tone-switch-thumb,
+.tone-switch[aria-checked="true"] .tone-switch-thumb {
+  background-color: var(--tone-switch-thumb-checked, var(--tone-neutral-0));
+  box-shadow: var(
+    --tone-switch-thumb-checked-shadow,
+    0 1px 3px rgba(26, 26, 23, 0.24),
+    0 0.5px 1px rgba(26, 26, 23, 0.14),
+    0 0 0 0.5px rgba(26, 26, 23, 0.08),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.92)
+  );
+  transform-origin: right center;
+  transform: translate3d(var(--tone-switch-travel, 18px), 0, 0);
+}
+
+.tone-switch[data-tone="primary"][data-state="checked"] .tone-switch-thumb,
+.tone-switch[data-tone="primary"][data-checked="true"] .tone-switch-thumb,
+.tone-switch[data-tone="primary"][data-checked=""] .tone-switch-thumb,
+.tone-switch[data-tone="primary"][aria-checked="true"] .tone-switch-thumb {
+  background-color: var(--tone-ink-on-primary);
+  box-shadow:
+    0 1px 3px rgba(26, 26, 23, 0.24),
+    0 0.5px 1px rgba(26, 26, 23, 0.14),
+    0 0 0 0.5px rgba(26, 26, 23, 0.08),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.92);
+}
+
+:where(.dark, [data-theme="dark"], [data-tn-mode="dark"], [data-tone-mode="dark"])
+  .tone-switch[data-tone="primary"]:is(
+    [data-state="checked"],
+    [data-checked="true"],
+    [data-checked=""],
+    [aria-checked="true"]
+  )
+  .tone-switch-thumb {
+  box-shadow:
+    0 1px 2.5px rgba(0, 0, 0, 0.28),
+    0 0.5px 1px rgba(0, 0, 0, 0.16),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
+}
+
+.tone-switch[aria-invalid="true"][data-state="checked"] .tone-switch-thumb,
+.tone-switch[aria-invalid="true"][data-checked="true"] .tone-switch-thumb,
+.tone-switch[aria-invalid="true"][data-checked=""] .tone-switch-thumb,
+.tone-switch[aria-invalid="true"][aria-checked="true"] .tone-switch-thumb {
+  background-color: var(--tone-neutral-0);
+  box-shadow:
+    0 1px 3px rgba(26, 26, 23, 0.24),
+    0 0.5px 1px rgba(26, 26, 23, 0.14),
+    0 0 0 0.5px rgba(26, 26, 23, 0.08),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.92);
+}
+
+.tone-switch:active:not(:disabled) .tone-switch-thumb {
+  transform: translate3d(0, 0, 0) scale(1.18, 1.08);
+}
+
+.tone-switch[data-state="checked"]:active:not(:disabled) .tone-switch-thumb,
+.tone-switch[data-checked="true"]:active:not(:disabled) .tone-switch-thumb,
+.tone-switch[data-checked=""]:active:not(:disabled) .tone-switch-thumb,
+.tone-switch[aria-checked="true"]:active:not(:disabled) .tone-switch-thumb {
+  transform: translate3d(var(--tone-switch-travel, 18px), 0, 0) scale(1.18, 1.08);
+}
+
+/* 3. Slider Tactile White Orb + Refined Glass Magnifying Capsule on Drag */
+.tone-slider-thumb {
+  background-color: var(--tone-neutral-0);
+  border: 1px solid rgba(26, 26, 23, 0.14);
+  box-shadow:
+    0 1px 4px rgba(26, 26, 23, 0.16),
+    0 0.5px 1.5px rgba(26, 26, 23, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  transform-origin: center;
+  transition:
+    scale var(--tone-dur-press-out) var(--tone-ease-press-release),
+    background-color var(--tone-dur-control) var(--tone-ease-out),
+    border-color var(--tone-dur-control) var(--tone-ease-out),
+    box-shadow var(--tone-dur-control) var(--tone-ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tone-slider-thumb:hover {
+    border-color: rgba(26, 26, 23, 0.24);
+    box-shadow:
+      0 2px 6px rgba(26, 26, 23, 0.2),
+      0 1px 2px rgba(26, 26, 23, 0.1),
+      inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  }
+}
+
+.dark .tone-slider-thumb,
+[data-theme="dark"] .tone-slider-thumb,
+[data-tn-mode="dark"] .tone-slider-thumb,
+[data-tone-mode="dark"] .tone-slider-thumb {
+  background-color: var(--tone-neutral-50);
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.52),
+    0 0.5px 1.5px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .dark .tone-slider-thumb:hover,
+  [data-theme="dark"] .tone-slider-thumb:hover,
+  [data-tn-mode="dark"] .tone-slider-thumb:hover,
+  [data-tone-mode="dark"] .tone-slider-thumb:hover {
+    border-color: rgba(255, 255, 255, 0.38);
+    box-shadow:
+      0 3px 8px rgba(0, 0, 0, 0.6),
+      0 1px 2px rgba(0, 0, 0, 0.4),
+      inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  }
+}
+
+.tone-slider-thumb:focus-visible {
+  border-color: var(--tone-accent);
+  box-shadow: var(--tone-shadow-focus);
+}
+
+.tone-slider-thumb[data-dragging="true"],
+.tone-slider-thumb[data-dragging=""] {
+  scale: 1.15 1.06;
+  transition-duration: var(--tone-dur-press-in);
+  transition-timing-function: var(--tone-ease-out);
+}
+
+.tone-slider-thumb[data-orientation="vertical"][data-dragging="true"],
+.tone-slider-thumb[data-orientation="vertical"][data-dragging=""] {
+  scale: 1.06 1.15;
+}
+
+/* Tactile Architectural Telemetry Numerals (>= 36px Latin Display Readouts) */
+.tone-telemetry-num {
+  font-family: var(--tone-font-sans);
+  font-weight: var(--tone-weight-light);
+  font-variant-numeric: tabular-nums lining-nums;
+  letter-spacing: -0.04em;
+  line-height: 0.96;
+}
+
+/* 4. Checkbox SVG Stroke-Dashoffset Draw (pathLength="1") */
+.tone-checkbox-path {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  opacity: 0;
+  transition:
+    stroke-dashoffset var(--tone-dur-press-in) var(--tone-ease-out),
+    opacity var(--tone-dur-instant) ease;
+}
+
+.tone-checkbox-path[data-checked="true"],
+.tone-checkbox-path[data-checked=""],
+[data-checked=""] .tone-checkbox-path {
+  stroke-dashoffset: 0;
+  opacity: 1;
+  transition:
+    stroke-dashoffset var(--tone-dur-control) var(--tone-ease-out) 30ms,
+    opacity var(--tone-dur-instant) ease;
+}
+
+/* Shared Control-Row Alignment Primitive (Eliminates scattered items-start + mt-0.5 / pt-[3px] hacks) */
+.tone-control-row {
+  --tone-control-size: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tone-control-gap, 10px);
+}
+
+.tone-control-row[data-multiline="true"] {
+  align-items: flex-start;
+}
+
+.tone-control-row[data-multiline="true"] > .tone-control-row-leading {
+  margin-block-start: max(0px, calc((1.375em - var(--tone-control-size, 16px)) / 2));
+}
+
+.tone-control-row[data-multiline="true"] > .tone-control-row-body {
+  margin-block-start: max(0px, calc((var(--tone-control-size, 16px) - 1.375em) / 2));
+}
+
+/* Shared Field-Trigger & Trailing Slot Primitives (Eliminates absolute clear/chevron overlap) */
+.tone-field-trigger {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  min-height: var(--tone-control-h-md, 36px);
+  border-radius: var(--tone-radius-md);
+  corner-shape: var(--tone-corner-shape, superellipse(1.75));
+}
+
+.tone-field-trigger-trailing {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+/* ==========================================================================
+ * Single-Recipe Component Family Semantic Surfaces (Shared by React, CSS & Vue)
+ * ========================================================================== */
+
+/* 5. Sole Opaque Recessed Form Field & Picker Trigger Surface (.tone-field-surface) */
+.tone-field-surface {
+  border: 1px solid var(--tone-border-control-soft, var(--tone-border-strong));
+  border-radius: var(--tone-radius-md);
+  corner-shape: var(--tone-corner-shape, superellipse(1.75));
+  background-color: var(--tone-bg-input, var(--tone-bg-surface));
+  color: var(--tone-ink);
+  box-shadow: var(--tone-input-trough);
+  transition:
+    border-color var(--tone-dur-micro) var(--tone-ease-out),
+    box-shadow var(--tone-dur-micro) var(--tone-ease-out),
+    background-color var(--tone-dur-micro) var(--tone-ease-out);
+}
+
+.tone-field-surface::placeholder {
+  color: var(--tone-ink-faint);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tone-field-surface:hover:not(:disabled):not([data-disabled="true"]):not(
+      [aria-disabled="true"]
+    ):not([aria-invalid="true"]):not([data-invalid="true"]) {
+    border-color: var(--tone-border-control);
+  }
+}
+
+.tone-field-surface:focus,
+.tone-field-surface:focus-visible,
+.tone-field-surface:focus-within,
+.tone-field-surface:is([data-popup-open], [data-state="open"], [aria-expanded="true"]) {
+  outline: none;
+  border-color: var(--tone-control-accent, var(--tone-accent));
+  box-shadow: var(--tone-shadow-input-focus);
+}
+
+.tone-field-surface:is([aria-invalid="true"], [data-invalid="true"]) {
+  border-color: var(--tone-danger);
+}
+
+.tone-field-surface:is([aria-invalid="true"], [data-invalid="true"]):is(
+    :focus,
+    :focus-visible,
+    :focus-within,
+    [data-popup-open],
+    [data-state="open"],
+    [aria-expanded="true"]
+  ) {
+  border-color: var(--tone-danger);
+  box-shadow: var(--tone-shadow-danger-focus);
+}
+
+.tone-field-surface:disabled,
+.tone-field-surface[data-disabled="true"],
+.tone-field-surface[aria-disabled="true"] {
+  background-color: var(--tone-bg-disabled, var(--tone-bg-subtle));
+  color: var(--tone-ink-disabled);
+  opacity: var(--tone-opacity-disabled, 0.45);
+  cursor: not-allowed;
+}
+
+/* 6. Sole Vertical Navigation Active Surface (.tone-nav-item-active — Sidebars, Trees, TOC) */
+.tone-nav-item-active {
+  border-radius: var(--tone-radius-md);
+  corner-shape: var(--tone-corner-shape, superellipse(1.75));
+  background-color: var(--tone-bg-selected);
+  color: var(--tone-ink);
+  font-weight: var(--tone-weight-medium, 500);
+}
+
+/* 7. Sole Inline Notice Surface (.tone-alert-surface — Calm Warm-Sand Neutral Paper, Zero Pastel Wash, Zero Left Stripe) */
+.tone-alert-surface {
+  border: 1px solid var(--tone-border);
+  border-radius: var(--tone-radius-lg);
+  corner-shape: var(--tone-corner-shape, superellipse(1.75));
+  background-color: var(--tone-bg-subtle);
+  color: var(--tone-ink);
+}
+
+.tone-alert-surface:is([data-tone="destructive"], [data-variant="destructive"]) {
+  border-color: var(--tone-danger-border);
+}
+
+/* 8. Sole Borderless Empty & Status Breathing Well (.tone-empty-well — Zero Dashed Borders) */
+.tone-empty-well {
+  border: 0;
+  border-radius: var(--tone-radius-lg);
+  corner-shape: var(--tone-corner-shape, superellipse(1.75));
+  background-color: var(--tone-bg-subtle);
+  color: var(--tone-ink-secondary);
+}
