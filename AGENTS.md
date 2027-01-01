@@ -8,15 +8,16 @@
 2. 业务文档目录与变更规则：[docs/README.md](docs/README.md) · [docs/history.md](docs/history.md)
 3. **UI 与视觉唯一事实来源**：[DESIGN.md](DESIGN.md)（Tone UI v12.0.0 · 90/9/1 暖沙与纯墨克制体系）
 
-## 2. 分支与协作同步规范
+## 2. 协作与同步规范（当前直接基于 `main` 部署）
 
-- **避免直接向 `main` 推送大改动**：请先 `git fetch origin` 确认最新基线，再基于 `origin/main` 开独立分支（如 `feat/...`、`fix/...`、`ui/...`、`codex/...`）提交 Pull Request。
-- **PR 是工作与构想同步的主入口**：每个 PR 说明应包含：
+- **默认串行直接改 `main`**：当前不会同时并行修改代码，`main` 直接用于部署。开工前先执行 `git pull --ff-only origin main` 拉取最新代码并阅读最新提交与 [docs/history.md](docs/history.md)；改动通过验证后直接提交并推送到 `main`。
+- **提交信息与文档是同步构想的主入口**：因为不强制走 PR，每次提交正文应写清：
   - 改动背景与设计构想（为什么这样改、权衡了什么）
-  - 影响模块与关键文件（尤其注意易冲突文件：`app.js`、`style.css`、`dist/index.html`）
-  - 明确列出验证命令结果（`npm test`、`npm run build`）与视觉/流程验证范围
+  - 影响模块与关键文件
+  - 验证结果（`npm test`、`npm run build` 及视觉/流程核查范围）
 - **架构与设计决策落盘**：凡涉及视觉规范、业务规则或目录结构的约定变更，同步更新 [DESIGN.md](DESIGN.md) 或 [docs/history.md](docs/history.md)（必要时更新本文件），不要只留在聊天记录里。
-- **同步 `dist/index.html`**：`README.md` 规定前端修改后须运行 `npm run build` 并提交 `dist/index.html`。多人并行改前端时，若 `dist/index.html` 冲突，请先合并源码（`app.js` / `*.mjs` / `style.css` / `shell.html`），再重新运行 `npm run build` 生成，**不要手工解冲突 `dist/index.html`**。
+- **同步 `dist/index.html`**：`README.md` 规定前端修改后须运行 `npm run build` 并提交 `dist/index.html`。若未来出现多人并行修改导致 `dist/index.html` 冲突，请先合并源码（`app.js` / `*.mjs` / `style.css` / `shell.html`），再重新运行 `npm run build` 生成，**不要手工解冲突 `dist/index.html`**。
+- **按需切换分支**：未来若出现两人/多 AI 同时并行开发同一阶段功能，再临时开独立分支 + PR 合并。
 
 ## 3. 前端与 Tone UI v12 硬约束
 
