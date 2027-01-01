@@ -1,0 +1,737 @@
+/* ==========================================================================
+ * Module 07: Accessibility Degradation, Continuous Squircle & Print
+ * ========================================================================== */
+
+/* ==========================================================================
+ * Graceful Accessibility Degradation (Keep Calm 120ms Opacity, Remove Motion)
+ * ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --tone-dur-instant: 1ms;
+    --tone-dur-press-in: 1ms;
+    --tone-dur-micro: 1ms;
+    --tone-dur-control: 1ms;
+    --tone-dur-press-out: 1ms;
+    --tone-dur-surface: 120ms;
+    --tone-dur-panel: 120ms;
+    --tone-dur-sheet: 120ms;
+    --tone-dur-spring: 1ms;
+    --tone-dur-spring-snappy: 1ms;
+    --tone-dur-spring-tactile: 1ms;
+    --tone-dur-spring-fluid: 1ms;
+    --tone-dur-spring-gentle: 1ms;
+    --tone-dur-roll: 1ms;
+    --tone-dur-page-exit: 100ms;
+    --tone-dur-page-enter: 120ms;
+    --tone-page-travel: 0px;
+    --tone-ease-press-release: ease;
+    --tone-ease-spring: ease;
+    --tone-ease-spring-snappy: ease;
+    --tone-ease-spring-tactile: ease;
+    --tone-ease-spring-soft: ease;
+  }
+
+  :root:not([data-tone-motion="instant"])::view-transition-group(tone-main) {
+    animation-duration: 120ms !important;
+  }
+
+  :root:not([data-tone-motion="instant"])::view-transition-old(tone-main) {
+    animation: tone-vt-fade-out 100ms ease-out both !important;
+  }
+
+  :root:not([data-tone-motion="instant"])::view-transition-new(tone-main) {
+    animation: tone-vt-fade-in 120ms ease-out both !important;
+  }
+
+  .tone-press:active:not(:disabled),
+  .tone-pressable:active:not(:disabled),
+  .tone-glass-interactive:active:not(:disabled),
+  .tone-tactile-bevel:active:not(:disabled),
+  .tone-tactile-bevel[data-pressed="true"]:not(:disabled),
+  .tone-tactile-bevel[data-pressed=""]:not(:disabled) {
+    transform: none !important;
+  }
+
+  /* Clear slider thumb scale without wiping ArcSlider's inline translate/rotate positioning transform */
+  .tone-slider-thumb,
+  .tone-slider-thumb:hover,
+  .tone-slider-thumb[data-dragging="true"],
+  .tone-slider-thumb[data-dragging=""] {
+    scale: none !important;
+  }
+
+  .tone-switch:active:not(:disabled) .tone-switch-thumb {
+    transform: translate3d(0, 0, 0) !important;
+  }
+
+  .tone-switch[data-state="checked"]:active:not(:disabled) .tone-switch-thumb,
+  .tone-switch[data-checked="true"]:active:not(:disabled) .tone-switch-thumb,
+  .tone-switch[data-checked=""]:active:not(:disabled) .tone-switch-thumb,
+  .tone-switch[aria-checked="true"]:active:not(:disabled) .tone-switch-thumb {
+    transform: translate3d(var(--tone-switch-travel, 18px), 0, 0) !important;
+  }
+
+  .tone-popup-motion,
+  .tone-dialog-motion,
+  .tone-nav-popup,
+  .tone-nav-content {
+    transform: none !important;
+    transition: opacity 120ms ease !important;
+    animation: none !important;
+  }
+
+  /* Preserve snap-point offset & live swipe tracking while replacing 100% slide travel with 120ms opacity */
+  .tone-drawer-motion {
+    transform: translate3d(
+      var(--drawer-swipe-movement-x, 0px),
+      calc(var(--drawer-snap-point-offset, 0px) + var(--drawer-swipe-movement-y, 0px)),
+      0
+    ) !important;
+    transition: opacity 120ms ease !important;
+    animation: none !important;
+
+    @starting-style {
+      opacity: 0;
+    }
+  }
+
+  .tone-drawer-motion[data-starting-style],
+  .tone-drawer-motion[data-ending-style],
+  .tone-drawer-motion[data-state="closed"] {
+    opacity: 0;
+  }
+
+  .tone-scrim-motion,
+  .tone-drawer-scrim-motion {
+    transition: opacity 120ms ease !important;
+    animation: none !important;
+  }
+
+  /* Preserve .tone-toast translate3d stacking/expansion coordinates while degrading to calm 120ms opacity */
+  .tone-toast {
+    transition: opacity 120ms ease !important;
+    animation: none !important;
+  }
+
+  .tone-collapse,
+  .tone-collapse[data-open="true"],
+  .tone-collapse[data-state="open"] {
+    transition: opacity 120ms ease !important;
+  }
+
+  .tone-scroll-viewport-fade {
+    transition: none !important;
+  }
+
+  .tone-shimmer-text,
+  .tone-skeleton::after,
+  .tone-stream-caret,
+  .tone-spinner,
+  .tone-spinner-ring,
+  .tone-marquee-track,
+  .tone-glass-swap {
+    animation: none !important;
+  }
+
+  .tone-marquee-track {
+    transform: none !important;
+    width: auto !important;
+    flex-wrap: wrap !important;
+    will-change: auto !important;
+  }
+
+  .tone-marquee-fade {
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+  }
+
+  [data-tone-marquee-clone="true"] {
+    display: none !important;
+  }
+
+  .tone-shimmer-text {
+    color: var(--tone-ink-muted) !important;
+    -webkit-text-fill-color: currentColor !important;
+    background: none !important;
+  }
+
+  .tone-glass-interactive:not(.tone-touch-target)::after {
+    display: none !important;
+  }
+}
+
+/* Explicit Zero-Latency Instant Motion Mode (`[data-tone-motion="instant"]`) */
+[data-tone-motion="instant"] {
+  --tone-dur-instant: 0ms;
+  --tone-dur-press-in: 0ms;
+  --tone-dur-micro: 0ms;
+  --tone-dur-control: 0ms;
+  --tone-dur-press-out: 0ms;
+  --tone-dur-surface: 0ms;
+  --tone-dur-panel: 0ms;
+  --tone-dur-sheet: 0ms;
+  --tone-dur-spring: 0ms;
+  --tone-dur-spring-snappy: 0ms;
+  --tone-dur-spring-tactile: 0ms;
+  --tone-dur-spring-fluid: 0ms;
+  --tone-dur-spring-gentle: 0ms;
+  --tone-dur-roll: 0ms;
+  --tone-dur-page-exit: 0ms;
+  --tone-dur-page-enter: 0ms;
+  --tone-page-travel: 0px;
+  --tone-ease-press-release: linear;
+  --tone-ease-spring: linear;
+  --tone-ease-spring-snappy: linear;
+  --tone-ease-spring-tactile: linear;
+  --tone-ease-spring-soft: linear;
+}
+
+/* Universal 0ms cut across all CSS & Tailwind utilities (never sets transform: none on * or positioned elements) */
+[data-tone-motion="instant"],
+[data-tone-motion="instant"] *,
+[data-tone-motion="instant"] *::before,
+[data-tone-motion="instant"] *::after {
+  transition-duration: 0ms !important;
+  transition-delay: 0ms !important;
+  animation-duration: 0ms !important;
+  animation-delay: 0ms !important;
+  scroll-behavior: auto !important;
+}
+
+[data-tone-motion="instant"] .tone-press:active:not(:disabled),
+[data-tone-motion="instant"] .tone-pressable:active:not(:disabled),
+[data-tone-motion="instant"] .tone-glass-interactive:active:not(:disabled),
+[data-tone-motion="instant"] .tone-tactile-bevel:active:not(:disabled),
+[data-tone-motion="instant"] .tone-tactile-bevel[data-pressed="true"]:not(:disabled),
+[data-tone-motion="instant"] .tone-tactile-bevel[data-pressed=""]:not(:disabled),
+[data-tone-motion="instant"] .tone-popup-motion,
+[data-tone-motion="instant"] .tone-dialog-motion,
+[data-tone-motion="instant"] .tone-nav-popup,
+[data-tone-motion="instant"] .tone-nav-content {
+  transform: none !important;
+  animation: none !important;
+}
+
+/* Preserve snap-point offset & live swipe tracking while cutting 100% slide travel to 0ms */
+[data-tone-motion="instant"] .tone-drawer-motion {
+  transform: translate3d(
+    var(--drawer-swipe-movement-x, 0px),
+    calc(var(--drawer-snap-point-offset, 0px) + var(--drawer-swipe-movement-y, 0px)),
+    0
+  ) !important;
+  animation: none !important;
+}
+
+[data-tone-motion="instant"] .tone-drawer-motion[data-starting-style],
+[data-tone-motion="instant"] .tone-drawer-motion[data-ending-style],
+[data-tone-motion="instant"] .tone-drawer-motion[data-state="closed"] {
+  opacity: 0;
+}
+
+[data-tone-motion="instant"] .tone-slider-thumb,
+[data-tone-motion="instant"] .tone-slider-thumb:hover,
+[data-tone-motion="instant"] .tone-slider-thumb[data-dragging="true"],
+[data-tone-motion="instant"] .tone-slider-thumb[data-dragging=""] {
+  scale: none !important;
+}
+
+[data-tone-motion="instant"] .tone-switch:active:not(:disabled) .tone-switch-thumb {
+  transform: translate3d(0, 0, 0) !important;
+}
+
+[data-tone-motion="instant"]
+  .tone-switch[data-state="checked"]:active:not(:disabled)
+  .tone-switch-thumb,
+[data-tone-motion="instant"]
+  .tone-switch[data-checked="true"]:active:not(:disabled)
+  .tone-switch-thumb,
+[data-tone-motion="instant"] .tone-switch[data-checked=""]:active:not(:disabled) .tone-switch-thumb,
+[data-tone-motion="instant"]
+  .tone-switch[aria-checked="true"]:active:not(:disabled)
+  .tone-switch-thumb {
+  transform: translate3d(var(--tone-switch-travel, 18px), 0, 0) !important;
+}
+
+[data-tone-motion="instant"] .tone-shimmer-text,
+[data-tone-motion="instant"] .tone-skeleton::after,
+[data-tone-motion="instant"] .tone-stream-caret,
+[data-tone-motion="instant"] .tone-spinner,
+[data-tone-motion="instant"] .tone-spinner-ring,
+[data-tone-motion="instant"] .tone-marquee-track,
+[data-tone-motion="instant"] .tone-glass-swap {
+  animation: none !important;
+}
+
+[data-tone-motion="instant"] .tone-marquee-track {
+  transform: none !important;
+  width: auto !important;
+  flex-wrap: wrap !important;
+  will-change: auto !important;
+}
+
+[data-tone-motion="instant"] .tone-marquee-fade {
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+
+[data-tone-motion="instant"] [data-tone-marquee-clone="true"] {
+  display: none !important;
+}
+
+[data-tone-motion="instant"] .tone-shimmer-text {
+  color: var(--tone-ink-muted) !important;
+  -webkit-text-fill-color: currentColor !important;
+  background: none !important;
+}
+
+[data-tone-motion="instant"] .tone-glass-interactive:not(.tone-touch-target)::after,
+[data-tone-motion="instant"] .tone-glass-pill-active::after {
+  display: none !important;
+}
+
+/* Reduced Transparency & High-Contrast Shared Opaque Glass Fallback
+ * Strictly targets overlay glass primitives only — never opaque .tone-card / .tone-code-surface / .tone-dropzone. */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .tone-liquid-canvas,
+  .tone-liquid-canvas-local {
+    background-color: var(--tone-bg) !important;
+    background-image: none !important;
+  }
+
+  :is(
+    .tone-glass-floating,
+    .tone-dialog-content,
+    .tone-popover-content,
+    .tone-tooltip-content,
+    .tone-toast-item,
+    .tone-sheet-content,
+    .tone-drawer-content,
+    .tone-menu-content,
+    .tone-select-content
+  ) {
+    background-color: var(--tone-bg-popover) !important;
+    background-image: none !important;
+    border-color: var(--tone-border-strong) !important;
+    box-shadow: var(--tone-shadow-popover) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  :is(
+    .tone-glass-pill-active,
+    .tone-tabs-trigger:is(
+      [data-state="active"],
+      [aria-selected="true"],
+      [data-selected=""],
+      [data-selected="true"],
+      [data-active=""],
+      [data-active="true"]
+    ),
+    .tone-pagination-item:is(
+      [aria-current="page"],
+      [data-state="active"],
+      [data-active=""],
+      [data-active="true"]
+    ),
+    .tone-segmented-item:is(
+      [aria-checked="true"],
+      [data-state="active"],
+      [data-pressed=""],
+      [data-pressed="true"],
+      [data-active=""],
+      [data-active="true"]
+    )
+  ) {
+    background-color: var(--tone-bg-surface) !important;
+    background-image: none !important;
+    border-color: var(--tone-border-strong) !important;
+    box-shadow: var(--tone-shadow-xs) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  /* Full-width architectural glass bars stay flat without synthetic drop-shadows */
+  :is(.tone-glass-bar, .tone-scroll-header[data-scrolled="true"]) {
+    background-color: var(--tone-bg-popover) !important;
+    background-image: none !important;
+    border-color: var(--tone-border-strong) !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  :is(.tone-glass-floating, .tone-glass-pill-active)::before,
+  .tone-glass-pill-active::after,
+  .tone-glass-interactive:not(.tone-touch-target)::after,
+  .tone-edge-blur-slice,
+  .tone-edge-blur-top::before,
+  .tone-edge-blur-top::after,
+  .tone-edge-blur-bottom::before,
+  .tone-edge-blur-bottom::after {
+    display: none !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .tone-switch:active:not(:disabled) .tone-switch-thumb,
+  .tone-slider-thumb[data-dragging="true"],
+  .tone-slider-thumb[data-dragging=""] {
+    background-color: var(--tone-bg-surface) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+/* Apple Continuous Superellipse Corners Overrides & Circular Whitelist (Default fallback lives in 02-base-typography.css @layer tone.base) */
+@supports (corner-shape: squircle) {
+  .tone-corner-apple {
+    corner-shape: superellipse(1.75) !important;
+  }
+
+  .tone-corner-squircle {
+    corner-shape: squircle !important;
+  }
+
+  .tone-corner-round {
+    corner-shape: round !important;
+  }
+
+  /* Strictly circular & capsule elements (avatars, switches, slider thumbs, progress/meter tracks, spinners, drawer handles, glass pills, switchers) keep true round arcs */
+  .tone-avatar,
+  .tone-avatar::before,
+  .tone-avatar::after,
+  [data-tone-avatar="true"],
+  .tone-skeleton[data-variant="circle"],
+  .tone-spinner-ring,
+  .tone-spinner:not(svg),
+  .tone-progress,
+  .tone-progress-bar,
+  .tone-meter,
+  .tone-meter-bar,
+  .tone-slider-input,
+  .tone-slider-input::-webkit-slider-thumb,
+  .tone-slider-input::-moz-range-thumb,
+  [data-tone-glass-radius="pill"],
+  .tone-glass-pill-active,
+  .tone-glass-pill-active::before,
+  .tone-glass-pill-active::after,
+  .tone-tabs-list,
+  .tone-tabs-trigger,
+  .tone-segmented,
+  .tone-segmented-item,
+  .tone-pagination-item,
+  .tone-switch,
+  .tone-switch-thumb,
+  .tone-slider-thumb,
+  .tone-drawer-handle,
+  .rounded-full,
+  .rounded-full::before,
+  .rounded-full::after,
+  [class*="tone-radius-pill"],
+  [class*="tone-radius-pill"]::before,
+  [class*="tone-radius-pill"]::after {
+    corner-shape: round;
+  }
+}
+
+/* High-Contrast Accessibility Mode (Single-Source Sand Neutral Ladder + Stronger Hairlines) */
+@media (prefers-contrast: more) {
+  :root {
+    --tone-ink-secondary: var(--tone-neutral-900);
+    --tone-ink-muted: var(--tone-neutral-800);
+    --tone-ink-faint: var(--tone-neutral-700);
+    --tone-accent-ink: #000000;
+    --tone-success-ink: #105543;
+    --tone-warning-ink: #733f00;
+    --tone-danger-ink: #991b1f;
+    --tone-info-ink: #054d91;
+    --tone-ai-ink: #3c38a8;
+    --tone-border: var(--tone-neutral-500);
+    --tone-border-subtle: var(--tone-neutral-400);
+    --tone-border-control: var(--tone-neutral-800);
+    --tone-border-strong: var(--tone-neutral-700);
+    --tone-border-hover: var(--tone-neutral-950);
+    --tone-ring: rgba(26, 26, 23, 0.55);
+    --tone-shadow-focus: 0 0 0 3px var(--tone-accent);
+  }
+
+  .dark,
+  [data-theme="dark"],
+  [data-tn-mode="dark"],
+  [data-tone-mode="dark"] {
+    --tone-ink: var(--tone-neutral-0);
+    --tone-ink-secondary: var(--tone-neutral-150);
+    --tone-ink-muted: var(--tone-neutral-200);
+    --tone-ink-faint: var(--tone-neutral-300);
+    --tone-accent-ink: #ffffff;
+    --tone-success-ink: #6ee7c4;
+    --tone-warning-ink: #fde68a;
+    --tone-danger-ink: #fecaca;
+    --tone-info-ink: #bfdbfe;
+    --tone-ai-ink: #ddd6fe;
+    --tone-border: rgba(255, 255, 255, 0.36);
+    --tone-border-subtle: rgba(255, 255, 255, 0.24);
+    --tone-border-control: var(--tone-neutral-0);
+    --tone-border-strong: rgba(255, 255, 255, 0.56);
+    --tone-border-hover: var(--tone-neutral-0);
+    --tone-ring: rgba(240, 240, 236, 0.72);
+    --tone-shadow-focus: 0 0 0 3px var(--tone-accent-ink);
+  }
+
+  .tone-focus:focus-visible,
+  .tone-prose a:focus-visible {
+    outline: 2px solid var(--tone-accent);
+    outline-offset: 2px;
+  }
+}
+
+/* Windows Forced-Colors / High-Contrast System Mode (Overlay Glass Only; Opaque Cards Inherit Native Forced-Colors) */
+@media (forced-colors: active) {
+  .tone-liquid-canvas,
+  .tone-liquid-canvas-local {
+    background-color: Canvas !important;
+    background-image: none !important;
+    color: CanvasText !important;
+  }
+
+  :is(
+    .tone-glass-floating,
+    .tone-glass-pill-active,
+    .tone-dialog-content,
+    .tone-popover-content,
+    .tone-tooltip-content,
+    .tone-toast-item,
+    .tone-sheet-content,
+    .tone-drawer-content,
+    .tone-menu-content,
+    .tone-select-content,
+    .tone-tabs-trigger:is(
+      [data-state="active"],
+      [aria-selected="true"],
+      [data-selected=""],
+      [data-selected="true"],
+      [data-active=""],
+      [data-active="true"]
+    ),
+    .tone-pagination-item:is(
+      [aria-current="page"],
+      [data-state="active"],
+      [data-active=""],
+      [data-active="true"]
+    ),
+    .tone-segmented-item:is(
+      [aria-checked="true"],
+      [data-state="active"],
+      [data-pressed=""],
+      [data-pressed="true"],
+      [data-active=""],
+      [data-active="true"]
+    )
+  ) {
+    background-color: Canvas !important;
+    background-image: none !important;
+    color: CanvasText !important;
+    border: 1px solid CanvasText !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  /* Glass bars keep their host border edges (e.g., border-b / border-0) instead of forcing 4-sided borders */
+  :is(.tone-glass-bar, .tone-scroll-header[data-scrolled="true"]) {
+    background-color: Canvas !important;
+    background-image: none !important;
+    color: CanvasText !important;
+    border-color: CanvasText !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  .tone-glass-floating::before,
+  .tone-glass-pill-active::before,
+  .tone-glass-pill-active::after,
+  .tone-glass-interactive:not(.tone-touch-target)::after,
+  .tone-edge-blur-slice,
+  .tone-edge-blur-top::before,
+  .tone-edge-blur-top::after,
+  .tone-edge-blur-bottom::before,
+  .tone-edge-blur-bottom::after {
+    display: none !important;
+  }
+
+  .tone-focus:focus-visible,
+  .tone-prose a:focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+
+  .tone-prose a {
+    color: LinkText;
+  }
+
+  .tone-switch {
+    border: 1px solid ButtonText;
+  }
+
+  .tone-switch-thumb {
+    background-color: ButtonText;
+  }
+
+  .tone-switch[data-state="checked"] .tone-switch-thumb,
+  .tone-switch[data-checked="true"] .tone-switch-thumb,
+  .tone-switch[data-checked=""] .tone-switch-thumb,
+  .tone-switch[aria-checked="true"] .tone-switch-thumb {
+    background-color: Highlight;
+  }
+
+  .tone-shimmer-text {
+    color: CanvasText !important;
+    -webkit-text-fill-color: CanvasText !important;
+    background: none !important;
+    animation: none !important;
+  }
+}
+
+/* Clean White-Paper Print Stylesheet (Single-Source Sand Neutral Ladder · Zero Zinc Drift) */
+@media print {
+  :root,
+  .dark,
+  [data-theme="dark"],
+  [data-tn-mode="dark"],
+  [data-tone-mode="dark"] {
+    color-scheme: light;
+    --tone-bg: var(--tone-neutral-0);
+    --tone-bg-surface: var(--tone-neutral-0);
+    --tone-bg-card: var(--tone-neutral-0);
+    --tone-bg-recessed: var(--tone-neutral-0);
+    --tone-bg-subtle: var(--tone-neutral-0);
+    --tone-bg-muted: var(--tone-neutral-150);
+    --tone-ink: #000000;
+    --tone-ink-secondary: var(--tone-neutral-800);
+    --tone-ink-muted: var(--tone-neutral-700);
+    --tone-ink-faint: var(--tone-neutral-600);
+    --tone-border: var(--tone-neutral-300);
+    --tone-border-control: var(--tone-neutral-500);
+    --tone-border-strong: var(--tone-neutral-400);
+  }
+
+  .tone-liquid-canvas,
+  .tone-liquid-canvas-local {
+    background-color: var(--tone-bg) !important;
+    background-image: none !important;
+    color: var(--tone-ink) !important;
+  }
+
+  .tone-glass-bar,
+  .tone-scroll-header,
+  .tone-edge-blur-top,
+  .tone-edge-blur-bottom,
+  .tone-toast-stack,
+  .tone-toast,
+  .tone-toast-item,
+  .tone-modal-scrim,
+  .tone-drawer-handle,
+  .tone-stream-caret,
+  .tone-spinner,
+  .tone-spinner-ring,
+  .tone-no-print {
+    display: none !important;
+  }
+
+  :is(.tone-surface, .tone-card, .tone-code-surface, .tone-dropzone) {
+    background-color: var(--tone-bg) !important;
+    background-image: none !important;
+    color: var(--tone-ink) !important;
+    border-color: var(--tone-border) !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+  }
+
+  :is(
+    .tone-glass-floating,
+    .tone-glass-pill-active,
+    .tone-dialog-content,
+    .tone-popover-content,
+    .tone-tooltip-content,
+    .tone-sheet-content,
+    .tone-drawer-content,
+    .tone-menu-content,
+    .tone-select-content,
+    .tone-tabs-trigger:is(
+      [data-state="active"],
+      [aria-selected="true"],
+      [data-selected=""],
+      [data-selected="true"],
+      [data-active=""],
+      [data-active="true"]
+    ),
+    .tone-pagination-item:is(
+      [aria-current="page"],
+      [data-state="active"],
+      [data-active=""],
+      [data-active="true"]
+    ),
+    .tone-segmented-item:is(
+      [aria-checked="true"],
+      [data-state="active"],
+      [data-pressed=""],
+      [data-pressed="true"],
+      [data-active=""],
+      [data-active="true"]
+    )
+  ) {
+    background-color: var(--tone-bg) !important;
+    background-image: none !important;
+    color: var(--tone-ink) !important;
+    border: 1px solid var(--tone-border) !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    break-inside: avoid;
+  }
+
+  :is(.tone-glass-floating, .tone-glass-pill-active)::before,
+  .tone-glass-pill-active::after {
+    display: none !important;
+  }
+
+  .tone-prose {
+    max-width: none !important;
+    color: var(--tone-ink) !important;
+  }
+
+  .tone-prose :is(h1, h2, h3, h4, h5, h6) {
+    break-after: avoid;
+  }
+
+  .tone-prose :is(pre, blockquote, table) {
+    break-inside: avoid;
+  }
+
+  .tone-prose pre {
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .tone-prose a {
+    color: var(--tone-ink);
+    text-decoration: underline;
+  }
+
+  .tone-marquee-track {
+    animation: none !important;
+    transform: none !important;
+    width: auto !important;
+    flex-wrap: wrap !important;
+  }
+
+  .tone-marquee-fade {
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+  }
+
+  [data-tone-marquee-clone="true"] {
+    display: none !important;
+  }
+}

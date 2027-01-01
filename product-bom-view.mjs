@@ -85,7 +85,13 @@ function makeTag(text, color = "purple") {
       ? "destructive"
       : color === "orange"
         ? "warning"
-        : "neutral";
+        : color === "green"
+          ? "success"
+          : color === "blue"
+            ? "info"
+            : color === "purple" || color === "ai"
+              ? "ai"
+              : "neutral";
   return `<span class="tone-badge tag ${color}" data-tone="${tone}">${text}</span>`;
 }
 
@@ -296,7 +302,7 @@ export function mountProductBom(
 
   function duplicateNotice(groups) {
     if (!groups.length) return "";
-    return `<details class="notice warn pbom-duplicate" ${groups.length <= 2 ? "open" : ""}>
+    return `<details class="notice warn tone-alert pbom-duplicate" data-tone="warning" ${groups.length <= 2 ? "open" : ""}>
       <summary>子项编码重复 · ${groups.length} 组，系统会逐行计算后累加，请核对用量</summary>
       ${groups.map(([source, g]) => `<div>${esc(source)} ${duplicateText(g)}</div>`).join("")}
     </details>`;
@@ -627,7 +633,7 @@ export function mountProductBom(
     const prod = catalog.byKey.get(store.selectedProductKey);
     if (!prod) {
       detailEl.innerHTML =
-        `<div class="empty">${rows.length ? "请从左侧选择一个产品查看 BOM" : canEdit ? 'BOM 数据库为空 <button type="button" class="tone-btn primary" data-variant="primary" data-pbom-add>＋ 新增 BOM</button>' : "BOM 数据库为空"}</div>`;
+        `<div class="empty tone-empty-well">${rows.length ? "请从左侧选择一个产品查看 BOM" : canEdit ? 'BOM 数据库为空 <button type="button" class="tone-btn primary" data-variant="primary" data-pbom-add>＋ 新增 BOM</button>' : "BOM 数据库为空"}</div>`;
       return;
     }
     const st = getProductStats(prod);
@@ -667,7 +673,7 @@ export function mountProductBom(
       "</select></div>" +
       '<span class="muted" id="pbomDetailCount" style="font-size:12px"></span>' +
       "</div>" +
-      '<div class="table-scroll"><table class="pbom-detail-table"><thead><tr>' +
+      '<div class="table-scroll tone-table-wrap tone-scrollbar"><table class="pbom-detail-table"><thead><tr>' +
       (canEdit ? '<th style="width:36px"><input type="checkbox" id="pbomDetailAll" aria-label="全选当前产品子件"></th>' : "") +
       '<th class="num-col" style="width:48px">序</th>' +
       "<th>子件物料（编码 / 名称 / 规格）</th>" +
@@ -698,7 +704,7 @@ export function mountProductBom(
       const tbody = detailEl.querySelector('[data-slot="detail-tbody"]');
       const dQuery = store.detailSearch;
       if (!filtered.length) {
-        tbody.innerHTML = `<tr><td colspan="${canEdit ? 7 : 5}" class="empty">无匹配子件</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="${canEdit ? 7 : 5}" class="empty tone-empty-td"><div class="tone-empty-well tone-empty-cell">无匹配子件</div></td></tr>`;
       } else {
         tbody.innerHTML = filtered
           .map((r) => {
@@ -730,9 +736,9 @@ export function mountProductBom(
               }${noteHtml}</td>` +
               (canEdit
                 ? `<td class="col-sticky-right num-col"><div class="cell-actions">` +
-                  `<button type="button" class="tone-btn flat" data-variant="ghost" data-pbom-edit="${r.id}">编辑</button>` +
-                  `<button type="button" class="tone-btn flat" data-variant="ghost" data-pbom-clone="${r.id}">复制</button>` +
-                  `<button type="button" class="tone-btn flat" data-variant="ghost" style="color:var(--tone-danger)" data-pbom-del="${r.id}">删除</button>` +
+                  `<button type="button" class="tone-btn flat" data-variant="ghost" data-size="xs" data-pbom-edit="${r.id}">编辑</button>` +
+                  `<button type="button" class="tone-btn flat" data-variant="ghost" data-size="xs" data-pbom-clone="${r.id}">复制</button>` +
+                  `<button type="button" class="tone-btn flat" data-variant="ghost" style="color:var(--tone-danger-ink)" data-size="xs" data-pbom-del="${r.id}">删除</button>` +
                   `</div></td>`
                 : "") +
               "</tr>"
@@ -819,7 +825,7 @@ export function mountProductBom(
             "</div>"
           : ""
         : '<div class="between wrap" style="margin-top:14px;margin-bottom:10px">' +
-          '<div class="switch">' +
+          '<div class="switch tone-segmented" role="group" aria-label="BOM 视图">' +
           `<button type="button" class="tone-btn ${store.subView === "flat" ? "selected" : ""}" data-variant="ghost" data-pbom-sub="flat">全部明细 (${rows.length})</button>` +
           `<button type="button" class="tone-btn ${store.subView === "where" ? "selected" : ""}" data-variant="ghost" data-pbom-sub="where">物料反查（Where-Used）</button>` +
           "</div>" +
@@ -847,7 +853,7 @@ export function mountProductBom(
       '<div class="row"><span class="muted" id="pbomFlatCount" style="font-size:12px"></span>' +
       '<button type="button" class="tone-btn flat" data-variant="ghost" data-pbom-flat-reset hidden>清空筛选</button></div>' +
       "</div>" +
-      '<div class="table-scroll"><table><thead><tr>' +
+      '<div class="table-scroll tone-table-wrap tone-scrollbar"><table><thead><tr>' +
       (canEdit ? '<th style="width:36px"><input type="checkbox" id="pbomFlatAll" aria-label="全选当前页"></th>' : "") +
       '<th class="num-col">序</th>' +
       '<th class="col-sticky-left">项目 / 产品</th>' +
@@ -895,7 +901,7 @@ export function mountProductBom(
       const qFlat = store.flatSearch.trim();
       const tbody = pane.querySelector('[data-slot="flat-tbody"]');
       if (!slice.length) {
-        tbody.innerHTML = `<tr><td colspan="${canEdit ? 7 : 5}" class="empty">暂无匹配记录</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="${canEdit ? 7 : 5}" class="empty tone-empty-td"><div class="tone-empty-well tone-empty-cell">暂无匹配记录</div></td></tr>`;
       } else {
         tbody.innerHTML = slice
           .map((r) => {
@@ -913,9 +919,9 @@ export function mountProductBom(
               `<td>${ruleTextHtml(r)} ${duplicate ? tag("重复 · " + duplicate.label, "orange") : ""}</td>` +
               (canEdit
                 ? `<td class="col-sticky-right num-col"><div class="cell-actions">` +
-                  `<button type="button" class="tone-btn flat" data-variant="ghost" data-pbom-edit="${r.id}">编辑</button>` +
-                  `<button type="button" class="tone-btn flat" data-variant="ghost" data-pbom-clone="${r.id}">复制</button>` +
-                  `<button type="button" class="tone-btn flat" data-variant="ghost" style="color:var(--tone-danger)" data-pbom-del="${r.id}">删除</button>` +
+                  `<button type="button" class="tone-btn flat" data-variant="ghost" data-size="xs" data-pbom-edit="${r.id}">编辑</button>` +
+                  `<button type="button" class="tone-btn flat" data-variant="ghost" data-size="xs" data-pbom-clone="${r.id}">复制</button>` +
+                  `<button type="button" class="tone-btn flat" data-variant="ghost" style="color:var(--tone-danger-ink)" data-size="xs" data-pbom-del="${r.id}">删除</button>` +
                   `</div></td>`
                 : "") +
               "</tr>"
@@ -1081,7 +1087,7 @@ export function mountProductBom(
       `<input class="tone-input" id="pbomWhereSearch" type="search" aria-label="反查物料" placeholder="搜索子件编码 / 名称 / 规格，反查引用" value="${esc(store.whereSearch)}">` +
       '<span class="muted" id="pbomWhereCount" style="font-size:12px"></span>' +
       "</div>" +
-      '<div class="table-scroll"><table><thead><tr>' +
+      '<div class="table-scroll tone-table-wrap tone-scrollbar"><table><thead><tr>' +
       "<th>子件物料（编码 / 名称 / 规格）</th>" +
       '<th class="center-col">单位</th>' +
       '<th class="num-col">被引产品</th>' +
@@ -1102,7 +1108,7 @@ export function mountProductBom(
       pane.querySelector("#pbomWhereCount").textContent = `共 ${list.length} 项物料`;
       const tbody = pane.querySelector('[data-slot="where-tbody"]');
       if (!list.length) {
-        tbody.innerHTML = '<tr><td colspan="7" class="empty">无匹配物料</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" class="empty tone-empty-td"><div class="tone-empty-well tone-empty-cell">无匹配物料</div></td></tr>';
         return;
       }
       const qWhere = store.whereSearch.trim();
@@ -1133,7 +1139,7 @@ export function mountProductBom(
         })
         .join("") +
         (list.length > 200
-          ? `<tr><td colspan="7" class="empty">仅显示前 200 / ${list.length} 项物料，请输入关键词缩小范围</td></tr>`
+          ? `<tr><td colspan="7" class="empty tone-empty-td"><div class="tone-empty-well tone-empty-cell">仅显示前 200 / ${list.length} 项物料，请输入关键词缩小范围</div></td></tr>`
           : "");
       attachStickyHead(pane.querySelector(".table-scroll"));
     };
@@ -1278,11 +1284,11 @@ export function mountProductBom(
     container.innerHTML =
       '<div class="pbom-calc-layout">' +
       '<section class="tone-card box stack">' +
-      '<div class="between wrap"><h2>排产计划</h2>' +
-      '<div class="row wrap">' +
-      '<button type="button" class="tone-btn flat" data-variant="ghost" data-calc-import-plans>导入生产计划</button>' +
-      '<button type="button" class="tone-btn flat" data-variant="ghost" data-calc-paste>批量粘贴</button>' +
-      '<button type="button" class="tone-btn flat" data-variant="ghost" data-calc-clear>清空</button>' +
+      '<div class="between wrap pbom-calc-head"><h2>排产计划</h2>' +
+      '<div class="row wrap" style="gap:6px">' +
+      '<button type="button" class="tone-btn" data-variant="secondary" data-size="xs" data-calc-import-plans>导入生产计划</button>' +
+      '<button type="button" class="tone-btn" data-variant="secondary" data-size="xs" data-calc-paste>批量粘贴</button>' +
+      '<button type="button" class="tone-btn flat" data-variant="ghost" data-size="xs" data-calc-clear>清空</button>' +
       "</div></div>" +
       '<div class="stack" data-slot="plan-list"></div>' +
       '<button type="button" class="tone-btn" data-variant="secondary" data-calc-add>＋ 添加计划产品</button>' +
@@ -1344,7 +1350,7 @@ export function mountProductBom(
       const combo = mountSearchableCombo(slot, {
         items: comboItems,
         value: store.plans[idx].key,
-        placeholder: "搜索项目 / 产品名称 / 编码 / 客户码",
+        placeholder: "搜索项目 / 产品 / 编码 / 客户码",
         ariaLabel: `计划 #${idx + 1} 选择产品`,
         onChange: (val) => {
           store.plans[idx].key = val;
@@ -1461,7 +1467,7 @@ export function mountProductBom(
     const { activePlans, errors, dupBoxProducts } = getActiveCalcPayload();
     if (warnEl) {
       warnEl.innerHTML = dupBoxProducts.length
-        ? `<div class="notice warn between wrap" style="gap:8px"><span>⚠️ <strong>${esc(dupBoxProducts.join("、"))}</strong> 有多行重复且含整箱包材，建议合并避免多算尾箱。</span><button type="button" class="pbom-chip-btn is-primary" data-calc-merge-dups>一键合并同类项</button></div>`
+        ? `<div class="notice warn tone-alert between wrap" data-tone="warning" style="gap:8px"><span>⚠️ <strong>${esc(dupBoxProducts.join("、"))}</strong> 有多行重复且含整箱包材，建议合并避免多算尾箱。</span><button type="button" class="pbom-chip-btn is-primary" data-calc-merge-dups>一键合并同类项</button></div>`
         : "";
       const groups = [];
       for (const key of new Set(activePlans.map(p => p.key))) {
@@ -1510,7 +1516,7 @@ export function mountProductBom(
     }
     if (!enriched.length) {
       resEl.innerHTML =
-        '<section class="tone-card box"><div class="empty">在左侧选择产品并输入正整数计划数量，此处实时计算汇总需求、整箱余量与库存缺口。</div></section>';
+        '<section class="tone-card box"><div class="empty tone-empty-well">在左侧选择产品并输入正整数计划数量，此处实时计算汇总需求、整箱余量与库存缺口。</div></section>';
       return;
     }
 
@@ -1545,7 +1551,7 @@ export function mountProductBom(
         : "") +
       '<button type="button" class="tone-btn primary" data-variant="primary" data-calc-export-totals>导出汇总</button>' +
       "</div></div>" +
-      '<div class="table-scroll"><table><thead><tr>' +
+      '<div class="table-scroll tone-table-wrap tone-scrollbar"><table><thead><tr>' +
       "<th>物料 / 规格</th>" +
       '<th class="center-col">单位</th>' +
       '<th class="pbom-no-print">方式</th>' +
@@ -1615,7 +1621,7 @@ export function mountProductBom(
             prevTotalsMap = nextTotalsMap;
             return out;
           })()
-        : '<tr><td colspan="9" class="empty">当前筛选下无物料</td></tr>') +
+        : '<tr><td colspan="9" class="empty tone-empty-td"><div class="tone-empty-well tone-empty-cell">当前筛选下无物料</div></td></tr>') +
       "</tbody></table></div></section>" +
       (store.showCalcDetails
         ? `<section id="pbomCalcDetails" class="tone-card table pbom-no-print">` +
@@ -1624,7 +1630,7 @@ export function mountProductBom(
           '<button type="button" class="tone-btn" data-variant="secondary" data-calc-export-details>导出明细 CSV</button>' +
           '<button type="button" class="tone-btn flat" data-variant="ghost" data-calc-toggle-details>收起</button>' +
           "</div></div>" +
-          '<div class="table-scroll"><table><thead><tr><th>项目</th><th>产品</th><th class="num-col">计划量</th><th class="num-col">序</th><th>子项编码</th><th>物料名称</th><th>规则 / 公式</th><th>备注</th><th class="num-col">需求量</th></tr></thead><tbody>' +
+          '<div class="table-scroll tone-table-wrap tone-scrollbar"><table><thead><tr><th>项目</th><th>产品</th><th class="num-col">计划量</th><th class="num-col">序</th><th>子项编码</th><th>物料名称</th><th>规则 / 公式</th><th>备注</th><th class="num-col">需求量</th></tr></thead><tbody>' +
           calcResult.details
             .map(
               (d) =>
@@ -1883,11 +1889,11 @@ export function mountProductBom(
     }
     if (!allPlans.length) {
       listEl.innerHTML =
-        '<div class="empty">当前暂无生产计划，请先在「生产计划」模块录入排产计划。</div>';
+        '<div class="empty tone-empty-well">当前暂无生产计划，请先在「生产计划」模块录入排产计划。</div>';
       return;
     }
     if (!filtered.length) {
-      listEl.innerHTML = '<div class="empty">当前筛选条件下无生产计划</div>';
+      listEl.innerHTML = '<div class="empty tone-empty-well">当前筛选条件下无生产计划</div>';
       return;
     }
     listEl.innerHTML = filtered
@@ -1958,7 +1964,7 @@ export function mountProductBom(
 
     if (!selectedPlans.length) {
       resEl.innerHTML =
-        '<section class="tone-card box"><div class="empty">请在左侧勾选需要配料的生产计划，系统将自动汇总整箱包材与按比例包材需求。</div></section>';
+        '<section class="tone-card box"><div class="empty tone-empty-well">请在左侧勾选需要配料的生产计划，系统将自动汇总整箱包材与按比例包材需求。</div></section>';
       return;
     }
 
@@ -2028,7 +2034,7 @@ export function mountProductBom(
       (pendingIssuePlans.length < selectedPlans.length
         ? `<div style="padding:8px 14px;border-bottom:1px solid var(--hair);font-size:12px;color:var(--muted)">已选 ${selectedPlans.length} 张计划，其中 <b>${selectedPlans.length - pendingIssuePlans.length}</b> 张已配料、待拣或完工，本次发料仅处理剩余 <b>${pendingIssuePlans.length}</b> 张。</div>`
         : "") +
-      '<div class="table-scroll"><table><thead><tr>' +
+      '<div class="table-scroll tone-table-wrap tone-scrollbar"><table><thead><tr>' +
       "<th>包材 / 规格</th>" +
       '<th class="center-col">单位</th>' +
       '<th class="pbom-no-print">类别 / 规则</th>' +
@@ -2089,13 +2095,13 @@ export function mountProductBom(
               );
             })
             .join("")
-        : '<tr><td colspan="9" class="empty">当前筛选下无包装物料</td></tr>') +
+        : '<tr><td colspan="9" class="empty tone-empty-td"><div class="tone-empty-well tone-empty-cell">当前筛选下无包装物料</div></td></tr>') +
       "</tbody></table></div></section>" +
       (store.showPackDetails
         ? `<section id="pbomPackDetails" class="tone-card table pbom-no-print">` +
           `<div class="pbom-pane-bar"><h2>包装配料计算明细 · ${calcResult.details.length} 行</h2>` +
           '<button type="button" class="tone-btn flat" data-variant="ghost" data-pack-toggle-details>收起</button></div>' +
-          '<div class="table-scroll"><table><thead><tr><th>计划单号</th><th>开工日</th><th>项目</th><th>产品</th><th class="num-col">待产数</th><th>包材编码</th><th>包材名称</th><th>规则 / 公式</th><th class="num-col">BOM 需求</th></tr></thead><tbody>' +
+          '<div class="table-scroll tone-table-wrap tone-scrollbar"><table><thead><tr><th>计划单号</th><th>开工日</th><th>项目</th><th>产品</th><th class="num-col">待产数</th><th>包材编码</th><th>包材名称</th><th>规则 / 公式</th><th class="num-col">BOM 需求</th></tr></thead><tbody>' +
           calcResult.details
             .map(
               (d) =>
@@ -2220,7 +2226,7 @@ export function mountProductBom(
       optionalField("备注（线号/裁线说明）", "note", "text", base.note || "", 'placeholder="多段电线建议填段号/长度"') +
       "</div></div>" +
       '<div style="display:grid;gap:8px"><small class="muted"><strong>③ 计料规则</strong></small>' +
-      '<div class="seg-control full" id="pbomRuleSeg">' +
+      '<div class="seg-control tone-segmented full" id="pbomRuleSeg">' +
       `<label><input type="radio" name="_ruleMode" value="piece" ${initialMode === "piece" ? "checked" : ""}>按件直耗（分母 = 1）</label>` +
       `<label><input type="radio" name="_ruleMode" value="box" ${initialMode === "box" ? "checked" : ""}>按整箱包装规则（分母 &gt; 1）</label>` +
       "</div>" +
@@ -2229,7 +2235,7 @@ export function mountProductBom(
       `<label class="tone-field"><span id="pbomDenLabel">${initialMode === "box" ? "每箱装产品数（分母 > 1）" : "分母用量（直耗固定为 1）"}</span><input class="tone-input" name="denominator" type="number" min="0.0001" step="any" value="${esc(base.denominator || 1)}" ${initialMode === "piece" ? "readonly" : ""}></label>` +
       "</div>" +
       '<div class="pbom-preview" id="pbomRulePreview"></div>' +
-      '<div class="notice warn pbom-duplicate" id="pbomDuplicate" hidden>' +
+      '<div class="notice warn tone-alert pbom-duplicate" data-tone="warning" id="pbomDuplicate" hidden>' +
       '<div role="status"></div><label class="check"><input type="checkbox">已核对，确认各行用量需要累加</label></div>' +
       "</div>" +
       `<datalist id="pbomProjectsList">${projectList.map((p) => `<option value="${esc(p)}"></option>`).join("")}</datalist>` +

@@ -244,7 +244,7 @@ export function openWarehouseModal(t, id, ctx) {
       .join("");
 
   const segRadio = (name, items, checkedVal, extra = "") =>
-    `<div class="seg-control full" role="radiogroup" ${extra}>` +
+    `<div class="seg-control tone-segmented full" role="radiogroup" ${extra}>` +
     items
       .map(
         ([v, label]) =>
@@ -745,7 +745,7 @@ export function openWarehouseModal(t, id, ctx) {
           '<input type="file" id="whPhotoInput" accept="image/*" capture="environment" hidden>' +
           "</div>" +
           "</div>" +
-          '<div id="whScanMsg" class="notice warn" hidden></div>' +
+          '<div id="whScanMsg" class="notice warn tone-alert" data-tone="warning" role="status" hidden></div>' +
           '<div id="whCamWrap" class="whCamWrap" hidden><video id="whCamVideo" playsinline autoplay muted></video><button type="button" class="tone-btn" data-variant="secondary" id="whCamStop">关闭摄像头</button></div>' +
           '<div id="whScanResult" class="stack"></div>',
       );

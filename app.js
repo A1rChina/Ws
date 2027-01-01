@@ -119,8 +119,39 @@ const btn = (t, a, c = "", i) => {
           : "secondary";
   return `<button type="button" data-a="${esc(a)}" class="tone-btn ${c}" data-variant="${variant}">${i ? icon(i, 17) : ""}${t}</button>`;
 };
-const tag = (t, c = "purple") =>
-  `<span class="tone-badge tag ${c}" data-tone="${c === "red" ? "destructive" : c === "orange" ? "warning" : "neutral"}">${t}</span>`;
+const tag = (t, c = "purple") => {
+  const tone =
+    c === "red"
+      ? "destructive"
+      : c === "orange"
+        ? "warning"
+        : c === "green"
+          ? "success"
+          : c === "blue"
+            ? "info"
+            : c === "purple" || c === "ai"
+              ? "ai"
+              : "neutral";
+  return `<span class="tone-badge tag ${c}" data-tone="${tone}">${t}</span>`;
+};
+const toneProgress = (pct, tone = "accent", label = "", inline = false) => {
+  const v = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  return `<div class="tone-progress${inline ? " tone-progress-inline" : ""}" data-tone="${tone}" role="progressbar" aria-valuenow="${v}" aria-valuemin="0" aria-valuemax="100"${label ? ` aria-label="${esc(label)}"` : ""}><div class="tone-progress-bar" style="width:${v}%"></div></div>`;
+};
+const setBtnLoading = (el, loading, label) => {
+  if (!el) return;
+  if (loading) {
+    el.disabled = true;
+    el.dataset.loading = "true";
+    el.setAttribute("aria-busy", "true");
+    el.innerHTML = `<span class="tone-btn-label">${esc(label)}</span><span class="tone-btn-spinner" aria-hidden="true"><span class="tone-spinner-ring" data-size="sm"></span></span>`;
+  } else {
+    el.disabled = false;
+    delete el.dataset.loading;
+    el.removeAttribute("aria-busy");
+    el.textContent = label;
+  }
+};
 const root = document.documentElement;
 const systemDark = matchMedia("(prefers-color-scheme: dark)");
 function setting(key, fallback) {
@@ -387,7 +418,8 @@ function toast(m, opts = {}) {
 
   while (stack.children.length >= 3) stack.firstElementChild.remove();
   const item = document.createElement("div");
-  item.className = `toast-item is-${type}`;
+  item.className = `toast-item tone-toast-item is-${type}`;
+  item.dataset.variant = type === "error" ? "error" : type === "warn" ? "warning" : type === "success" ? "success" : "neutral";
   const msgSpan = document.createElement("span");
   msgSpan.textContent = text;
   item.appendChild(msgSpan);
@@ -395,6 +427,7 @@ function toast(m, opts = {}) {
   const dismiss = () => {
     if (!item.isConnected) return;
     item.classList.add("is-leaving");
+    item.dataset.state = "closed";
     setTimeout(() => item.remove(), 160);
   };
 
@@ -502,7 +535,7 @@ let returnContext = null;
 function renderReturnBar() {
   if (!returnContext || returnContext.targetPage !== page) return "";
   return (
-    `<div class="return-bar">` +
+    `<div class="return-bar tone-banner" role="region" aria-label="返回来源">` +
     `<span>来自 <strong>${esc(returnContext.label)}</strong>${returnContext.detail ? " · " + esc(returnContext.detail) : ""}</span>` +
     `<button type="button" class="tone-btn" data-variant="secondary" data-a="returnBack">← 返回${esc(returnContext.label)}</button>` +
     `</div>`
@@ -573,13 +606,13 @@ function show(title, html, submit, label = "保存", opts = {}) {
   modal.classList.toggle("login", isLogin);
   modal.classList.toggle("finder", isFinder);
   modal.innerHTML =
-    '<div class="between panelTop">' +
+    '<div class="between panelTop tone-dialog-header">' +
     (isLogin ? document.querySelector(".brand").outerHTML : "") +
     (trail.length ? btn(icon(ChevronLeft, 16) + "返回", "back", "flat") : "") +
-    '<h2 id="modalTitle">' +
+    '<h2 id="modalTitle" class="tone-dialog-title">' +
     title +
     "</h2>" +
-    (s ? btn(icon(X) + '<span class="sr">关闭</span>', "close", "flat") : "") +
+    (s ? btn(icon(X) + '<span class="sr">关闭</span>', "close", "flat tone-overlay-close") : "") +
     "</div>" +
     (submit
       ? isLogin
@@ -589,9 +622,9 @@ function show(title, html, submit, label = "保存", opts = {}) {
           '<button class="primary tone-btn" data-variant="primary">' +
           label +
           "</button></form>"
-        : '<form><div class="panelBody">' +
+        : '<form><div class="panelBody tone-dialog-body">' +
           html +
-          '</div><div class="panelBottom">' +
+          '</div><div class="panelBottom tone-dialog-footer">' +
           '<div role="alert" class="error tone-field-error"></div>' +
           '<span class="hint-kbd">Ctrl+Enter 保存</span>' +
           '<button type="button" class="tone-btn" data-variant="secondary" data-modal-cancel>取消</button>' +
@@ -601,7 +634,7 @@ function show(title, html, submit, label = "保存", opts = {}) {
           '<button class="primary tone-btn" data-variant="primary">' +
           label +
           "</button></div></form>"
-      : `<div class="${isFinder ? "stack" : "panelBody stack"}">` + html + "</div>");
+      : `<div class="${isFinder ? "stack" : "panelBody tone-dialog-body stack"}">` + html + "</div>");
 
   if (modal.querySelector("#itemFilter")) setupItemFilter();
   if (modal.querySelector(".tone-dropzone")) setupDropzones(modal);
@@ -635,9 +668,8 @@ function show(title, html, submit, label = "保存", opts = {}) {
         data[input.name] = input.valueAsNumber;
       const save = form.querySelector(".primary");
       const contBtn = form.querySelector("[data-save-continue]");
-      save.disabled = true;
+      setBtnLoading(save, true, label);
       if (contBtn) contBtn.disabled = true;
-      save.textContent = s ? "正在保存…" : "正在登录…";
       const errBox = modal.querySelector(".error");
       if (errBox) errBox.textContent = "";
       try {
@@ -653,9 +685,8 @@ function show(title, html, submit, label = "保存", opts = {}) {
         if (errBox) errBox.textContent = err.message;
         else toast(err.message, { type: "error" });
       } finally {
-        save.disabled = false;
+        setBtnLoading(save, false, label);
         if (contBtn) contBtn.disabled = false;
-        save.textContent = label;
         busy = false;
       }
     };
@@ -1052,9 +1083,7 @@ function within(dt, end = dt) {
 const progress = (a, b) => {
   const pct = b > 0 ? Math.round((100 * a) / b) : 0;
   return (
-    '<div class="row"><progress max="100" value="' +
-    pct +
-    '"></progress>' +
+    '<div class="row">' + toneProgress(pct, pct >= 100 ? "success" : "accent", "签收进度", true) +
     pct +
     "%</div>"
   );
@@ -2083,7 +2112,7 @@ function lookup() {
               );
             })
             .join("")
-        : '<div class="empty" style="padding:18px">无匹配结果，请换个关键词</div>');
+        : '<div class="empty tone-empty-well" style="padding:18px">无匹配结果，请换个关键词</div>');
   };
 
   input.oninput = () => {
@@ -2258,7 +2287,7 @@ function riskList() {
           "risk",
         ),
       )
-      .join("") || '<div class="empty">当前分类暂无异常</div>') +
+      .join("") || '<div class="empty tone-empty-well">当前分类暂无异常</div>') +
     "</section>"
   );
 }
@@ -2291,7 +2320,7 @@ function chart() {
   const unit = 10 ** Math.floor(Math.log10(peak / 4));
   const step = Math.ceil(peak / 4 / unit) * unit;
   return `<section class="tone-card box plot"><div class="between"><h2>交付趋势</h2>
-  <div class="switch">${[7, 14].map((n) => btn("未来 " + n + " 天", "range:" + n, n === range ? "selected" : "")).join("")}</div></div>
+  <div class="switch tone-segmented" role="group" aria-label="趋势时间范围">${[7, 14].map((n) => btn("未来 " + n + " 天", "range:" + n, n === range ? "selected" : "")).join("")}</div></div>
   <div class="legend"><span><i></i>计划交付</span><span><i></i>已发货</span><span>单位 / 件</span></div>
   <div class="chart days${range}">${[0, 1, 2, 3, 4].map((n) => `<div class="line" style="bottom:${25 * n}%"><span>${fmt(n * step)}</span></div>`).join("")}
   <svg viewBox="0 0 600 160" preserveAspectRatio="none" aria-hidden="true">${curve(data, 1, step, "var(--tone-chart-1)")}${curve(data, 2, step, "var(--tone-chart-5)")}</svg>
@@ -2365,7 +2394,7 @@ function home() {
       lacking.length,
       "项",
       "超 90 天物料",
-      lacking.filter((m) => m.material.lead > 90).length,
+      lacking.filter((m) => m.material?.lead > 90).length,
       "orange",
       4,
     ],
@@ -2385,7 +2414,7 @@ function home() {
     cards
       .map(
         ([title, n, unit, label, v, c, p, mode = "focus"]) =>
-          `<button class="tone-card stat" data-interactive="true" data-a="${mode}:${p}"><span class="statTitle">${badge(mode === "gap" ? PackageOpen : icons[p], c, 18)}${title}${icon(ArrowUpRight, 16)}</span><span class="num">${fmt(n)}<small>${unit}</small></span><small>${label} <b>${v}</b> ${unit}</small></button>`,
+          `<button class="tone-card tone-press stat" data-interactive="true" data-a="${mode}:${p}"><span class="statTitle">${badge(mode === "gap" ? PackageOpen : icons[p], c, 18)}${title}${icon(ArrowUpRight, 16)}</span><span class="num tone-tabular">${fmt(n)}<small>${unit}</small></span><small>${label} <b class="tone-tabular">${v}</b> ${unit}</small></button>`,
       )
       .join("") +
     "</section>" +
@@ -2519,9 +2548,7 @@ function demandVisualHeader() {
     '<div class="between"><span>当期正式订单拆批进度</span><b>' +
     formalPct +
     "%</b></div>" +
-    '<progress max="100" value="' +
-    formalPct +
-    '"></progress>' +
+    toneProgress(formalPct, formalPct >= 100 ? "success" : "accent", "当期正式订单拆批进度") +
     "<small>已分解至交付 " +
     fmt(formalAllocated) +
     " / 总量 " +
@@ -2545,7 +2572,7 @@ function demandVisualHeader() {
     fmt(mailQty) +
     " 件</small></div></div>" +
     (unmapped
-      ? '<div class="notice warn" style="margin-top:12px">有 ' +
+      ? '<div class="notice warn tone-alert" data-tone="warning" style="margin-top:12px">有 ' +
         unmapped +
         " 项生效中需求未映射可交付编码，请在「件号映射」核对。</div>"
       : "") +
@@ -2626,9 +2653,7 @@ function demandBoardHtml(filtered) {
                   esc(o.unit) +
                   "</small><b>剩 " +
                   fmt(o.balance) +
-                  '</b></div><progress max="100" value="' +
-                  pct +
-                  '"></progress></div><div class="demandCardFoot">' +
+                  '</b></div>' + toneProgress(pct, pct >= 100 ? "success" : "accent", "订单拆批进度") + '</div><div class="demandCardFoot">' +
                   btn("详情", "demand:" + o.id, "flat") +
                   '<div class="row">' +
                   (o.status !== "已取消" &&
@@ -2652,7 +2677,7 @@ function demandBoardHtml(filtered) {
               })
               .join("") +
             "</div>"
-          : '<div class="notice">当前筛选下暂无正式订单</div>') +
+          : '<div class="notice tone-empty-well">当前筛选下暂无正式订单</div>') +
         "</div>"
       : "";
 
@@ -2727,9 +2752,7 @@ function demandBoardHtml(filtered) {
                   tag(monthKey(0), "purple") +
                   '</div><div class="slotQty">' +
                   fmt(poTotal) +
-                  ' <small>件</small></div><progress max="100" value="' +
-                  poPct +
-                  '"></progress><small>已分批 ' +
+                  ' <small>件</small></div>' + toneProgress(poPct, poPct >= 100 ? "success" : "info", "当期订单分批进度") + '<small>已分批 ' +
                   fmt(poAlloc) +
                   " · 剩余 " +
                   fmt(Math.max(0, poTotal - poAlloc)) +
@@ -2763,9 +2786,7 @@ function demandBoardHtml(filtered) {
                         demandBadge(fc) +
                         '</div></div><div class="slotQty">' +
                         fmt(fc.qty) +
-                        ' <small>件</small></div><progress max="100" value="' +
-                        offPct +
-                        '"></progress><small>已冲抵 ' +
+                        ' <small>件</small></div>' + toneProgress(offPct, "info", "预测冲抵进度") + '<small>已冲抵 ' +
                         fmt(fc.offsetOut) +
                         " · 净需求 " +
                         fmt(fc.netQty) +
@@ -2801,7 +2822,7 @@ function demandBoardHtml(filtered) {
               })
               .join("") +
             "</div>"
-          : '<div class="notice">当前筛选下暂无预测或滚动需求</div>') +
+          : '<div class="notice tone-empty-well">当前筛选下暂无预测或滚动需求</div>') +
         "</div>"
       : "";
 
@@ -2887,12 +2908,12 @@ function planPackBadge(p) {
   const titleAttr = titleParts.length ? ` title="${esc(titleParts.join(" · "))}"` : "";
   if (p.cancelledAt && st !== "已配料") return "—";
   if (st === "已配料") {
-    return `<span class="tone-badge tag green plan-pack-pill is-packed" data-tone="neutral"${titleAttr}>✓ 已配料</span>`;
+    return `<span class="tone-badge tag green plan-pack-pill is-packed" data-tone="success"${titleAttr}>✓ 已配料</span>`;
   }
   if (st === "待拣料") {
     return `<span class="tone-badge tag orange plan-pack-pill is-picking" data-tone="warning"${titleAttr}>待拣料</span>`;
   }
-  return `<span class="tone-badge tag blue plan-pack-pill" data-tone="neutral">待配料</span>`;
+  return `<span class="tone-badge tag blue plan-pack-pill" data-tone="info">待配料</span>`;
 }
 function getFilteredPlansForView(matrix = false) {
   return plans.filter((p) => {
@@ -3143,7 +3164,7 @@ function renderPlanMatrix() {
     `<span class="pm-stat is-pending">待配料 <b>${pendingTotal}</b></span>` +
     "</div></div>" +
     '<div class="row wrap" style="gap:8px">' +
-    '<div class="switch">' +
+    '<div class="switch tone-segmented" role="group" aria-label="计划视图">' +
     btn("列表视图", "planLayout:table", planLayout !== "matrix" ? "selected" : "") +
     btn("矩阵视图", "planLayout:matrix", planLayout === "matrix" ? "selected" : "") +
     "</div>" +
@@ -3151,7 +3172,7 @@ function renderPlanMatrix() {
     "</div></div>" +
     '<div class="between wrap pm-subbar">' +
     '<div class="row wrap" style="gap:8px">' +
-    '<div class="switch pm-span-switch">' +
+    '<div class="switch tone-segmented pm-span-switch" role="group" aria-label="日历跨度">' +
     btn("连续日历", "planMatrixSpan:continuous", planMatrixSpan === "continuous" ? "selected" : "") +
     btn("仅计划日", "planMatrixSpan:compact", planMatrixSpan === "compact" ? "selected" : "") +
     "</div>" +
@@ -3188,7 +3209,7 @@ function renderPlanMatrix() {
   if (!prodRows.length || !dates.length) {
     return (
       headerBar +
-      '<div id="noResults" class="empty">当前筛选条件下暂无生产计划' +
+      '<div id="noResults" class="empty tone-empty-well">当前筛选条件下暂无生产计划' +
       (filter || planPackFilter || periodMode ? btn("重置筛选", "reset", "flat") : "") +
       "</div></section>"
     );
@@ -3305,7 +3326,7 @@ function renderPlanMatrix() {
     '<th class="pm-sum-col num-col">合计</th></tr></thead><tbody>' +
     bodyRows +
     `<tr class="plan-matrix-sum-row"><th class="pm-sticky-col">当日合计</th>${footCells}<td class="pm-sum-col num-col"><b>${fmt(grandQty)}</b><small>${packedTotal}/${rowsData.length} 已配</small></td></tr>` +
-    '</tbody></table></div><div id="noResults" class="empty">无匹配产品行</div></section>'
+    '</tbody></table></div><div id="noResults" class="empty tone-empty-well">无匹配产品行</div></section>'
   );
 }
 function attachPlanMatrixInteractions() {
@@ -3479,7 +3500,7 @@ function mountMatrixPopover(anchorEl, innerHtml, onSetup) {
   const backdrop = document.createElement("div");
   backdrop.className = "pm-popover-backdrop";
   const pop = document.createElement("div");
-  pop.className = "pm-popover tone-card";
+  pop.className = "pm-popover tone-card tone-glass-floating";
   pop.setAttribute("role", "dialog");
   pop.setAttribute("aria-modal", "true");
   pop.innerHTML = innerHtml;
@@ -3639,8 +3660,7 @@ function openMatrixEditPopover(chipEl, plan) {
         close();
         return;
       }
-      submitBtn.disabled = true;
-      submitBtn.textContent = "保存中…";
+      setBtnLoading(submitBtn, true, "保存修改");
       const changes = [];
       if (nextDate !== curDate) changes.push(`${curDate.slice(5)}→${nextDate.slice(5)}`);
       if (nextQty !== plan.qty) changes.push(`${fmt(plan.qty)}→${fmt(nextQty)}件`);
@@ -3673,8 +3693,7 @@ function openMatrixEditPopover(chipEl, plan) {
         pendingMatrixUndo = null;
         planMatrixFlashId = "";
         errEl.textContent = err?.message || "保存失败，请重试";
-        submitBtn.disabled = false;
-        submitBtn.textContent = "保存修改";
+        setBtnLoading(submitBtn, false, "保存修改");
       }
     });
   });
@@ -4085,7 +4104,7 @@ function listing(p, short = false) {
       ? btn("查看全部 " + icon(ArrowRight, 15), "go:2", "flat")
       : '<div class="row">' +
         (p === 1 && !demandTab
-          ? '<div class="switch">' +
+          ? '<div class="switch tone-segmented" role="group" aria-label="需求视图">' +
             btn(
               "看板视图",
               "demandView:board",
@@ -4099,7 +4118,7 @@ function listing(p, short = false) {
             "</div>"
           : "") +
         (p === 3
-          ? '<div class="switch">' +
+          ? '<div class="switch tone-segmented" role="group" aria-label="计划视图">' +
             btn("列表视图", "planLayout:table", planLayout !== "matrix" ? "selected" : "") +
             btn("矩阵视图", "planLayout:matrix", planLayout === "matrix" ? "selected" : "") +
             "</div>" +
@@ -4150,21 +4169,21 @@ function listing(p, short = false) {
         '"></div>') +
     "</div>" +
     (short
-      ? '<div class="tabs">' +
+      ? '<div class="tabs tone-tabs-list" role="tablist" aria-label="交付队列">' +
         queues
           .map(([key, label, test]) =>
             btn(
               label + " <b>" + batches.filter(test).length + "</b>",
               "queue:" + key,
-              queue === key ? "selected" : "",
-            ),
+              "tone-tabs-trigger" + (queue === key ? " selected" : ""),
+            ).replace("<button ", `<button role="tab" aria-selected="${queue === key}" `),
           )
           .join("") +
         "</div>"
       : "") +
     (p === 1 && !short && !demandTab && demandView === "board"
       ? demandBoardHtml(orders) +
-        '<div id="noResults" class="empty">' +
+        '<div id="noResults" class="empty tone-empty-well">' +
         (orders.length || filter || periodMode || demandKind || demandProject
           ? "暂无匹配记录" + btn("重置筛选", "reset", "flat")
           : "当前暂无数据") +
@@ -4205,8 +4224,8 @@ function listing(p, short = false) {
         (short
           ? rows.length
             ? ""
-            : '<div class="empty">当前分类暂无批次</div>'
-          : '<div id="noResults" class="empty">' +
+            : '<div class="empty tone-empty-well">当前分类暂无批次</div>'
+          : '<div id="noResults" class="empty tone-empty-well">' +
             (rows.length || filter || periodMode || demandKind || demandProject
               ? "暂无匹配记录" + btn("重置筛选", "reset", "flat")
               : "当前暂无数据") +
@@ -4265,7 +4284,7 @@ const unitField = (t, n, v = "", min = 1, unit = "件", step = 1) =>
   esc(unit) +
   "</span></div></label>";
 const segRadio = (n, items, checkedVal, extra = "") =>
-  '<div class="seg-control full" role="radiogroup" ' +
+  '<div class="seg-control tone-segmented full" role="radiogroup" ' +
   extra +
   ">" +
   items
@@ -4374,7 +4393,7 @@ const periodPickerHtml = (idPrefix, label, initialRaw, allowed = ["day", "month"
     esc(label) +
     "</span>" +
     '<div class="period-picker-row">' +
-    '<div class="seg-control" role="radiogroup" aria-label="期间粒度">' +
+    '<div class="seg-control tone-segmented" role="radiogroup" aria-label="期间粒度">' +
     ["day", "month", "week"]
       .map(
         (k) =>
@@ -4480,20 +4499,13 @@ function bindPeriodPicker(idPrefix, initialRaw = "") {
   updatePreview();
   return { setGranularity, setAllowed, updatePreview };
 }
-const notice = (html) => '<div class="notice">' + html + "</div>";
+const notice = (html) => '<div class="notice tone-callout" role="note">' + html + "</div>";
 const detail = (...rows) =>
-  notice(
-    rows
-      .map(
-        ([k, v]) =>
-          '<div class="between"><span class="muted">' +
-          k +
-          "</span><b>" +
-          esc(v) +
-          "</b></div>",
-      )
-      .join(""),
-  );
+  '<dl class="notice tone-descriptions">' +
+  rows
+    .map(([k, v]) => `<dt>${k}</dt><dd class="tone-tabular">${esc(v)}</dd>`)
+    .join("") +
+  "</dl>";
 const info = (i) =>
   "<div><h3>" +
   esc(i.name) +
@@ -4625,7 +4637,7 @@ function command(type, id) {
       const firstInfo = profiles[0];
       let autoId = makeDemandId(kinds[0]);
       edit(
-        '<div class="notice" id="orderPeriodHint">新增需求只需确认客户件号、需求数量、需求类型与时间；客户名称、项目、基地、收货点将自动带出。</div>' +
+        '<div class="notice tone-callout" id="orderPeriodHint">新增需求只需确认客户件号、需求数量、需求类型与时间；客户名称、项目、基地、收货点将自动带出。</div>' +
           (profiles.length > 8
             ? '<label class="tone-field"><span class="between">筛选客户件号<small id="ciMatchCount" role="status">' +
               profiles.length +
@@ -4648,7 +4660,7 @@ function command(type, id) {
               )
               .join(""),
           ) +
-          '<div class="notice" id="customerInfoPreview"></div>' +
+          '<div class="notice tone-callout" id="customerInfoPreview"></div>' +
           pair(
             select("需求类型", "kind", kinds.map((k) => opt(k, k)).join("")),
             unitField("需求数量", "qty", "", 1, "件"),
@@ -4769,7 +4781,7 @@ function command(type, id) {
       return show(
         esc(o.id),
         (o.pendingChange
-          ? '<div class="notice warn"><b>待确认变更（' +
+          ? '<div class="notice warn tone-alert" data-tone="warning"><b>待确认变更（' +
             esc(o.pendingChange.op) +
             "）</b><br>当前有效：" +
             fmt(o.qty) +
@@ -5322,6 +5334,7 @@ function command(type, id) {
             )
             .join("") +
           "</div>" +
+          `<div class="tone-progress" data-tone="${b.received === b.qty ? "success" : b.late ? "destructive" : "info"}" role="progressbar" aria-valuenow="${b.qty ? Math.round((b.received / b.qty) * 100) : 0}" aria-valuemin="0" aria-valuemax="100" aria-label="交付签收进度"><div class="tone-progress-bar" style="width:${b.qty ? Math.min(100, Math.round((b.received / b.qty) * 100)) : 0}%"></div></div>` +
           detail(
             ["订单行", b.po],
             ["客户", b.order.customer],
@@ -6033,7 +6046,7 @@ function renderInventoryPage(root) {
     '<span class="muted" id="invCount" aria-live="polite" style="font-size:12px"></span>' +
     '<button type="button" class="tone-btn flat" data-variant="ghost" data-inv-reset hidden>重置筛选</button>' +
     "</div></div>" +
-    '<div class="table-scroll" data-slot="inv-wrap">' +
+    '<div class="table-scroll tone-table-wrap tone-scrollbar" data-slot="inv-wrap">' +
     '<table class="inv-table"><thead><tr>' +
     `<th class="col-sticky-left"><button type="button" class="th-sort" data-inv-sort="sku">物料（编码 / 名称 / 规格）</button></th>` +
     '<th class="inv-desk-only">仓库</th>' +
@@ -6048,7 +6061,7 @@ function renderInventoryPage(root) {
     '<th class="col-sticky-right num-col">操作</th>' +
     '</tr></thead><tbody data-slot="inv-tbody"></tbody></table>' +
     "</div>" +
-    '<div class="empty" data-slot="inv-empty" hidden></div>' +
+    '<div class="empty tone-empty-well" data-slot="inv-empty" hidden></div>' +
     '<div class="table-pager" data-slot="inv-pager"></div>' +
     "</section>";
 
@@ -6624,8 +6637,8 @@ function renderRevisionsPage() {
             ),
           )
           .join("") +
-        '<div id="noResults" class="empty" hidden>暂无匹配的版本记录</div>'
-      : '<div class="empty">暂无需求版本记录</div>') +
+        '<div id="noResults" class="empty tone-empty-well" hidden>暂无匹配的版本记录</div>'
+      : '<div class="empty tone-empty-well">暂无需求版本记录</div>') +
     "</section>"
   );
 }
@@ -6665,8 +6678,8 @@ function renderCustomersPage() {
               "</div></td></tr>",
           )
           .join("") +
-        '</tbody></table></div><div id="noResults" class="empty" hidden>暂无匹配的客户信息</div>'
-      : '<div class="empty">暂未维护客户信息' +
+        '</tbody></table></div><div id="noResults" class="empty tone-empty-well" hidden>暂无匹配的客户信息</div>'
+      : '<div class="empty tone-empty-well">暂未维护客户信息' +
         (allow("customerInfo")
           ? btn("立即新增客户信息", "customerInfo:new", "flat")
           : "") +
@@ -6712,8 +6725,8 @@ function renderMappingsPage() {
               "</div></td></tr>",
           )
           .join("") +
-        '</tbody></table></div><div id="noResults" class="empty" hidden>暂无匹配的件号映射</div>'
-      : '<div class="empty">暂未配置客户件号映射' +
+        '</tbody></table></div><div id="noResults" class="empty tone-empty-well" hidden>暂无匹配的件号映射</div>'
+      : '<div class="empty tone-empty-well">暂未配置客户件号映射' +
         (allow("partMapping")
           ? btn("立即新增件号映射", "partMapping:new", "flat")
           : "") +
@@ -6743,7 +6756,7 @@ function openRevisions() {
             ),
           )
           .join("")
-      : '<div class="empty">暂无需求版本记录</div>',
+      : '<div class="empty tone-empty-well">暂无需求版本记录</div>',
   );
 }
 function openRevisionDiff(revId) {
@@ -6823,7 +6836,7 @@ function openCustomers() {
             )
             .join("") +
           "</tbody></table></div>"
-        : '<div class="empty">暂未维护客户信息，请点击上方按钮建档</div>'),
+        : '<div class="empty tone-empty-well">暂未维护客户信息，请点击上方按钮建档</div>'),
   );
 }
 function openMappings() {
@@ -6860,7 +6873,7 @@ function openMappings() {
             )
             .join("") +
           "</tbody></table></div>"
-        : '<div class="empty">暂未配置客户件号映射</div>'),
+        : '<div class="empty tone-empty-well">暂未配置客户件号映射</div>'),
   );
 }
 function download(name, data) {
@@ -6904,8 +6917,10 @@ document.addEventListener("click", (e) => {
       });
       break;
     case "theme":
+      root.classList.add("tone-theme-switching");
       setView("theme", root.dataset.theme === "dark" ? "light" : "dark");
       updateControls();
+      requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove("tone-theme-switching")));
       break;
     case "density":
       setView(

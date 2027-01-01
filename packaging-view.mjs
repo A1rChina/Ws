@@ -526,7 +526,7 @@ export function mountPackaging(
     if (!isAlive()) return;
     let bodyHtml = "";
     if (loading && !rows.length) {
-      bodyHtml = `<section class="tone-card box">${notice("正在从数据库加载包装 BOM 表…")}</section>`;
+      bodyHtml = `<section class="tone-card box">${notice('<span class="row" style="gap:8px"><span class="tone-spinner-ring" data-size="sm" aria-hidden="true"></span><span>正在从数据库加载包装 BOM 表…</span></span>')}</section>`;
     } else if (loadError) {
       bodyHtml =
         `<section class="tone-card box stack">${notice(esc(loadError))}` +
@@ -580,7 +580,7 @@ export function mountPackaging(
       `<label class="tone-field">单箱包装数量<div class="tone-input-group"><input class="tone-input" name="capacity" type="number" value="${esc(v.capacity)}" min="0.0001" step="any" required><span class="tone-input-group-addon">件/箱</span></div></label>` +
       `<label class="tone-field">使用数量<div class="tone-input-group"><input class="tone-input" name="usage" type="number" value="${esc(v.usage)}" min="0" step="any" required><span class="tone-input-group-addon">个</span></div></label>` +
       "</div>" +
-      '<div id="packRulePreview" class="notice">填写单箱包装数量和使用数量后，自动预览计料方式与示例用量。</div>';
+      '<div id="packRulePreview" class="notice tone-callout">填写单箱包装数量和使用数量后，自动预览计料方式与示例用量。</div>';
 
     show(
       isEdit

@@ -824,6 +824,12 @@ tr:focus-visible {
 .tag.green:before {
   background: var(--tone-success);
 }
+.tag.blue:before {
+  background: var(--tone-info);
+}
+.tag.purple:before {
+  background: var(--tone-ai);
+}
 progress {
   appearance: none;
   height: 5px;
@@ -891,10 +897,10 @@ progress::-moz-progress-bar {
   border-radius: 6px 6px 0 0;
   overflow: hidden;
   min-height: 4px;
-  background: var(--tone-chart-2, #94a3b8);
+  background: var(--tone-chart-2);
 }
 .demandColFill.forecast {
-  background: var(--tone-chart-5);
+  background: var(--tone-chart-seq-3);
 }
 .demandColDone {
   width: 100%;
@@ -1796,8 +1802,8 @@ dialog:has(#matrix) {
   width: 130px;
 }
 #matrix .excess td:last-child {
-  color: #953c00;
-  background: #ffebc7;
+  color: var(--tone-warning-ink);
+  background: var(--tone-warning-soft);
   font-weight: 700;
 }
 #mxTotal {
@@ -1805,15 +1811,15 @@ dialog:has(#matrix) {
 }
 /* Warehouse module: barcodes, labels & mobile scan */
 .whBarcode {
-  background: #fff;
-  color: #111;
+  background: var(--tone-neutral-0);
+  color: var(--tone-neutral-950);
   border: 1px solid var(--hair);
   border-radius: var(--tone-radius-md);
   padding: 10px 12px;
   text-align: center;
 }
 .whBarcodeText {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--tone-font-mono);
   font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.08em;
@@ -1821,7 +1827,7 @@ dialog:has(#matrix) {
 }
 .whBarcodeSub {
   font-size: 12px;
-  color: #555;
+  color: var(--tone-neutral-600);
   margin-top: 2px;
 }
 .whLabelGrid {
@@ -1830,8 +1836,8 @@ dialog:has(#matrix) {
   gap: 12px;
 }
 .whLabelCard {
-  background: #fff;
-  color: #111;
+  background: var(--tone-neutral-0);
+  color: var(--tone-neutral-950);
   border: 1px solid var(--hair);
   border-radius: var(--tone-radius-md);
   padding: 10px;
@@ -1842,7 +1848,7 @@ dialog:has(#matrix) {
   font-size: 15px;
 }
 .whLabelCard small {
-  color: #555;
+  color: var(--tone-neutral-600);
   font-size: 12px;
 }
 .whLabelCard .whBarcode {
@@ -1861,7 +1867,7 @@ dialog:has(#matrix) {
   width: 100%;
   max-height: 240px;
   border-radius: var(--tone-radius-md);
-  background: #000;
+  background: var(--tone-neutral-950);
   object-fit: cover;
 }
 @media print {
@@ -1890,7 +1896,7 @@ dialog:has(#matrix) {
   }
   .whLabelCard {
     break-inside: avoid;
-    border: 1px solid #999;
+    border: 1px solid var(--tone-neutral-400);
   }
 }
 
@@ -2167,7 +2173,7 @@ button.pack-meta-warn:hover {
   left: 0;
   right: 0;
   top: calc(100% + 4px);
-  z-index: 40;
+  z-index: var(--tone-z-dock);
   max-height: min(300px, 42dvh);
   overflow: auto;
   overscroll-behavior: contain;
@@ -2345,7 +2351,7 @@ button.pack-meta-warn:hover {
   gap: 6px;
 }
 .field-filter-wrap .tone-input[type="search"] {
-  min-height: var(--tone-control-h-sm, 32px);
+  min-height: var(--tone-control-h-sm);
   font-size: 12px;
 }
 .pack-form-grid label select.tone-input {
@@ -2458,7 +2464,7 @@ button.pack-meta-warn:hover {
 }
 .table-pager .tone-btn {
   min-width: 32px;
-  height: var(--tone-control-h-sm, 32px);
+  height: var(--tone-control-h-sm);
   padding-inline: 8px;
   font-size: 12px;
 }
@@ -2469,13 +2475,13 @@ button.pack-meta-warn:hover {
 }
 .table-pager select.tone-input {
   width: auto;
-  height: var(--tone-control-h-sm, 32px);
+  height: var(--tone-control-h-sm);
   font-size: 12px;
   padding-inline: 8px;
 }
 .table-pager input.page-jump {
   width: 54px;
-  height: var(--tone-control-h-sm, 32px);
+  height: var(--tone-control-h-sm);
   text-align: center;
   padding-inline: 6px;
   font-size: 12px;
@@ -2522,7 +2528,7 @@ button.pack-meta-warn:hover {
   color: var(--paper);
 }
 .inv-kpi-chip.warn:not(.is-active) {
-  border-color: var(--tone-warning);
+  border-color: var(--tone-warning-border);
   color: var(--tone-warning-ink);
   background: var(--tone-warning-soft);
 }
@@ -2530,12 +2536,12 @@ button.pack-meta-warn:hover {
   color: var(--tone-warning-ink);
 }
 .inv-kpi-chip.danger:not(.is-active) {
-  border-color: var(--tone-danger);
-  color: var(--tone-danger);
+  border-color: var(--tone-danger-border);
+  color: var(--tone-danger-ink);
   background: var(--tone-danger-soft);
 }
 .inv-kpi-chip.danger:not(.is-active) b {
-  color: var(--tone-danger);
+  color: var(--tone-danger-ink);
 }
 .inv-toolbar {
   display: flex;
@@ -2547,29 +2553,29 @@ button.pack-meta-warn:hover {
   border-bottom: 1px solid var(--hair);
 }
 .inv-toolbar .tone-input[type="search"] {
-  width: 250px;
-  flex: 0 1 250px;
+  width: 296px;
+  flex: 0 1 296px;
   min-width: 180px;
-  height: var(--tone-control-h-sm, 32px);
+  height: var(--tone-control-h-sm);
   font-size: 13px;
 }
 .inv-toolbar select.tone-input {
   width: auto;
   flex: none;
-  height: var(--tone-control-h-sm, 32px);
+  height: var(--tone-control-h-sm);
   font-size: 12px;
 }
 .inv-toolbar .tone-btn {
   flex: none;
   white-space: nowrap;
-  height: var(--tone-control-h-sm, 32px);
+  height: var(--tone-control-h-sm);
   font-size: 12px;
 }
 tr.inv-diff-neg td:first-child {
-  box-shadow: inset 3px 0 0 var(--tone-danger);
+  box-shadow: inset 3px 0 0 var(--tone-chart-div-neg);
 }
 tr.inv-diff-pos td:first-child {
-  box-shadow: inset 3px 0 0 var(--tone-warning);
+  box-shadow: inset 3px 0 0 var(--tone-chart-div-pos);
 }
 .inv-zero {
   color: var(--muted);
@@ -2579,7 +2585,7 @@ tr.inv-diff-pos td:first-child {
   font-weight: 600;
 }
 .inv-delta-neg {
-  color: var(--tone-danger);
+  color: var(--tone-danger-ink);
   font-weight: 600;
 }
 .inv-m-metrics {
@@ -2617,7 +2623,7 @@ tr.inv-diff-pos td:first-child {
 /* Unified BOM Workbench */
 .pbom-shell {
   display: grid;
-  grid-template-columns: minmax(260px, 310px) minmax(0, 1fr);
+  grid-template-columns: minmax(232px, 252px) minmax(0, 1fr);
   gap: var(--space);
   align-items: start;
   margin-top: 14px;
@@ -2766,7 +2772,7 @@ tr.inv-diff-pos td:first-child {
   width: 220px;
   flex: 0 1 220px;
   min-width: 160px;
-  height: var(--tone-control-h-sm, 32px);
+  height: var(--tone-control-h-sm);
   font-size: 13px;
 }
 #pbomWhereSearch {
@@ -2777,13 +2783,13 @@ tr.inv-diff-pos td:first-child {
 .pbom-pane-bar select.tone-input {
   width: auto;
   flex: none;
-  height: var(--tone-control-h-sm, 32px);
+  height: var(--tone-control-h-sm);
   font-size: 12px;
 }
 .pbom-pane-bar .tone-btn {
   flex: none;
   white-space: nowrap;
-  height: var(--tone-control-h-sm, 32px);
+  height: var(--tone-control-h-sm);
   font-size: 12px;
 }
 .switch .tone-btn {
@@ -2811,7 +2817,7 @@ dialog .tone-input:not([readonly]) {
   font-size: 13px;
 }
 tr.pbom-dup-row td:first-child {
-  box-shadow: inset 3px 0 0 var(--tone-chart-5, #6366f1);
+  box-shadow: inset 3px 0 0 var(--tone-ai);
 }
 .pbom-rule-text {
   display: grid;
@@ -2889,7 +2895,7 @@ tr.pbom-dup-row td:first-child {
   font-weight: 500;
 }
 .pbom-plan-hint.err {
-  color: var(--tone-danger);
+  color: var(--tone-danger-ink);
   font-weight: 500;
 }
 .pbom-calc-sticky {
@@ -2931,7 +2937,7 @@ tr.pbom-dup-row td:first-child {
   color: var(--muted);
 }
 .pbom-kpi.danger b {
-  color: var(--tone-danger);
+  color: var(--tone-danger-ink);
 }
 .pbom-kpi.warn b {
   color: var(--tone-warning-ink);
@@ -3175,7 +3181,7 @@ tr.pbom-dup-row td:first-child {
     position: static;
     background: white;
     color: black;
-    border: 1px solid #999;
+    border: 1px solid var(--tone-neutral-400);
     white-space: normal;
     overflow-wrap: anywhere;
     font-size: 12px;
@@ -3209,14 +3215,14 @@ tr.pbom-dup-row td:first-child {
   }
   .pbom-pack-layout .pack-sign-line {
     display: block;
-    border-bottom: 1px solid #777;
+    border-bottom: 1px solid var(--tone-neutral-500);
     margin: 12px 0 4px;
   }
   .pbom-pack-layout .pack-recipient small {
     display: inline-block;
     margin: 0 0 0 5px;
     max-width: 100%;
-    color: #444;
+    color: var(--tone-neutral-700);
   }
   .pbom-pack-layout .pack-recipient + .pack-recipient {
     margin-top: 3px;
@@ -3224,7 +3230,7 @@ tr.pbom-dup-row td:first-child {
   }
   .pbom-calc-sticky table .pack-recipient {
     break-inside: avoid;
-    border-color: #aaa;
+    border-color: var(--tone-neutral-300);
   }
   .pbom-calc-sticky tr,
   .pbom-print-sign {
@@ -3236,7 +3242,7 @@ tr.pbom-dup-row td:first-child {
     gap: 24px;
     margin-top: 28px;
     padding-top: 12px;
-    border-top: 1px solid #333;
+    border-top: 1px solid var(--tone-neutral-800);
     font-size: 12px;
   }
 }
@@ -3249,7 +3255,7 @@ tr.pbom-dup-row td:first-child {
   left: 50%;
   bottom: 22px;
   transform: translateX(-50%);
-  z-index: 80;
+  z-index: var(--tone-z-toast);
   display: grid;
   gap: 8px;
   justify-items: center;
@@ -3267,13 +3273,13 @@ tr.pbom-dup-row td:first-child {
   color: var(--paper);
   font-size: 13px;
   line-height: 1.4;
-  box-shadow: 0 8px 24px rgba(17, 17, 16, 0.2), 0 1px 3px rgba(17, 17, 16, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: var(--tone-shadow-lg);
+  border: 1px solid color-mix(in srgb, var(--paper) 12%, transparent);
   animation: toastIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .toast-item.is-error {
   background: var(--tone-danger);
-  color: #fff;
+  color: var(--tone-ink-on-danger);
 }
 .toast-item.is-warn {
   background: var(--tone-warning-soft);
@@ -3287,8 +3293,8 @@ tr.pbom-dup-row td:first-child {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: rgba(52, 211, 153, 0.22);
-  color: #6ee7b7;
+  background: color-mix(in srgb, var(--tone-success) 28%, transparent);
+  color: var(--tone-success-soft);
   font-size: 11px;
   font-weight: 700;
   flex: none;
@@ -3301,17 +3307,17 @@ tr.pbom-dup-row td:first-child {
 .toast-action {
   padding: 3px 9px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.18);
+  background: color-mix(in srgb, var(--paper) 18%, transparent);
   color: inherit;
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
 }
 .toast-action:hover {
-  background: rgba(255, 255, 255, 0.28);
+  background: color-mix(in srgb, var(--paper) 28%, transparent);
 }
 .toast-item.is-warn .toast-action {
-  background: rgba(138, 79, 0, 0.12);
+  background: color-mix(in srgb, var(--tone-warning-ink) 12%, transparent);
 }
 .toast-close {
   width: 20px;
@@ -3325,7 +3331,7 @@ tr.pbom-dup-row td:first-child {
 }
 .toast-close:hover {
   opacity: 1;
-  background: rgba(255, 255, 255, 0.18);
+  background: color-mix(in srgb, var(--paper) 18%, transparent);
 }
 @keyframes toastIn {
   from {
@@ -3403,7 +3409,7 @@ dialog.finder .result.is-active {
 }
 .field-err-msg {
   font-size: 12px;
-  color: var(--tone-danger);
+  color: var(--tone-danger-ink);
   margin-top: 3px;
 }
 .tone-input.is-field-error {
@@ -3477,8 +3483,8 @@ tr:hover .copy-btn,
   color: var(--ink);
 }
 mark.hl {
-  background: #fef08a;
-  color: #1a1a17;
+  background: color-mix(in srgb, var(--tone-warning-solid) 42%, transparent);
+  color: var(--tone-ink);
   padding: 0 2px;
   border-radius: 3px;
 }
@@ -3493,7 +3499,7 @@ tr.row-flash td,
     background: var(--tone-warning-soft);
   }
   30% {
-    background: #fef3c7;
+    background: color-mix(in srgb, var(--tone-warning-solid) 24%, var(--tone-bg-surface));
   }
   100% {
     background: transparent;
@@ -3555,7 +3561,7 @@ tr.row-flash td,
 }
 .popconfirm .pc-yes {
   background: var(--tone-danger);
-  color: #fff;
+  color: var(--tone-ink-on-danger);
 }
 .popconfirm .pc-no {
   color: var(--tone-ink-secondary);
@@ -3578,10 +3584,10 @@ tr.row-flash td,
 /* 8. Scroll-Aware Frozen Column Shadows & Sticky Header Clone */
 @media (min-width: 761px) {
   .table-scroll.has-scroll-left .col-sticky-left {
-    box-shadow: inset -1px 0 0 var(--hair), 6px 0 12px -4px rgba(17, 17, 16, 0.1);
+    box-shadow: inset -1px 0 0 var(--hair), var(--tone-shadow-sm);
   }
   .table-scroll.has-scroll-right .col-sticky-right {
-    box-shadow: inset 1px 0 0 var(--hair), -6px 0 12px -4px rgba(17, 17, 16, 0.1);
+    box-shadow: inset 1px 0 0 var(--hair), var(--tone-shadow-sm);
   }
 }
 .sticky-head-clone {
@@ -3591,7 +3597,7 @@ tr.row-flash td,
   overflow: hidden;
   background: var(--tone-bg);
   border-bottom: 1px solid var(--hair);
-  box-shadow: 0 3px 10px rgba(17, 17, 16, 0.06);
+  box-shadow: var(--tone-shadow-sm);
   pointer-events: auto;
 }
 .sticky-head-clone table {
@@ -3689,7 +3695,7 @@ header {
   background: var(--tone-bg-selected);
 }
 .pbom-pack-plan-card.is-packed {
-  box-shadow: inset 3px 0 0 var(--tone-success, #10b981);
+  box-shadow: inset 3px 0 0 var(--tone-success);
 }
 .pbom-pack-plan-title {
   font-size: 13px;
@@ -3737,20 +3743,20 @@ header {
   font-weight: 600;
 }
 .pm-stat.is-packed {
-  background: color-mix(in srgb, var(--tone-success, #10b981) 14%, var(--paper));
-  border-color: color-mix(in srgb, var(--tone-success, #10b981) 35%, transparent);
-  color: var(--tone-success-ink, #065f46);
+  background: color-mix(in srgb, var(--tone-success) 14%, var(--paper));
+  border-color: color-mix(in srgb, var(--tone-success) 35%, transparent);
+  color: var(--tone-success-ink);
 }
 .pm-stat.is-packed b {
-  color: var(--tone-success-ink, #065f46);
+  color: var(--tone-success-ink);
 }
 .pm-stat.is-picking {
-  background: color-mix(in srgb, var(--tone-warning, #f59e0b) 14%, var(--paper));
-  border-color: color-mix(in srgb, var(--tone-warning, #f59e0b) 35%, transparent);
-  color: var(--tone-warning-ink, #92400e);
+  background: color-mix(in srgb, var(--tone-warning) 14%, var(--paper));
+  border-color: color-mix(in srgb, var(--tone-warning) 35%, transparent);
+  color: var(--tone-warning-ink);
 }
 .pm-stat.is-picking b {
-  color: var(--tone-warning-ink, #92400e);
+  color: var(--tone-warning-ink);
 }
 .pm-subbar {
   padding: 10px var(--pad);
@@ -3760,7 +3766,7 @@ header {
 }
 .pm-subbar .tone-input {
   width: auto;
-  height: var(--tone-control-h-sm, 32px);
+  height: var(--tone-control-h-sm);
   font-size: 12px;
 }
 .pm-subbar .pm-search {
@@ -3791,13 +3797,13 @@ header {
   display: inline-block;
 }
 .pm-leg.is-packed i {
-  background: var(--tone-success, #10b981);
+  background: var(--tone-success);
 }
 .pm-leg.is-picking i {
-  background: var(--tone-warning, #f59e0b);
+  background: var(--tone-warning);
 }
 .pm-leg.is-pending i {
-  background: var(--tone-border-strong, #cbd5e1);
+  background: var(--tone-border-strong);
 }
 .pm-drag-hint {
   margin-left: auto;
@@ -3906,14 +3912,14 @@ header {
   background-color: color-mix(in srgb, var(--quiet) 65%, transparent);
 }
 .plan-matrix .pm-date-col.is-today {
-  background: color-mix(in srgb, var(--tone-chart-5, #6366f1) 11%, var(--paper));
+  background: color-mix(in srgb, var(--tone-info) 11%, var(--paper));
 }
 .plan-matrix .pm-cell.is-today,
 .plan-matrix .plan-matrix-sum-row td.is-today {
   background-image: linear-gradient(
     to bottom,
-    color-mix(in srgb, var(--tone-chart-5, #6366f1) 5%, transparent),
-    color-mix(in srgb, var(--tone-chart-5, #6366f1) 5%, transparent)
+    color-mix(in srgb, var(--tone-info) 5%, transparent),
+    color-mix(in srgb, var(--tone-info) 5%, transparent)
   );
 }
 .plan-matrix .pm-cell {
@@ -3924,10 +3930,10 @@ header {
   transition: background-color 0.12s ease, box-shadow 0.12s ease;
 }
 .plan-matrix .pm-cell.is-packed {
-  background-color: color-mix(in srgb, var(--tone-success, #10b981) 8%, var(--paper));
+  background-color: color-mix(in srgb, var(--tone-success) 8%, var(--paper));
 }
 .plan-matrix .pm-cell.is-picking {
-  background-color: color-mix(in srgb, var(--tone-warning, #f59e0b) 9%, var(--paper));
+  background-color: color-mix(in srgb, var(--tone-warning) 9%, var(--paper));
 }
 .plan-matrix .pm-empty {
   vertical-align: middle;
@@ -3965,7 +3971,7 @@ header {
   cursor: pointer;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  box-shadow: var(--tone-shadow-xs);
   transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease;
 }
 .pm-chip:last-child {
@@ -3981,15 +3987,15 @@ header {
 .pm-chip.is-editing {
   border-color: var(--ink);
   transform: translateY(-1px);
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--tone-shadow-sm);
 }
 .pm-chip.is-packed {
-  border-color: color-mix(in srgb, var(--tone-success, #10b981) 48%, transparent);
-  background: color-mix(in srgb, var(--tone-success, #10b981) 13%, var(--paper));
+  border-color: color-mix(in srgb, var(--tone-success) 48%, transparent);
+  background: color-mix(in srgb, var(--tone-success) 13%, var(--paper));
 }
 .pm-chip.is-picking {
-  border-color: color-mix(in srgb, var(--tone-warning, #f59e0b) 50%, transparent);
-  background: color-mix(in srgb, var(--tone-warning, #f59e0b) 13%, var(--paper));
+  border-color: color-mix(in srgb, var(--tone-warning) 50%, transparent);
+  background: color-mix(in srgb, var(--tone-warning) 13%, var(--paper));
 }
 .pm-chip.is-dragging {
   opacity: 0.4;
@@ -4037,7 +4043,7 @@ header {
   display: block;
   height: 100%;
   border-radius: 999px;
-  background: var(--tone-success, #10b981);
+  background: var(--tone-success);
 }
 .pm-badge {
   display: inline-flex;
@@ -4049,12 +4055,12 @@ header {
   border-radius: 999px;
 }
 .pm-badge.is-packed {
-  background: color-mix(in srgb, var(--tone-success, #10b981) 24%, transparent);
-  color: var(--tone-success-ink, #065f46);
+  background: color-mix(in srgb, var(--tone-success) 24%, transparent);
+  color: var(--tone-success-ink);
 }
 .pm-badge.is-picking {
-  background: color-mix(in srgb, var(--tone-warning, #f59e0b) 24%, transparent);
-  color: var(--tone-warning-ink, #92400e);
+  background: color-mix(in srgb, var(--tone-warning) 24%, transparent);
+  color: var(--tone-warning-ink);
 }
 .pm-badge.is-pending {
   background: var(--quiet);
@@ -4065,16 +4071,16 @@ header {
   pointer-events: none;
 }
 .plan-matrix td.pm-drop-row {
-  background-color: color-mix(in srgb, var(--tone-chart-5, #6366f1) 5%, var(--paper));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone-chart-5, #6366f1) 25%, transparent);
+  background-color: color-mix(in srgb, var(--tone-info) 5%, var(--paper));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone-info) 25%, transparent);
 }
 .plan-matrix td.pm-drop-hover {
-  background-color: color-mix(in srgb, var(--tone-chart-5, #6366f1) 14%, var(--paper)) !important;
-  box-shadow: inset 0 0 0 2px var(--tone-chart-5, #6366f1) !important;
+  background-color: color-mix(in srgb, var(--tone-info) 14%, var(--paper)) !important;
+  box-shadow: inset 0 0 0 2px var(--tone-info) !important;
 }
 @keyframes pmChipFlash {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--tone-chart-5, #6366f1) 60%, transparent);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--tone-info) 60%, transparent);
     transform: scale(1.03);
   }
   100% {
@@ -4110,21 +4116,21 @@ header {
 .pm-popover-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: var(--tone-z-popover);
   background: transparent;
 }
 .pm-popover {
   position: fixed;
-  z-index: 61;
+  z-index: calc(var(--tone-z-popover) + 1);
   width: 320px;
   max-width: calc(100vw - 24px);
   max-height: calc(100vh - 24px);
   overflow-y: auto;
   padding: 12px 14px;
   border: 1px solid var(--tone-border-strong);
-  border-radius: var(--tone-radius-md, 10px);
+  border-radius: var(--tone-radius-md);
   background: var(--paper);
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--tone-shadow-popover);
 }
 .pm-pop-form {
   display: grid;
@@ -4167,9 +4173,9 @@ header {
   background: var(--tone-bg-hover);
 }
 .pm-qbtn.is-accent {
-  border-color: color-mix(in srgb, var(--tone-success, #10b981) 45%, transparent);
-  background: color-mix(in srgb, var(--tone-success, #10b981) 12%, var(--paper));
-  color: var(--tone-success-ink, #065f46);
+  border-color: color-mix(in srgb, var(--tone-success) 45%, transparent);
+  background: color-mix(in srgb, var(--tone-success) 12%, var(--paper));
+  color: var(--tone-success-ink);
   font-weight: 500;
 }
 .pm-pop-check {
@@ -4177,8 +4183,8 @@ header {
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: var(--tone-warning-ink, #92400e);
-  background: color-mix(in srgb, var(--tone-warning, #f59e0b) 10%, var(--paper));
+  color: var(--tone-warning-ink);
+  background: color-mix(in srgb, var(--tone-warning) 10%, var(--paper));
   padding: 6px 8px;
   border-radius: 6px;
 }
@@ -4190,7 +4196,7 @@ header {
   margin-left: auto;
 }
 .pm-pop-foot [data-cancel-plan] {
-  color: var(--tone-danger-ink, #b42318);
+  color: var(--tone-danger-ink);
 }
 .pm-pop-err:empty {
   display: none;
@@ -4407,3 +4413,316 @@ dialog[open]:not(.login):not(.finder) .panelBody:has(.plan-create) {
 }
 .pbom-duplicate > div { padding-block: 4px; }
 .pbom-duplicate .check { font-weight: 600; margin-top: 6px; }
+
+/* ==========================================================================
+ * Tone UI v12 Theme Mode & Shell Polish
+ * ========================================================================== */
+.tone-theme-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--tone-control-h-sm);
+  padding: 0 10px;
+  border-radius: var(--tone-radius-sm);
+  border: 1px solid var(--tone-border);
+  background: var(--tone-bg-surface);
+  color: var(--tone-ink-muted);
+  font-size: var(--tone-text-xs);
+  font-weight: 500;
+  transition:
+    background-color var(--tone-dur-control) var(--tone-ease-out),
+    color var(--tone-dur-control) var(--tone-ease-out),
+    border-color var(--tone-dur-control) var(--tone-ease-out);
+}
+.tone-theme-btn:hover {
+  color: var(--tone-ink);
+  border-color: var(--tone-border-strong);
+  background: var(--tone-bg-hover);
+}
+/* Align legacy .empty wells with Tone borderless breathing well */
+.empty {
+  border-radius: var(--tone-radius-lg);
+  background: var(--tone-bg-subtle);
+  color: var(--tone-ink-secondary);
+}
+/* Align matrix popover with Tone popover border & shadow polish */
+.pm-popover {
+  border-color: var(--tone-border);
+  background: var(--tone-bg-popover);
+}
+/* Keep table card headers visually calm like .tone-card-header */
+.tone-card.table > .between.bar,
+.tone-card.table > .inv-toolbar {
+  border-bottom: 1px solid var(--tone-border);
+}
+/* Align .return-bar with Tone .tone-banner calm visual language */
+.return-bar {
+  background: var(--tone-bg-subtle);
+  border-color: var(--tone-border);
+  border-radius: var(--tone-radius-md);
+}
+/* Standardize inline-editable accent hover */
+.inline-editable:hover {
+  border-color: var(--tone-border-control);
+  background: var(--tone-bg-hover);
+}
+
+/* Dialog & Drawer alignment fixes verified via visual QA */
+dialog .panelBody.stack {
+  align-content: start;
+}
+dialog .panelBody.stack > .tone-badge {
+  justify-self: start;
+}
+dialog .panelBody.stack > .tone-btn {
+  align-self: start;
+}
+/* Align Packaging filter selects flush with search input */
+.pbom-pack-filters select.tone-input {
+  width: 100%;
+  max-width: none;
+}
+/* Ensure dark-mode kitting/shortage text tokens maintain high contrast */
+.gap,
+.shortage,
+.neg {
+  color: var(--tone-danger-ink);
+}
+
+/* ==========================================================================
+ * Tone UI v12 Recipe Harmonization (Phase 2)
+ * ========================================================================== */
+/* Prevent double borders/shadows when .tone-table-wrap sits inside a card */
+.tone-card.table .table-scroll.tone-table-wrap,
+.tone-card.box .table-scroll.tone-table-wrap {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+/* Harmonize .toast-item with Tone .tone-toast-item glass & semantic borders */
+.toast-stack.tone-toast-viewport {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-items: end;
+  right: 1rem;
+  bottom: 1rem;
+  width: min(calc(100vw - 2rem), 24rem);
+  transform: none;
+  left: auto;
+}
+.toast-item.tone-toast-item {
+  width: fit-content;
+  max-width: 100%;
+  background: var(--tone-bg-popover);
+  color: var(--tone-ink);
+  border: 1px solid var(--tone-border-strong);
+  border-radius: var(--tone-radius-lg);
+  box-shadow: var(--tone-shadow-popover);
+}
+.toast-item.tone-toast-item.is-error {
+  background: var(--tone-danger-soft);
+  color: var(--tone-danger-ink);
+  border-color: var(--tone-danger-border);
+}
+.toast-item.tone-toast-item.is-warn {
+  background: var(--tone-warning-soft);
+  color: var(--tone-warning-ink);
+  border-color: var(--tone-warning-border);
+}
+.toast-item.tone-toast-item.is-success {
+  border-color: var(--tone-success-border);
+}
+.toast-item.tone-toast-item.is-success::before {
+  background: var(--tone-success-soft);
+  color: var(--tone-success-ink);
+}
+.toast-item.tone-toast-item .toast-action {
+  background: var(--tone-bg-muted);
+  color: var(--tone-ink);
+}
+.toast-item.tone-toast-item .toast-action:hover {
+  background: var(--tone-bg-active);
+}
+.toast-item.tone-toast-item .toast-close:hover {
+  background: var(--tone-bg-hover);
+}
+/* Harmonize .switch.tone-segmented with Tone control track */
+.switch.tone-segmented {
+  background: var(--tone-control-track);
+  border-radius: var(--tone-radius-md);
+  padding: 3px;
+  gap: 2px;
+}
+.switch.tone-segmented .tone-btn {
+  border-radius: calc(var(--tone-radius-md) - 2px);
+  transition:
+    background-color var(--tone-dur-control) var(--tone-ease-out),
+    color var(--tone-dur-control) var(--tone-ease-out),
+    box-shadow var(--tone-dur-control) var(--tone-ease-out);
+}
+/* Keep BOM Calc header tidy with uniform xs action button heights */
+.pbom-calc-head {
+  gap: 8px;
+  align-items: center;
+}
+.pbom-calc-head .tone-btn {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 10px;
+  font-size: var(--tone-text-xs);
+}
+/* Give BOM detail table cleaner breathing room on desktop */
+.pbom-detail-table th,
+.pbom-detail-table td {
+  padding-inline: 8px;
+}
+/* Keep inline spinner inside loading button crisp and high-contrast */
+.tone-btn[data-loading="true"] .tone-spinner-ring {
+  border-color: color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
+}
+
+/* ==========================================================================
+ * Tone UI v12 Full Adoption Harmonization (P2 / P3)
+ * ========================================================================== */
+/* Inline compact progress bars in tables & cards */
+.tone-progress.tone-progress-inline {
+  width: 64px;
+  flex: none;
+  height: 5px;
+}
+/* Ensure .notice.tone-callout stacks inner content vertically instead of row-flex */
+.notice.tone-callout {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  border-radius: var(--tone-radius-md);
+  font-size: 13px;
+  line-height: 1.7;
+  padding: 12px 14px;
+}
+/* Preserve .notice.warn.tone-alert layout cleanly */
+.notice.warn.tone-alert {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-radius: var(--tone-radius-md);
+  border-color: var(--tone-warning-border);
+  background: var(--tone-warning-soft);
+  color: var(--tone-warning-ink);
+  font-size: 13px;
+}
+details.notice.warn.tone-alert {
+  display: block;
+}
+/* Semantic .tone-descriptions inside modals and detail drawers */
+dl.notice.tone-descriptions {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 16px;
+  margin: 0;
+  padding: 14px 16px;
+  background: var(--tone-bg-subtle);
+  border: 1px solid var(--tone-border);
+  border-radius: var(--tone-radius-md);
+  font-size: 13px;
+  line-height: 1.5;
+}
+dl.notice.tone-descriptions dt {
+  color: var(--tone-ink-muted);
+  font-weight: 400;
+  margin: 0;
+}
+dl.notice.tone-descriptions dd {
+  margin: 0;
+  color: var(--tone-ink);
+  font-weight: 500;
+  text-align: right;
+  word-break: break-word;
+}
+/* Keep .tabs.tone-tabs as calm hairline tabs (do not add pill track from interactive.css) */
+.tabs.tone-tabs-list {
+  display: flex;
+  gap: 20px;
+  padding: 0 var(--pad);
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--hair);
+  border-radius: 0;
+}
+.tabs.tone-tabs-list .tone-tabs-trigger {
+  min-height: 36px;
+  padding: 0 2px 10px;
+  border-radius: 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+}
+.tabs.tone-tabs-list .tone-tabs-trigger.selected,
+.tabs.tone-tabs-list .tone-tabs-trigger[aria-selected="true"] {
+  color: var(--ink);
+  border-bottom-color: currentColor;
+  background: transparent;
+  box-shadow: none;
+  font-weight: 600;
+}
+/* Keep .seg-control.tone-segmented track & thumb crisp */
+.seg-control.tone-segmented {
+  background: var(--tone-control-track);
+  border-radius: var(--tone-radius-md);
+  padding: 3px;
+  gap: 2px;
+}
+/* Borderless breathing well inside table empty cells */
+td.empty.tone-empty-td {
+  padding: 12px;
+  background: transparent;
+}
+.tone-empty-well.tone-empty-cell {
+  padding: 24px 16px;
+  border-radius: var(--tone-radius-md);
+}
+/* Tighten BOM detail sticky action column & guarantee opaque separation */
+.pbom-detail-table td.col-sticky-right,
+.pbom-detail-table th.col-sticky-right {
+  background: var(--paper);
+  box-shadow: inset 1px 0 0 var(--tone-border), var(--tone-shadow-xs);
+}
+.pbom-detail-table thead th.col-sticky-right {
+  background: var(--tone-bg);
+}
+.pbom-detail-table td.col-sticky-right .tone-btn {
+  min-height: 26px;
+  height: 26px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+.pbom-detail-table td.col-sticky-right .cell-actions {
+  gap: 2px;
+}
+/* Sidebar zero-count child stays calm without pill clutter */
+nav .nav-child:not(.active) .nav-child-count.zero {
+  background: transparent;
+  border-color: transparent;
+  color: var(--tone-ink-faint);
+  opacity: 0.55;
+}
+/* Mobile / PDA safe-area & comfortable touch targets */
+@media (max-width: 760px) {
+  main article {
+    padding-bottom: max(20px, var(--tone-safe-bottom, 0px));
+  }
+  .inv-kpi-chip,
+  .pm-qbtn,
+  .tabs.tone-tabs-list .tone-tabs-trigger {
+    min-height: 36px;
+  }
+}

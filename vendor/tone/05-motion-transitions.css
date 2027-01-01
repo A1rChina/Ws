@@ -1,0 +1,660 @@
+/* ==========================================================================
+ * Module 05: Motion Primitives, Overlays, Collapse & Spatial View Transitions
+ * ========================================================================== */
+
+/* 5. Sonner-Style Stacked Toast Physics (Interruptible Transition + Swipe-Tracking + Hover Gap Bridge) */
+.tone-toast-stack {
+  position: relative;
+}
+
+.tone-toast {
+  --tone-toast-index: 0;
+  --tone-toast-offset: 0px;
+  --toast-swipe-movement-x: 0px;
+  --toast-swipe-movement-y: 0px;
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  transform-origin: bottom center;
+  opacity: 0;
+  transform: translate3d(0, 100%, 0) scale(0.96);
+  transition:
+    transform var(--tone-dur-spring-gentle) var(--tone-ease-spring-soft),
+    opacity var(--tone-dur-surface) var(--tone-ease-out);
+}
+
+.tone-toast[data-mounted="true"] {
+  opacity: 1;
+  transform: translate3d(
+      var(--toast-swipe-movement-x, 0px),
+      calc(var(--tone-toast-index) * -10px + var(--toast-swipe-movement-y, 0px)),
+      0
+    )
+    scale(calc(1 - var(--tone-toast-index) * 0.05));
+}
+
+.tone-toast[data-mounted="true"][data-expanded="true"] {
+  transform: translate3d(
+      var(--toast-swipe-movement-x, 0px),
+      calc(-1 * var(--tone-toast-offset) + var(--toast-swipe-movement-y, 0px)),
+      0
+    )
+    scale(1);
+}
+
+.tone-toast[data-swiping] {
+  transition: none !important;
+}
+
+.tone-toast[data-expanded="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 12px;
+}
+
+.tone-toast[data-visible="false"] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.tone-toast[data-removing="true"],
+.tone-toast[data-ending-style] {
+  opacity: 0;
+  transform: translate3d(
+      calc(var(--toast-swipe-movement-x, 0px) + 24px),
+      calc(-1 * var(--tone-toast-offset) + var(--toast-swipe-movement-y, 0px)),
+      0
+    )
+    scale(0.96);
+  transition:
+    transform var(--tone-dur-control) var(--tone-ease-out),
+    opacity var(--tone-dur-control) var(--tone-ease-out);
+}
+
+.tone-toast[data-removing="true"][data-swipe-direction="left"],
+.tone-toast[data-removing="true"][data-position*="left"],
+.tone-toast[data-ending-style][data-swipe-direction="left"],
+.tone-toast[data-ending-style][data-position*="left"] {
+  transform: translate3d(
+      calc(var(--toast-swipe-movement-x, 0px) - 24px),
+      calc(-1 * var(--tone-toast-offset) + var(--toast-swipe-movement-y, 0px)),
+      0
+    )
+    scale(0.96);
+}
+
+.tone-toast[data-removing="true"][data-swipe-direction="down"],
+.tone-toast[data-ending-style][data-swipe-direction="down"] {
+  transform: translate3d(
+      var(--toast-swipe-movement-x, 0px),
+      calc(-1 * var(--tone-toast-offset) + var(--toast-swipe-movement-y, 0px) + 24px),
+      0
+    )
+    scale(0.96);
+}
+
+/* 8. AI Thinking Shimmer, Streaming Caret, GPU Skeleton Sweep & Spinner */
+@keyframes tone-shimmer-text {
+  0% {
+    background-position: 110% 0;
+  }
+  100% {
+    background-position: -110% 0;
+  }
+}
+
+.tone-shimmer-text {
+  color: transparent;
+  background-image: linear-gradient(
+    105deg,
+    var(--tone-ink-muted) 38%,
+    var(--tone-ink) 50%,
+    var(--tone-ink-muted) 62%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: tone-shimmer-text 1.8s linear infinite;
+}
+
+@keyframes tone-stream-caret {
+  0%,
+  100% {
+    opacity: 0.18;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+.tone-stream-caret {
+  display: inline-block;
+  width: 1.5px;
+  height: 1.05em;
+  border-radius: 1px;
+  vertical-align: -0.15em;
+  background-color: var(--tone-ink);
+  animation: tone-stream-caret 950ms ease-in-out infinite;
+}
+
+@keyframes tone-skeleton-sweep {
+  from {
+    transform: translate3d(-100%, 0, 0);
+  }
+  to {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+.tone-skeleton {
+  --tone-skel-delay: 0ms;
+  position: relative;
+  display: block;
+  overflow: hidden;
+  border-radius: var(--tone-radius-sm);
+  corner-shape: var(--tone-corner-shape, superellipse(1.75));
+  background-color: var(--tone-bg-muted);
+}
+
+.tone-skeleton[data-variant="circle"] {
+  border-radius: var(--tone-radius-pill, 9999px);
+  corner-shape: round;
+}
+
+.tone-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.55) 50%,
+    transparent 100%
+  );
+  animation: tone-skeleton-sweep 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.dark .tone-skeleton::after,
+[data-theme="dark"] .tone-skeleton::after,
+[data-tn-mode="dark"] .tone-skeleton::after,
+[data-tone-mode="dark"] .tone-skeleton::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.06) 50%,
+    transparent 100%
+  );
+}
+
+@keyframes tone-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.tone-spinner {
+  animation: tone-spin 0.65s linear infinite;
+}
+
+/* Pure Opacity Full-Viewport Scrim Motion (Zero Scale/Travel; Also Supports Drawer Swipe Progress) */
+.tone-scrim-motion {
+  --drawer-swipe-progress: 0;
+  --drawer-swipe-strength: 1;
+  opacity: calc(1 - var(--drawer-swipe-progress, 0));
+  transition: opacity var(--tone-dur-control) var(--tone-ease-out);
+
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+.tone-scrim-motion[data-starting-style] {
+  opacity: 0;
+}
+
+.tone-scrim-motion[data-ending-style],
+.tone-scrim-motion[data-state="closed"] {
+  opacity: 0;
+  transition: opacity var(--tone-dur-micro) var(--tone-ease-out);
+}
+
+.tone-scrim-motion[data-swiping] {
+  transition: none !important;
+}
+
+/* Drawer-Coupled Scrim Motion (Tracks --drawer-swipe-progress & --drawer-swipe-strength) */
+.tone-drawer-scrim-motion {
+  --drawer-swipe-progress: 0;
+  --drawer-swipe-strength: 1;
+  opacity: calc(1 - var(--drawer-swipe-progress, 0));
+  transition: opacity calc(var(--tone-dur-sheet) * var(--drawer-swipe-strength, 1))
+    var(--tone-ease-drawer);
+
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+.tone-drawer-scrim-motion[data-starting-style] {
+  opacity: 0;
+}
+
+.tone-drawer-scrim-motion[data-ending-style],
+.tone-drawer-scrim-motion[data-state="closed"] {
+  opacity: 0;
+  transition: opacity calc(var(--tone-dur-surface) * var(--drawer-swipe-strength, 1))
+    var(--tone-ease-drawer);
+}
+
+.tone-drawer-scrim-motion[data-swiping] {
+  transition: none !important;
+}
+
+/* Base UI Drawer Physical Slide & Swipe-Tracking Motion (300ms Enter / 220ms Exit, Critically Damped) */
+.tone-drawer-motion {
+  --drawer-swipe-movement-x: 0px;
+  --drawer-swipe-movement-y: 0px;
+  --drawer-snap-point-offset: 0px;
+  --drawer-swipe-strength: 1;
+  transform: translate3d(
+    var(--drawer-swipe-movement-x, 0px),
+    calc(var(--drawer-snap-point-offset, 0px) + var(--drawer-swipe-movement-y, 0px)),
+    0
+  );
+  transition: transform calc(var(--tone-dur-sheet) * var(--drawer-swipe-strength, 1))
+    var(--tone-ease-drawer);
+
+  @starting-style {
+    transform: translate3d(0, 100%, 0);
+  }
+}
+
+.tone-drawer-motion[data-swipe-direction="down"][data-starting-style],
+.tone-drawer-motion[data-swipe-direction="down"][data-ending-style],
+.tone-drawer-motion[data-swipe-direction="down"][data-state="closed"],
+.tone-drawer-motion:not([data-swipe-direction])[data-starting-style],
+.tone-drawer-motion:not([data-swipe-direction])[data-ending-style],
+.tone-drawer-motion:not([data-swipe-direction])[data-state="closed"] {
+  transform: translate3d(0, 100%, 0);
+}
+
+.tone-drawer-motion[data-swipe-direction="up"] {
+  @starting-style {
+    transform: translate3d(0, -100%, 0);
+  }
+}
+
+.tone-drawer-motion[data-swipe-direction="up"][data-starting-style],
+.tone-drawer-motion[data-swipe-direction="up"][data-ending-style],
+.tone-drawer-motion[data-swipe-direction="up"][data-state="closed"] {
+  transform: translate3d(0, -100%, 0);
+}
+
+.tone-drawer-motion[data-swipe-direction="left"] {
+  @starting-style {
+    transform: translate3d(-100%, 0, 0);
+  }
+}
+
+.tone-drawer-motion[data-swipe-direction="left"][data-starting-style],
+.tone-drawer-motion[data-swipe-direction="left"][data-ending-style],
+.tone-drawer-motion[data-swipe-direction="left"][data-state="closed"] {
+  transform: translate3d(-100%, 0, 0);
+}
+
+.tone-drawer-motion[data-swipe-direction="right"] {
+  @starting-style {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+.tone-drawer-motion[data-swipe-direction="right"][data-starting-style],
+.tone-drawer-motion[data-swipe-direction="right"][data-ending-style],
+.tone-drawer-motion[data-swipe-direction="right"][data-state="closed"] {
+  transform: translate3d(100%, 0, 0);
+}
+
+.tone-drawer-motion[data-ending-style],
+.tone-drawer-motion[data-state="closed"] {
+  transition: transform calc(var(--tone-dur-surface) * var(--drawer-swipe-strength, 1))
+    var(--tone-ease-drawer);
+}
+
+.tone-drawer-motion[data-swiping] {
+  transition: none !important;
+}
+
+/* Base UI & Native Popover Discrete Transition Motion (@starting-style + data-* hooks + Anchor Origin) */
+.tone-popup-motion {
+  --tone-popup-origin: center top;
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transform-origin: var(--transform-origin, var(--tone-popup-origin, center top));
+  transition:
+    opacity var(--tone-dur-control) var(--tone-ease-out),
+    transform var(--tone-dur-surface) var(--tone-ease-spring-snappy);
+
+  @starting-style {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.95);
+  }
+}
+
+.tone-popup-motion[data-side="top"] {
+  --tone-popup-origin: bottom center;
+}
+
+.tone-popup-motion[data-side="left"] {
+  --tone-popup-origin: right center;
+}
+
+.tone-popup-motion[data-side="right"] {
+  --tone-popup-origin: left center;
+}
+
+.tone-popup-motion[data-starting-style],
+.tone-popup-motion[data-ending-style],
+.tone-popup-motion[data-state="closed"] {
+  opacity: 0;
+  transform: translate3d(0, -4px, 0) scale(0.95);
+}
+
+.tone-popup-motion[data-ending-style],
+.tone-popup-motion[data-state="closed"] {
+  transition:
+    opacity var(--tone-dur-micro) var(--tone-ease-out),
+    transform var(--tone-dur-micro) var(--tone-ease-out);
+}
+
+.tone-popup-motion[data-side="top"][data-starting-style],
+.tone-popup-motion[data-side="top"][data-ending-style],
+.tone-popup-motion[data-side="top"][data-state="closed"] {
+  transform: translate3d(0, 4px, 0) scale(0.96);
+}
+
+.tone-popup-motion[data-side="left"][data-starting-style],
+.tone-popup-motion[data-side="left"][data-ending-style],
+.tone-popup-motion[data-side="left"][data-state="closed"] {
+  transform: translate3d(4px, 0, 0) scale(0.96);
+}
+
+.tone-popup-motion[data-side="right"][data-starting-style],
+.tone-popup-motion[data-side="right"][data-ending-style],
+.tone-popup-motion[data-side="right"][data-state="closed"] {
+  transform: translate3d(-4px, 0, 0) scale(0.96);
+}
+
+.tone-popup-motion[data-instant] {
+  transition-duration: 0ms !important;
+}
+
+/* NavigationMenu Smooth Viewport Morph & Directional Cross-Fade (Declared AFTER .tone-popup-motion so width/height morph wins cascade) */
+.tone-nav-popup {
+  --popup-width: auto;
+  --popup-height: auto;
+  width: var(--popup-width, auto);
+  height: var(--popup-height, auto);
+  transition:
+    width var(--tone-dur-panel) var(--tone-ease-spring),
+    height var(--tone-dur-panel) var(--tone-ease-spring),
+    opacity var(--tone-dur-control) var(--tone-ease-out),
+    transform var(--tone-dur-page-enter) var(--tone-ease-out);
+}
+
+.tone-nav-content {
+  transition:
+    opacity var(--tone-dur-page-enter) var(--tone-ease-out),
+    transform var(--tone-dur-panel) var(--tone-ease-out);
+}
+
+.tone-nav-content[data-starting-style],
+.tone-nav-content[data-ending-style] {
+  opacity: 0;
+}
+
+.tone-nav-content[data-starting-style][data-activation-direction="left"] {
+  transform: translateX(-14px);
+}
+
+.tone-nav-content[data-starting-style][data-activation-direction="right"] {
+  transform: translateX(14px);
+}
+
+.tone-nav-content[data-ending-style][data-activation-direction="left"] {
+  transform: translateX(14px);
+}
+
+.tone-nav-content[data-ending-style][data-activation-direction="right"] {
+  transform: translateX(-14px);
+}
+
+/* Critically-Damped Dialog Motion (200ms crisp architectural settle, zero toy bounce; fast 120ms exit) */
+.tone-dialog-motion {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    transform var(--tone-dur-press-out) var(--tone-ease-dialog-spring, var(--tone-ease-out)),
+    opacity var(--tone-dur-control) var(--tone-ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0) scale(0.97);
+  }
+}
+
+.tone-dialog-motion[data-starting-style] {
+  opacity: 0;
+  transform: translate3d(0, 4px, 0) scale(0.97);
+}
+
+.tone-dialog-motion[data-ending-style],
+.tone-dialog-motion[data-state="closed"] {
+  opacity: 0;
+  transform: translate3d(0, 2px, 0) scale(0.985);
+  transition:
+    transform var(--tone-dur-page-exit) var(--tone-ease-out),
+    opacity var(--tone-dur-page-exit) var(--tone-ease-out);
+}
+
+/* Zero-Reflow CSS Grid-Rows Collapse Primitive (.tone-collapse / ToneCollapse) */
+.tone-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    grid-template-rows var(--tone-dur-control) var(--tone-ease-out),
+    opacity var(--tone-dur-control) var(--tone-ease-out),
+    visibility 0s linear var(--tone-dur-control);
+}
+
+.tone-collapse[data-open="true"],
+.tone-collapse[data-state="open"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  transition:
+    grid-template-rows var(--tone-dur-control) var(--tone-ease-out),
+    opacity var(--tone-dur-control) var(--tone-ease-out),
+    visibility 0s linear 0s;
+}
+
+.tone-collapse-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ==========================================================================
+ * Page & Route View Transitions (Spatial Topology: Sibling / Forward / Back)
+ * ========================================================================== */
+@keyframes tone-vt-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes tone-vt-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes tone-vt-forward-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(calc(var(--tone-page-travel) * -0.45), 0, 0);
+  }
+}
+
+@keyframes tone-vt-forward-in {
+  from {
+    opacity: 0;
+    transform: translate3d(var(--tone-page-travel), 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tone-vt-back-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(calc(var(--tone-page-travel) * 0.7), 0, 0);
+  }
+}
+
+@keyframes tone-vt-back-in {
+  from {
+    opacity: 0;
+    transform: translate3d(calc(var(--tone-page-travel) * -1), 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* Scope view-transition-name to active route navigations so resting layouts incur zero extra stacking contexts or theme-toggle tearing. */
+:root[data-tone-nav-dir] .tone-vt-persist-header {
+  view-transition-name: tone-header;
+}
+
+:root[data-tone-nav-dir] .tone-vt-persist-sidebar {
+  view-transition-name: tone-sidebar;
+}
+
+:root[data-tone-nav-dir] .tone-vt-main {
+  view-transition-name: tone-main;
+}
+
+@supports selector(:active-view-transition-type(sibling)) {
+  :root:active-view-transition-type(sibling) .tone-vt-persist-header,
+  :root:active-view-transition-type(forward) .tone-vt-persist-header,
+  :root:active-view-transition-type(back) .tone-vt-persist-header {
+    view-transition-name: tone-header;
+  }
+
+  :root:active-view-transition-type(sibling) .tone-vt-persist-sidebar,
+  :root:active-view-transition-type(forward) .tone-vt-persist-sidebar,
+  :root:active-view-transition-type(back) .tone-vt-persist-sidebar {
+    view-transition-name: tone-sidebar;
+  }
+
+  :root:active-view-transition-type(sibling) .tone-vt-main,
+  :root:active-view-transition-type(forward) .tone-vt-main,
+  :root:active-view-transition-type(back) .tone-vt-main {
+    view-transition-name: tone-main;
+  }
+
+  :root:active-view-transition-type(forward)::view-transition-old(tone-main) {
+    animation: tone-vt-forward-out var(--tone-dur-page-exit) var(--tone-ease-out) both;
+  }
+
+  :root:active-view-transition-type(forward)::view-transition-new(tone-main) {
+    animation: tone-vt-forward-in var(--tone-dur-page-enter) var(--tone-ease-out) both;
+  }
+
+  :root:active-view-transition-type(back)::view-transition-old(tone-main) {
+    animation: tone-vt-back-out var(--tone-dur-page-exit) var(--tone-ease-out) both;
+  }
+
+  :root:active-view-transition-type(back)::view-transition-new(tone-main) {
+    animation: tone-vt-back-in var(--tone-dur-page-enter) var(--tone-ease-out) both;
+  }
+}
+
+/* Prevent bounding-box morphing and vertical bitmap stretching across routes with different heights or sidebars. */
+::view-transition-group(tone-main),
+::view-transition-group(tone-header),
+::view-transition-group(tone-sidebar) {
+  animation: none;
+}
+
+::view-transition-old(tone-header),
+::view-transition-new(tone-header),
+::view-transition-old(tone-sidebar),
+::view-transition-new(tone-sidebar) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(tone-main),
+::view-transition-new(tone-main) {
+  height: 100%;
+  width: 100%;
+  object-fit: none;
+  object-position: top left;
+  overflow: clip;
+}
+
+::view-transition-old(tone-main) {
+  animation: tone-vt-fade-out var(--tone-dur-page-exit) var(--tone-ease-out) both;
+}
+
+::view-transition-new(tone-main) {
+  animation: tone-vt-fade-in var(--tone-dur-page-enter) var(--tone-ease-out) both;
+}
+
+:root[data-tone-nav-dir="forward"]::view-transition-old(tone-main) {
+  animation: tone-vt-forward-out var(--tone-dur-page-exit) var(--tone-ease-out) both;
+}
+
+:root[data-tone-nav-dir="forward"]::view-transition-new(tone-main) {
+  animation: tone-vt-forward-in var(--tone-dur-page-enter) var(--tone-ease-out) both;
+}
+
+:root[data-tone-nav-dir="back"]::view-transition-old(tone-main) {
+  animation: tone-vt-back-out var(--tone-dur-page-exit) var(--tone-ease-out) both;
+}
+
+:root[data-tone-nav-dir="back"]::view-transition-new(tone-main) {
+  animation: tone-vt-back-in var(--tone-dur-page-enter) var(--tone-ease-out) both;
+}
+
+:root[data-tone-nav-dir="none"]::view-transition-group(tone-main),
+:root[data-tone-nav-dir="none"]::view-transition-old(tone-main),
+:root[data-tone-nav-dir="none"]::view-transition-new(tone-main),
+:root[data-tone-motion="instant"]::view-transition-group(tone-main),
+:root[data-tone-motion="instant"]::view-transition-old(tone-main),
+:root[data-tone-motion="instant"]::view-transition-new(tone-main) {
+  animation: none !important;
+}

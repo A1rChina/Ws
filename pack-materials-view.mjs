@@ -15,7 +15,7 @@ export function mountPackMaterials(
       <option value="all">全部包材</option><option value="on">启用</option><option value="off">停用</option><option value="empty">未设仓库</option>
     </select><span data-count aria-live="polite"></span></div>
     ${canEdit ? `<div class="row wrap" data-batch><span></span>${action("site", "批量设置仓库")}${action("enable", "启用")}${action("disable", "停用")}</div>` : ""}
-    <div class="table-scroll"><table><thead><tr>
+    <div class="table-scroll tone-table-wrap tone-scrollbar"><table><thead><tr>
     ${canEdit ? '<th><input type="checkbox" aria-label="全选筛选结果"></th>' : ""}
     <th>物料编码</th><th>名称</th><th>规格型号</th><th>默认仓库</th><th>状态</th>${canEdit ? "<th>操作</th>" : ""}
     </tr></thead><tbody></tbody></table></div></section>`;
@@ -54,7 +54,7 @@ export function mountPackMaterials(
       ${canEdit ? `<td>${action(i, "编辑")}</td>` : ""}</tr>`,
         )
         .join("") ||
-      `<tr><td colspan="${canEdit ? 7 : 5}" class="empty">${rows.length ? "未找到匹配的包材" : "暂无包材"}</td></tr>`;
+      `<tr><td colspan="${canEdit ? 7 : 5}" class="empty tone-empty-td"><div class="tone-empty-well tone-empty-cell">${rows.length ? "未找到匹配的包材" : "暂无包材"}</div></td></tr>`;
     refreshSelection();
   }
   filter.onchange = search.oninput = draw;

@@ -1,0 +1,171 @@
+/* ==========================================================================
+ * Tone UI · Modular CSS Part 02c: Scrollbars, Safe Areas, Touch & Layout Utilities
+ * ========================================================================== */
+
+/* Global Subtle Adaptive Scrollbar (macOS-like Thin Neutral Thumb — Light & Dark) */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  scrollbar-width: thin;
+  scrollbar-color: var(--tone-border-strong) transparent;
+}
+
+html::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+html::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+html::-webkit-scrollbar-thumb {
+  background-color: var(--tone-border-strong);
+  border-radius: var(--tone-radius-pill);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+html::-webkit-scrollbar-thumb:hover {
+  background-color: var(--tone-border-hover);
+}
+
+/* Thin Neutral Scrollbar (6px, Transparent Track, Subtle Thumb on Hover — Light & Dark) */
+.tone-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.tone-scrollbar:hover,
+.tone-scrollbar:focus-within {
+  scrollbar-color: var(--tone-border-strong) transparent;
+}
+
+.tone-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.tone-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.tone-scrollbar::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.tone-scrollbar::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border-radius: var(--tone-radius-pill);
+  border: 1px solid transparent;
+  background-clip: content-box;
+  transition: background-color var(--tone-dur-micro) var(--tone-ease-out);
+}
+
+.tone-scrollbar:hover::-webkit-scrollbar-thumb,
+.tone-scrollbar:focus-within::-webkit-scrollbar-thumb {
+  background-color: var(--tone-border-strong);
+}
+
+.tone-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: var(--tone-border-hover);
+}
+
+@media (hover: none) {
+  .tone-scrollbar {
+    scrollbar-color: var(--tone-border) transparent;
+  }
+
+  .tone-scrollbar::-webkit-scrollbar-thumb {
+    background-color: var(--tone-border);
+  }
+}
+
+/* Hide Native Scrollbar on Horizontal Tab Rails */
+.tone-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.tone-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Right-Edge Gradient Feather for Scrollable Horizontal Rails */
+.tone-scroll-fade-r {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    #000000 0%,
+    #000000 calc(100% - 28px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(to right, #000000 0%, #000000 calc(100% - 28px), transparent 100%);
+}
+
+/* Invisible Pseudo-Element Hit-Area Expansion (>= 44px Minimum Touch Target) */
+.tone-touch-target {
+  position: relative;
+}
+
+.tone-touch-target::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: max(100%, 44px);
+  height: max(100%, 44px);
+  transform: translate(-50%, -50%);
+}
+
+/* Mobile Safe-Area, Container Query & Touch Utilities */
+.tone-pt-safe {
+  padding-top: var(--tone-safe-top);
+}
+
+.tone-pb-safe {
+  padding-bottom: var(--tone-safe-bottom);
+}
+
+.tone-pl-safe {
+  padding-left: var(--tone-safe-left);
+}
+
+.tone-pr-safe {
+  padding-right: var(--tone-safe-right);
+}
+
+.tone-px-safe {
+  padding-left: var(--tone-safe-left);
+  padding-right: var(--tone-safe-right);
+}
+
+.tone-container {
+  container-type: inline-size;
+}
+
+/* Hover-only secondary actions stay hidden at rest on fine pointers, yet remain discoverable on touch screens */
+.tone-hover-reveal {
+  opacity: 0;
+  transition: opacity var(--tone-dur-micro) var(--tone-ease-out);
+}
+
+.group:hover .tone-hover-reveal,
+.group:focus-within .tone-hover-reveal,
+.tone-hover-reveal:focus-visible,
+.tone-hover-reveal:focus-within {
+  opacity: 1;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .tone-hover-reveal {
+    opacity: 0.85;
+  }
+}
+
+.tone-overscroll-contain {
+  overscroll-behavior: contain;
+}
+
+.tone-tap-highlight-none {
+  -webkit-tap-highlight-color: transparent;
+}

@@ -21,11 +21,21 @@ const toneFile = (name) => fs.readFileSync("vendor/tone/" + name, "utf8");
 const css = [
   "01-tokens.generated",
   "02-base-typography",
+  "02c-layout-utilities",
+  "03-surfaces-glass",
+  "04-controls-tactile",
+  "05-motion-transitions",
   "button",
   "card",
   "badge",
   "input",
+  "alert",
+  "feedback",
+  "interactive",
+  "typography",
   "overlays",
+  "07-a11y-print",
+  "auto-floor",
 ]
   .map((name) => toneFile(name + ".css"))
   .join("\n");
